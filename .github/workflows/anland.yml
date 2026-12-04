@@ -29,10 +29,10 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: Apply the published yudi patches
-        run: git -C anland apply ../yudi/source/anland/0001-yudi-anland-magisk-selinux.patch ../yudi/source/anland/0002-android-consumer-acquire-fence.patch
+        run: git -C anland apply "$GITHUB_WORKSPACE/yudi/source/anland"/0*.patch
       - name: Install Android build dependencies
         run: |
-          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'ndk;29.0.13113456' 'cmake;3.22.1'
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'ndk;29.0.14206865' 'cmake;3.22.1'
       - name: Build plain release APK
         working-directory: anland/consumers/anland_v5/android_consumer
         run: bash ./gradlew --no-daemon :app:assemblePlainRelease
