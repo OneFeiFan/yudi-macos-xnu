@@ -1,0 +1,11 @@
+--- a/consumers/anland_v5/android_consumer/app/build.gradle
++++ b/consumers/anland_v5/android_consumer/app/build.gradle
+@@ -85,7 +85,7 @@
+         }
+     }
+ 
+-    ndkVersion "29.0.13113456"
++    ndkVersion "29.0.14206865"
+ 
+     externalNativeBuild {
+         cmake {
