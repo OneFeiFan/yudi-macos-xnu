@@ -1,0 +1,11 @@
+__pycache__/
+out/
+inputs/
+private/
+*.apk
+*.bin
+*.dmg
+*.img
+*.ipsw
+*.raw
+*.zip

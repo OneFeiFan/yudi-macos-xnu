@@ -1,0 +1,26 @@
+name: Assemble private macOS base image
+
+on:
+  workflow_dispatch:
+    inputs:
+      inputs_directory:
+        description: Absolute directory on this runner containing private image layers
+        required: true
+      output_directory:
+        description: New absolute output directory on this runner
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  assemble:
+    if: github.event.repository.private && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: [self-hosted, linux, yudi-image]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble and verify the private disk
+        env:
+          YUDI_INPUT_DIRECTORY: ${{ inputs.inputs_directory }}
+          YUDI_OUTPUT_DIRECTORY: ${{ inputs.output_directory }}
+        run: python3 tools/build.py image --inputs "$YUDI_INPUT_DIRECTORY" --output "$YUDI_OUTPUT_DIRECTORY"

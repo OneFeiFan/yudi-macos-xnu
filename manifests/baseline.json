@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "version": "0.1.0-alpha.1",
+  "device": "yudi",
+  "macos_build": "26B123",
+  "runtime_contract": "yudi-20261205",
+  "components": {
+    "turnip": {
+      "sha256": "0ad94eaee3c894b9c4a5f0d7a8c4ec01d2ec1e8ad7b1ca3ad3211c5f9dbcf0ce",
+      "state": "source-export-pending"
+    },
+    "metal2vulkan-runtime": {
+      "sha256": "20edea87a56732ddba59791f161f5cb064c5ca0d6543ed9fe1d9f7ff5506f9a4",
+      "state": "source-export-pending"
+    },
+    "guest-gpu-wrapper": {
+      "sha256": "f8914d34e637cb0b365d7f99386058c7732bc1881f5e7643bbee3a72cd7e8532",
+      "state": "source-export-pending"
+    },
+    "host-renderer": {
+      "sha256": "8e9f923e62210e764b44a09fb5f1c6249d3d7d35cac0bcb076daf327afeb3ebc",
+      "state": "source-export-pending"
+    },
+    "host-vgpu-daemon": {
+      "sha256": "f3cf75b1050667e757373716649169f177d36e1dce3d9ee82f2e43dce3fdd8a9",
+      "state": "source-export-pending"
+    },
+    "android-anland": {
+      "sha256": "05ed60590ab7437fa5b02a291f95fb2e80562ae95485f789fcb68db0639fb313",
+      "state": "runtime-source-mapping-pending"
+    },
+    "display-bridge": {
+      "sha256": "5e3fa93e3cb15b2bab6de9ec552a63895178a975439453cda1a1c58e064ed6f8",
+      "state": "runtime-source-mapping-pending"
+    },
+    "android-launcher": {
+      "sha256": "14ce9ba6768622e5b3457329a1ddc4d7ae29617b375188f4bd7b9ba33ca1c0bf",
+      "state": "portability-pending"
+    },
+    "android-kernel": {
+      "sha256": null,
+      "state": "runtime-source-mapping-pending"
+    },
+    "guest-kernel": {
+      "sha256": null,
+      "state": "runtime-source-mapping-pending"
+    },
+    "magisk-launcher": {
+      "sha256": null,
+      "state": "local-build"
+    },
+    "android-anland-daemon": {
+      "sha256": "89749e7891e5fc5270d12238b210404e90a6b27f30c1da3f01e119e0daf3a712",
+      "state": "runtime-source-mapping-pending"
+    }
+  }
+}

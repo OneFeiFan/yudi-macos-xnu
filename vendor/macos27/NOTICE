@@ -1,0 +1,14 @@
+Source provenance
+
+The MIT sources are from xnulinux-gpu at commit
+b66bf45ddb202c483e1157edc0d0aaa62a3a75fc, directory macos27.
+bin/bv41.c and bin/asif2raw.py are copied unchanged.
+scripts/02-assemble.sh, 03-asif2raw.sh, 04-verify.sh and lib/check_asif.py
+are adapted from the corresponding files there. See LICENSE for their MIT terms.
+
+data/layers.tsv contains the 66 public disk-layer descriptors for
+ghcr.io/cirruslabs/macos-golden-gate-vanilla:27.2 (build 26B123).
+Each row records the sequence index, compressed size, compressed SHA-256,
+decoded size and decoded SHA-256. The table combines the corresponding
+disk entries from the upstream data/layers.tsv and data/manifest.json.
+Only digests and sizes are included.
