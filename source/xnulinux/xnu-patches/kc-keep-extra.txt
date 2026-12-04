@@ -1,0 +1,11 @@
+# Apple kexts the hosted macOS needs beyond configs/kc-keep.txt (bundle IDs, one per line)
+com.apple.iokit.IOSurface
+com.apple.iokit.IOGraphicsFamily
+com.apple.filesystems.lifs
+com.apple.iokit.IOMobileGraphicsFamily
+com.apple.iokit.IOAVFamily
+# the keystore of Apple's virtual platform (VirtualMac): AppleKeyStore and AppleCredentialManager in software, no SEP
+# hardware; AppleVirtualPlatform is their library
+com.apple.driver.AppleVirtualPlatform
+com.apple.driver.AppleVPCredentialManager
+com.apple.driver.AppleVPKeyStore

@@ -134,6 +134,7 @@ def main():
     image.add_argument("--inputs", type=Path, required=True)
     image.add_argument("--output", type=Path, required=True)
     image.add_argument("--check-only", action="store_true")
+    image.add_argument("--download", action="store_true")
     update = commands.add_parser("update-plan")
     update.add_argument("--installed", type=Path, required=True)
     args = parser.parse_args()
@@ -147,6 +148,8 @@ def main():
                     "--inputs", os.fspath(args.inputs), "--output", os.fspath(args.output)]
             if args.check_only:
                 argv.append("--check-only")
+            if args.download:
+                argv.append("--download")
             return subprocess.run(argv, check=False).returncode
         elif args.command == "update-plan":
             return plan_update(args.installed)

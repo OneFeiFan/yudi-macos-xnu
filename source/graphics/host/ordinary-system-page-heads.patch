@@ -1,0 +1,207 @@
+--- a/src/drm/kgsl/kgsl_renderer.c
++++ b/src/drm/kgsl/kgsl_renderer.c
+@@ -290,6 +290,10 @@
+ static const char fki_dma_heap_path[] = "/dev/dma_heap/qcom,user-contig";
+ 
+ enum { FKI_GUEST_PAGE_SIZE = 16384, FKI_GROUP_HEAP_MAX_BYTES = 64 * 1024 * 1024 };
++enum { FKI_SYSTEM_PAGE_HEADS_MAX_BYTES = 8 * 1024 * 1024 };
++
++/* Set by the matching daemon before it dispatches any allocations. */
++static bool g_system_page_heads_enabled;
+ 
+ struct fki_shm_alloc {
+    uint64_t size, pa, size_out;
+@@ -342,6 +346,7 @@
+    void *host_map;     /* our own mapping of a memfd BO (kept for the KGSL
+                         * useraddr import lifetime; NULL for imported dmabufs) */
+    uint64_t host_map_size;
++   uint64_t *system_page_heads; /* original system heap, offset zero */
+    uint64_t iova;
+    uint64_t blob_size;
+    uint32_t flags;
+@@ -1006,7 +1011,8 @@
+  * nonadjacent physical runs as long as each guest page is aligned and intact.
+  */
+ static bool
+-kgsl_fki_check_system_pages(int fd, size_t size, bool trace_alloc)
++kgsl_fki_check_system_pages(int fd, size_t size, bool trace_alloc,
++                            uint64_t **system_page_heads)
+ {
+    const size_t host_page = 4096;
+    const size_t page_count = size / host_page;
+@@ -1038,6 +1044,15 @@
+          !pages ? "vector" : map == MAP_FAILED ? "mmap" : "xlate";
+       kgsl_trace_system_layout(stage, size, translated ? pages : NULL, host_page);
+    }
++   if (ok && g_system_page_heads_enabled && size <= FKI_SYSTEM_PAGE_HEADS_MAX_BYTES) {
++      const size_t groups = size / FKI_GUEST_PAGE_SIZE;
++      uint64_t *heads = malloc(groups * sizeof(*heads));
++      if (heads) {
++         for (size_t i = 0; i < groups; i++)
++            heads[i] = pages[i * (FKI_GUEST_PAGE_SIZE / host_page)];
++         *system_page_heads = heads;
++      }
++   }
+    if (map != MAP_FAILED)
+       munmap(map, size);
+    free(pages);
+@@ -1046,8 +1061,10 @@
+ }
+ 
+ static int
+-kgsl_fki_alloc_dmabuf(struct kgsl_context *kctx, size_t size)
+-{
++kgsl_fki_alloc_dmabuf(struct kgsl_context *kctx, size_t size,
++                      uint64_t **system_page_heads)
++{
++   *system_page_heads = NULL;
+    if (!size || (size & (FKI_GUEST_PAGE_SIZE - 1)))
+       return -1;
+ 
+@@ -1117,7 +1134,8 @@
+       int error = fd < 0 ? errno : 0;
+       if (!reuse_fd)
+          close(heap);
+-      if (fd >= 0 && system && !kgsl_fki_check_system_pages(fd, size, kctx->trace_alloc)) {
++      if (fd >= 0 && system &&
++          !kgsl_fki_check_system_pages(fd, size, kctx->trace_alloc, system_page_heads)) {
+          close(fd);
+          fd = -1;
+          error = EINVAL;
+@@ -1601,6 +1619,8 @@
+    /* Keep the native KGSL ID and DMA-BUF owned until daemon exit if an
+     * outstanding GPU reference cannot be ruled out. The keeper FD preserves
+     * the process's KGSL namespace after the context's own FD is closed. */
++   free(obj->system_page_heads);
++   obj->system_page_heads = NULL;
+    free(obj->native_waits);
+    obj->native_waits = NULL;
+    pthread_mutex_lock(&g_native_quarantine_lock);
+@@ -1622,6 +1642,7 @@
+    if (obj->map)
+       munmap(obj->map, obj->blob_size);
+    close(obj->dmabuf_fd);
++   free(obj->system_page_heads);
+    free(obj->native_waits);
+    free(obj);
+ }
+@@ -1720,6 +1741,8 @@
+    struct kgsl_object *obj = to_kgsl_object(dobj);
+ 
+    obj->sealed_ib_length = 0;
++   free(obj->system_page_heads);
++   obj->system_page_heads = NULL;
+    if (obj->native_bo) {
+       kgsl_native_release_object(kctx, obj);
+       kgsl_native_reap(kctx, kctx->native_teardown_retired);
+@@ -2004,8 +2027,9 @@
+       return -ENOMEM;
+ 
+    kgsl_native_reap(kctx, false);
++   uint64_t *system_page_heads = NULL;
+    int dmabuf_fd = host_only ? kgsl_host_only_alloc_dmabuf(kctx, req->size)
+-                            : kgsl_fki_alloc_dmabuf(kctx, req->size);
++                            : kgsl_fki_alloc_dmabuf(kctx, req->size, &system_page_heads);
+    if (dmabuf_fd < 0)
+       return -ENOMEM;
+ 
+@@ -2022,16 +2046,19 @@
+    struct kgsl_object *obj =
+       kgsl_object_create(0, dmabuf_fd, flags, req->size, req->size);
+    if (!obj) {
++      free(system_page_heads);
+       close(dmabuf_fd);
+       return -ENOMEM;
+    }
+ 
+    obj->mem_id = kgsl_import_dmabuf(dctx->fd, dmabuf_fd, kgsl_flags);
+    if (!obj->mem_id) {
++      free(system_page_heads);
+       close(dmabuf_fd);
+       free(obj);
+       return -ENOMEM;
+    }
++   obj->system_page_heads = system_page_heads;
+    obj->base.handle = obj->mem_id;
+    struct kgsl_gpuobj_info info = { .id = obj->mem_id };
+    int ret = kgsl_ioctl(dctx->fd, IOCTL_KGSL_GPUOBJ_INFO, &info) ? -errno : 0;
+@@ -2198,13 +2225,14 @@
+    /* Prefer the boot-time pre-shared memfd. When configured, exhaustion is a hard failure: mixing
+     * arena and per-blob backing would require a second guest allocation protocol. */
+    int dmabuf_fd = -1;  /* actually the memfd backing the SHM blob */
++   uint64_t *system_page_heads = NULL;
+    uint64_t arena_offset = 0;
+    bool arena_enabled = !kctx->fki_pages && kgsl_blob_arena_init();
+    const bool use_dma_heap = !arena_enabled && kctx->dma_heap_backing;
+    uint32_t mem_id;
+    if (use_dma_heap) {
+       if (kctx->fki_pages) {
+-         dmabuf_fd = kgsl_fki_alloc_dmabuf(kctx, blob_size);
++         dmabuf_fd = kgsl_fki_alloc_dmabuf(kctx, blob_size, &system_page_heads);
+       } else {
+          uint64_t start = kctx->trace_alloc ? kgsl_alloc_time_ns() : 0;
+          dmabuf_fd = kgsl_dma_heap_alloc(kctx->dma_heap_fd, blob_size);
+@@ -2224,6 +2252,7 @@
+       mem_id = kgsl_alloc_thp_bo(dctx->fd, blob_size, kgsl_flags, &dmabuf_fd);
+    }
+    if (!mem_id) {
++      free(system_page_heads);
+       ret = -ENOMEM;
+       goto out_error;
+    }
+@@ -2231,6 +2260,7 @@
+    struct kgsl_object *obj =
+       kgsl_object_create(mem_id, dmabuf_fd, req->flags, req->size, blob_size);
+    if (!obj) {
++      free(system_page_heads);
+       kgsl_free_gpuobj(dctx->fd, mem_id);
+       if (arena_enabled)
+          kgsl_blob_arena_free(arena_offset, blob_size);
+@@ -2239,6 +2269,7 @@
+       ret = -ENOMEM;
+       goto out_error;
+    }
++   obj->system_page_heads = system_page_heads;
+    obj->is_shm = !use_dma_heap;
+    obj->arena_backed = arena_enabled;
+    obj->arena_offset = arena_offset;
+@@ -3837,6 +3868,39 @@
+ static void kgsl_renderer_destroy(struct virgl_context *vctx);
+ 
+ __attribute__((visibility("default")))
++void virgl_renderer_yudi_enable_system_page_heads(void);
++
++__attribute__((visibility("default")))
++const uint64_t *virgl_renderer_yudi_get_system_page_heads(uint32_t client_id,
++                                                         uint32_t res_id, uint64_t len);
++
++/* Dispatcher only. A matching daemon knows how to use the borrowed heads. */
++void
++virgl_renderer_yudi_enable_system_page_heads(void)
++{
++   g_system_page_heads_enabled = true;
++}
++
++const uint64_t *
++virgl_renderer_yudi_get_system_page_heads(uint32_t client_id, uint32_t res_id, uint64_t len)
++{
++   if (!g_system_page_heads_enabled || !client_id || !res_id || !len ||
++       (len & (FKI_GUEST_PAGE_SIZE - 1)))
++      return NULL;
++
++   struct virgl_context *ctx = virgl_context_lookup(client_id);
++   if (!ctx || ctx->destroy != kgsl_renderer_destroy)
++      return NULL;
++   struct kgsl_context *kctx = to_kgsl_context(to_drm_context(ctx));
++   struct kgsl_object *obj = kgsl_object_from_res_id(kctx, res_id);
++   if (!obj || obj->base.res_id != res_id || !obj->exported || !obj->exportable ||
++       len > obj->blob_size)
++      return NULL;
++
++   return obj->system_page_heads;
++}
++
++__attribute__((visibility("default")))
+ int virgl_renderer_yudi_context_faulted(uint32_t ctx_id);
+ 
+ /* Queried on the host dispatcher thread, which owns the context table. */

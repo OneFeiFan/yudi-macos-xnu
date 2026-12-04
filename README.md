@@ -4,15 +4,17 @@
 
 ## 构建
 
-- GitHub Actions 的 **Build public components** 在 Linux 上交叉编译 Arm64 Anland 守护进程，生成 Magisk 手动启动模块。它们是本仓当前可从源码构建的产物。Android APK、设备内核、宿主渲染器、显示桥和访客渲染库的实机源码与完整构建入口仍在整理。
-- 用户自行准备匹配的私有 macOS 输入。私有 GitHub 仓库可配置带 `yudi-image` 标签的自托管 Linux runner，手动执行 **Assemble private macOS base image**。输出目录的父目录须已存在，目标目录须尚未存在。输出留在该机器。也可以在 Linux/WSL 克隆后直接执行同一命令。
+[安装与恢复说明](docs/INSTALL.md) · [源码目录](source/README.md) · [上游与致谢](docs/UPSTREAMS.md)
+
+- GitHub Actions 的 **Build public components** 在 Linux 上交叉编译 Arm64 Anland 守护进程，生成 Magisk 手动启动模块。它们是本仓当前可从源码构建的产物。Anland Android App 有单独的源码构建流程。设备内核、宿主渲染器、显示桥和访客渲染库的完整干净构建仍在整理。
+- 构建器按固定摘要自动下载缺失的 Tart OCI 层，并保存在私有缓存。私有 GitHub 仓库可配置带 `yudi-image` 标签的自托管 Linux runner，手动执行 **Assemble private macOS base image**。输出目录的父目录须已存在，目标目录须尚未存在。输出留在该机器。也可以在 Linux/WSL 克隆后直接执行同一命令。
 - 已部署基线与可重建组件的区别见 `manifests/baseline.json` 和[发布说明](docs/RELEASE-NOTES.md)、[源码清单](docs/SOURCE-MANIFEST.md)、[验证记录](docs/VALIDATION.md)。通过镜像布局验证的基础盘还需要设备配方及访客组件才能成为本项目的可启动盘。
 
 ```sh
 python3 tools/build.py verify
 python3 tools/build.py components --output out
 python3 tools/build.py image --check-only --inputs /private/inputs --output /private/new-output
-python3 tools/build.py image --inputs /private/inputs --output /private/new-output
+python3 tools/build.py image --download --inputs /private/inputs --output /private/new-output
 ```
 
 组件构建需要 Python、POSIX shell 和 `aarch64-linux-gnu-gcc`。镜像构建需要约 86 GB 工作空间，输入目录下的 `layers/` 存放固定版本的 66 层。详见 [私有镜像构建](vendor/macos27/NOTICE)。

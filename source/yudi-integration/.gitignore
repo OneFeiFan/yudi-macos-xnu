@@ -1,0 +1,15 @@
+# build artifacts and local-only files
+*.img
+*.bin
+*.zip
+*.apk
+*.deb
+*.tar
+*.tar.gz
+*.tar.xz
+*.raw
+*.log
+__pycache__/
+*.pyc
+build/
+.DS_Store

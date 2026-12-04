@@ -1,0 +1,250 @@
+--- a/m2v-vendor-local/crates/metal2vulkan-runtime/src/copied.rs
++++ b/m2v-vendor-local/crates/metal2vulkan-runtime/src/copied.rs
+@@ -1291,6 +1291,41 @@
+         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), copy.as_ptr(), length) };
+         // The copy holds the bytes from here on: no base until a command buffer may write it.
+         drop(bytes);
++        // SAFETY: the source and now-initialized copy remain mapped as required.
++        unsafe { self.register_copy(pages, copy, length, drops_writes, access) }
++    }
++
++    /// Initialize new mapped memory under a retained surface's read bracket.
++    ///
++    /// # Safety
++    /// The separately allocated destination is unused, and both nonoverlapping
++    /// ranges of length bytes stay mapped until the registered copy drops.
++    /// The caller has validated the full source before allocating the copy.
++    pub(crate) unsafe fn add_from_retained_access(
++        self: &Arc<Self>,
++        pages: NonNull<u8>,
++        copy: NonNull<u8>,
++        length: usize,
++        access: Arc<crate::host_memory::CopiedAccess>,
++    ) -> Result<Copied, NotCopied> {
++        let guard = access.begin(false).map_err(|()| NotCopied::Access)?;
++        // SAFETY: the source guard is held and the destination has no initialized
++        // slice or alias yet. Initialize the fresh mapping through its raw pointer.
++        unsafe { std::ptr::copy_nonoverlapping(pages.as_ptr(), copy.as_ptr(), length) };
++        guard.finish().map_err(|()| NotCopied::Access)?;
++        // SAFETY: both ranges stay mapped, with the copy now initialized.
++        Ok(unsafe { self.register_copy(pages, copy, length, false, Some(access)) })
++    }
++
++    /// Add a fully initialized copy. Both ranges must stay mapped through its life.
++    unsafe fn register_copy(
++        self: &Arc<Self>,
++        pages: NonNull<u8>,
++        copy: NonNull<u8>,
++        length: usize,
++        drops_writes: bool,
++        access: Option<Arc<crate::host_memory::CopiedAccess>>,
++    ) -> Copied {
+         let id = self.next.fetch_add(1, Ordering::Relaxed);
+         lock(&self.entries).push(Entry {
+             id,
+--- a/m2v-vendor-local/crates/metal2vulkan-runtime/src/host_memory.rs
++++ b/m2v-vendor-local/crates/metal2vulkan-runtime/src/host_memory.rs
+@@ -315,9 +315,26 @@
+     /// Force writable copied backing and bracket each runtime read or write of
+     /// the caller's pages. Use one host buffer for the lifetime of a surface,
+     /// then build any texture wrappers from that buffer.
+-    pub fn with_copied_access(mut self, access: Arc<dyn CopiedHostAccess>) -> Self {
++    pub fn with_copied_access(self, access: Arc<dyn CopiedHostAccess>) -> Self {
++        self.with_copied_access_kind(access, false)
++    }
++
++    /// Initialize the copy directly from a retained, already mapped source.
++    ///
++    /// # Safety
++    /// The caller holds the complete read/write mapping before allocation and
++    /// throughout the copy's lifetime. When the read bracket succeeds, every byte
++    /// of the source range is readable and the source mapping cannot be replaced.
++    /// This must come from an owned mapping, not an arbitrary supplied address.
++    pub unsafe fn with_retained_copied_access(self, access: Arc<dyn CopiedHostAccess>) -> Self {
++        self.with_copied_access_kind(access, true)
++    }
++
++    fn with_copied_access_kind(mut self, access: Arc<dyn CopiedHostAccess>,
++                               retained_initial_mapping: bool) -> Self {
+         self.copied_access = Some(Arc::new(CopiedAccess {
+             access,
++            retained_initial_mapping,
+             serial: std::sync::Mutex::new(()),
+             failed: std::sync::atomic::AtomicBool::new(false),
+         }));
+@@ -576,6 +593,7 @@
+ 
+ pub(super) struct CopiedAccess {
+     access: Arc<dyn CopiedHostAccess>,
++    pub(super) retained_initial_mapping: bool,
+     serial: std::sync::Mutex<()>,
+     failed: std::sync::atomic::AtomicBool,
+ }
+@@ -951,6 +969,20 @@
+ /// kernel answers no region.
+ #[cfg(target_os = "macos")]
+ pub(super) fn mapped_writable(start: u64, end: u64) -> bool {
++    mach_mapped_access(start, end, libc::VM_PROT_WRITE)
++}
++
++/// Prove the retained range already has both permissions before constructing
++/// any new Vulkan mapping. This is separate from the generic first-read probe.
++pub(super) fn mapped_retained_read_write(start: u64, end: u64) -> bool {
++    #[cfg(target_os = "macos")]
++    return mach_mapped_access(start, end, libc::VM_PROT_READ | libc::VM_PROT_WRITE);
++    #[cfg(not(target_os = "macos"))]
++    return mapped_readable(start, end) && mapped_writable(start, end);
++}
++
++#[cfg(target_os = "macos")]
++fn mach_mapped_access(start: u64, end: u64, protection: libc::c_int) -> bool {
+     unsafe extern "C" {
+         /// `<mach/mach_init.h>`: the port of this process's task.
+         static mach_task_self_: libc::mach_port_t;
+@@ -991,7 +1023,7 @@
+         if answer != libc::KERN_SUCCESS || address > covered || size == 0 {
+             return false;
+         }
+-        if info[0] & libc::VM_PROT_WRITE == 0 {
++        if info[0] & protection != protection {
+             return false;
+         }
+         covered = address.saturating_add(size);
+--- a/m2v-vendor-local/crates/metal2vulkan-runtime/src/buffer_descriptor.rs
++++ b/m2v-vendor-local/crates/metal2vulkan-runtime/src/buffer_descriptor.rs
+@@ -2480,9 +2480,19 @@
+         let size = length
+             .checked_next_multiple_of(16)
+             .ok_or_else(|| nil(call, Problem::BufferLength { length }))?;
+-        // The caller's pages are read before the copy's memory is made, so no mapping made for the
+-        // copy is among them as they are read (`CopiedBuffers::read`).
+-        let first = {
++        let retained = access.as_ref().is_some_and(|access| access.retained_initial_mapping);
++        let first = if retained {
++            let start = pointer.as_ptr() as u64;
++            let end = start.checked_add(length).ok_or_else(not_importable)?;
++            if read_only || bytes > isize::MAX as usize ||
++                !crate::host_memory::mapped_retained_read_write(start, end)
++            {
++                return Err(unreadable(failed));
++            }
++            None
++        } else {
++            // Read arbitrary caller pages before allocating so a new mapping
++            // cannot conceal a hole in the caller's range.
+             let guard = access
+                 .as_ref()
+                 .map(|access| access.begin(false))
+@@ -2493,16 +2503,13 @@
+             if let Some(guard) = guard {
+                 guard.finish().map_err(|()| internal("cannot unlock surface after initial copy"))?;
+             }
+-            first
+-        };
+-        let first = match first {
+-            Ok(first) => first,
+-            Err(why) => {
+-                return Err(match why {
++            match first {
++                Ok(first) => Some(first),
++                Err(why) => return Err(match why {
+                     NotCopied::Access => internal("cannot access copied host pages"),
+                     NotCopied::Unreadable => unreadable(failed),
+                     NotCopied::OutOfHostMemory => Error::OutOfMemory(MemoryKind::Host),
+-                });
++                }),
+             }
+         };
+         let info = shared.sharing().buffer(
+@@ -2546,7 +2553,21 @@
+         // SAFETY: the copy is the placement's `length` bytes, mapped, which nothing uses yet and
+         // which stay mapped while the import holds them; the caller's bytes, which `first` read,
+         // stay mapped as long (the caller's contract).
+-        let copied = unsafe { shared.copied.add_with_access(first, pointer, copy, access) };
++        let copied = match (first, access) {
++            (Some(first), access) => unsafe {
++                shared.copied.add_with_access(first, pointer, copy, access)
++            },
++            (None, Some(access)) => match unsafe {
++                shared.copied.add_from_retained_access(pointer, copy, bytes, access)
++            } {
++                Ok(copied) => copied,
++                Err(_) => {
++                    discard(&memory);
++                    return Err(internal("cannot access retained surface for initial copy"));
++                }
++            },
++            (None, None) => unreachable!("a retained initial mapping has an access bracket"),
++        };
+         // Its `contents` is the caller's pointer, as a no-copy buffer's is.
+         memory.mapped = Some(super::memory::Mapped::of_caller(pointer));
+         let buffer = self.buffer_of(BufferParts {
+--- a/bridge/src/lib.rs
++++ b/bridge/src/lib.rs
+@@ -679,6 +679,36 @@
+     release: Option<Xm2vHostCopyReleaseFn>,
+     context: *mut c_void,
+ ) -> *mut Buffer {
++
++    new_seeded_host_copy(dev, ptr, length, resource_options, begin, end, release, context, false)
++}
++
++#[no_mangle]
++pub extern "C" fn xm2v_buffer_new_seeded_retained_host_copy(
++    dev: *mut Device,
++    ptr: *mut c_void,
++    length: u64,
++    resource_options: u64,
++    begin: Option<Xm2vHostCopyAccessFn>,
++    end: Option<Xm2vHostCopyAccessFn>,
++    release: Option<Xm2vHostCopyReleaseFn>,
++    context: *mut c_void,
++) -> *mut Buffer {
++
++    new_seeded_host_copy(dev, ptr, length, resource_options, begin, end, release, context, true)
++}
++
++fn new_seeded_host_copy(
++    dev: *mut Device,
++    ptr: *mut c_void,
++    length: u64,
++    resource_options: u64,
++    begin: Option<Xm2vHostCopyAccessFn>,
++    end: Option<Xm2vHostCopyAccessFn>,
++    release: Option<Xm2vHostCopyReleaseFn>,
++    context: *mut c_void,
++    retained: bool,
++) -> *mut Buffer {
+     let access = Arc::new(SurfaceAccess { context: context as usize, begin, end, release });
+     guard(std::ptr::null_mut(), || {
+         if context.is_null() || begin.is_none() || end.is_none() || release.is_none() {
+@@ -687,7 +717,14 @@
+         let dev = get(dev)?;
+         let opts = raw_opts(resource_options)?;
+         let nn = NonNull::new(ptr.cast::<u8>()).ok_or_else(|| "null ptr".to_string())?;
+-        let memory = unsafe { HostMemory::new(nn) }.with_copied_access(access);
++        let memory = unsafe { HostMemory::new(nn) };
++        let memory = if retained {
++            // SAFETY: the retained entry point requires a stable, live mapping
++            // owned by context, including throughout every successful bracket.
++            unsafe { memory.with_retained_copied_access(access) }
++        } else {
++            memory.with_copied_access(access)
++        };
+         let buffer = unsafe { dev.new_buffer_with_bytes_no_copy(memory, length, opts, None) }
+             .map_err(|e| format!("new_buffer_seeded_host_copy: {e:?}"))?;
+         Ok(boxed(buffer))
+--- a/bridge/include/xnu_m2v.h
++++ b/bridge/include/xnu_m2v.h
+@@ -173,6 +173,11 @@
+ /* The bridge takes ownership of context on every call. Access callbacks must
+  * be non-reentrant. End runs once for every successful Begin. */
+ Xm2vBuffer *xm2v_buffer_new_seeded_host_copy(Xm2vDevice *dev, void *ptr,
++    uint64_t length, uint64_t opts, Xm2vHostCopyAccessFn begin,
++    Xm2vHostCopyAccessFn end, Xm2vHostCopyReleaseFn release, void *context);
++/* The context owns the already live read/write mapping until release. A
++ * successful read bracket guarantees the full range is stable and readable. */
++Xm2vBuffer *xm2v_buffer_new_seeded_retained_host_copy(Xm2vDevice *dev, void *ptr,
+     uint64_t length, uint64_t opts, Xm2vHostCopyAccessFn begin,
+     Xm2vHostCopyAccessFn end, Xm2vHostCopyReleaseFn release, void *context);
+ bool xm2v_buffer_iosurface_plane_has_policy_shadow(Xm2vBuffer *buf,

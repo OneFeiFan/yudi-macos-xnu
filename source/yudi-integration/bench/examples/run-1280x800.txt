@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+cd /System/Volumes/Data/var/tmp/p2
+curl -fsS -O http://192.168.77.1:8080/render-bench
+curl -fsS -O http://192.168.77.1:8080/vert.spv
+curl -fsS -O http://192.168.77.1:8080/frag.spv
+chmod +x render-bench
+export VT_ICD=/Library/GPUBundles/XnuCpuMetal.bundle/Contents/Frameworks/libvulkan_virtio.dylib
+./render-bench 1280 800 120 200000

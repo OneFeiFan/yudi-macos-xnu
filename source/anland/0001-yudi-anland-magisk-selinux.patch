@@ -1,0 +1,19 @@
+diff --git a/magisk_module/sepolicy.rule b/magisk_module/sepolicy.rule
+index 685a29e..4c1497c 100644
+--- a/magisk_module/sepolicy.rule
++++ b/magisk_module/sepolicy.rule
+@@ -11,3 +11,14 @@ allow surfaceflinger droidspacesd fd use
+ allow hal_graphics_composer_default droidspacesd fd use
+ allow untrusted_app su unix_stream_socket { read write }
+ allow untrusted_app_34 su unix_stream_socket { read write }
++
++# The app must look up /data/local/tmp/display_daemon.sock (shell_data_file).
++# KernelSU already allows every domain to use the ksu daemon's unix sockets
++# (read/write/connectto), so only the sock_file lookup is missing here.
++allow untrusted_app shell_data_file sock_file { getattr read write }
++
++# xnulinux guest: fki's kernel threads read/write the guest files under
++# /data/local/tmp/xnu (fb.raw, input-in, console-in, mac2.img). With SELinux
++# enforcing the guest cannot mount its root disk without this.
++allow kernel shell_data_file file { open read write getattr map lock }
++allow kernel shell_data_file dir { search getattr }

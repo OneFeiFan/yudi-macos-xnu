@@ -1,0 +1,19 @@
+本仓库由多个独立模块组成，按目录边界采用不同许可证。每个源文件都带有
+SPDX-License-Identifier 行；完整的许可证文本位于 LICENSES/ 目录。
+
+  GPL-2.0-only   host/ 中派生自 Linux 内核接口的部分，以及任何如此标注的文件
+  GPL-3.0        anland/（链接 Anland 的 GPL-3.0 producer 库）
+  MIT            tools/、bench/、docs/ 以及其他标注为 MIT 的自有文件
+
+逐文件清单见 docs/ASSETS.md。
+
+This repository is a collection of independent components under different
+licenses, kept separate at directory boundaries. Each source file carries an
+SPDX-License-Identifier line; the full license texts are in LICENSES/.
+
+  GPL-2.0-only   parts of host/ derived from the Linux kernel interface, and
+                 any file marked as such
+  GPL-3.0        anland/ (links the GPL-3.0 Anland producer library)
+  MIT            tools/, bench/, docs/, and other self-authored files marked MIT
+
+See docs/ASSETS.md for the per-file inventory.

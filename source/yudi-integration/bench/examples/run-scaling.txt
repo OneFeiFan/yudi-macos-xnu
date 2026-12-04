@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MIT
+./render-bench 1280 800 120 50000
+./render-bench 1280 800 120 100000
+./render-bench 1280 800 120 400000
+./render-bench 1920 1200 120 200000

@@ -19,6 +19,7 @@ LAYER_COUNT = 66
 COMPRESSED_BYTES = 29_930_705_251
 ASIF_BYTES = 35_056_099_328
 RAW_BYTES = 50_000_000_000
+OCI_REPOSITORY = "ghcr.io/cirruslabs/macos-golden-gate-vanilla"
 MANIFEST_SHA256 = "dd47a8d7915ee2863f01bfcd74ca0e1a568d4a1e6cf298d2f740c1f301e44f0a"
 
 
@@ -54,23 +55,58 @@ def check_space(output_parent):
         raise ValueError(f"insufficient output space: {free:,} bytes free, {required:,} required")
 
 
+def verify_layer(path, number, expected_size, expected_digest):
+    try:
+        info = path.stat()
+    except FileNotFoundError as error:
+        raise ValueError(f"layer {number:02d}: missing") from error
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"layer {number:02d}: expected a regular file")
+    if info.st_size != expected_size:
+        raise ValueError(f"layer {number:02d}: size {info.st_size:,}, expected {expected_size:,}")
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1 << 20), b""):
+            digest.update(chunk)
+    if digest.hexdigest() != expected_digest:
+        raise ValueError(f"layer {number:02d}: SHA-256 mismatch")
+
+
 def check_inputs(directory, layers):
     for number, expected_size, expected_digest, _ in layers:
-        path = directory / f"{number:02d}.bin"
-        try:
-            info = path.stat()
-        except FileNotFoundError as error:
-            raise ValueError(f"layer {number:02d}: missing") from error
-        if not stat.S_ISREG(info.st_mode):
-            raise ValueError(f"layer {number:02d}: expected a regular file")
-        if info.st_size != expected_size:
-            raise ValueError(f"layer {number:02d}: size {info.st_size:,}, expected {expected_size:,}")
-        digest = hashlib.sha256()
-        with path.open("rb") as source:
-            for chunk in iter(lambda: source.read(1 << 20), b""):
-                digest.update(chunk)
-        if digest.hexdigest() != expected_digest:
-            raise ValueError(f"layer {number:02d}: SHA-256 mismatch")
+        verify_layer(directory / f"{number:02d}.bin", number, expected_size, expected_digest)
+
+
+def download_missing_layers(directory, layers, output_parent):
+    directory.mkdir(parents=True, exist_ok=True)
+    extra_bytes = sum(size for number, size, _, _ in layers
+                      if not os.path.lexists(directory / f"{number:02d}.bin"))
+    cache_free = shutil.disk_usage(directory).free
+    shared_filesystem = directory.stat().st_dev == output_parent.stat().st_dev
+    required = extra_bytes + (ASIF_BYTES + RAW_BYTES if shared_filesystem else 0)
+    if cache_free < required:
+        raise ValueError(f"insufficient space for download and assembly: {cache_free:,} bytes free, {required:,} required")
+    oras = shutil.which("oras") if extra_bytes else None
+    if extra_bytes and not oras:
+        raise ValueError("install ORAS to download the pinned macOS layers")
+    for number, size, digest, _ in layers:
+        layer = directory / f"{number:02d}.bin"
+        if os.path.lexists(layer):
+            verify_layer(layer, number, size, digest)
+            continue
+        print(f"Fetching pinned OCI layer {number:02d}", flush=True)
+        with tempfile.TemporaryDirectory(prefix=".download-", dir=directory) as temporary:
+            candidate = Path(temporary) / "layer"
+            try:
+                subprocess.run([oras, "blob", "fetch", "--output", candidate,
+                                f"{OCI_REPOSITORY}@sha256:{digest}"], check=True)
+            except subprocess.CalledProcessError as error:
+                raise ValueError(f"layer {number:02d}: OCI fetch failed with code {error.returncode}") from error
+            verify_layer(candidate, number, size, digest)
+            try:
+                os.link(candidate, layer)
+            except FileExistsError:
+                verify_layer(layer, number, size, digest)
 
 
 def check_dependencies():
@@ -115,15 +151,20 @@ def main():
     parser.add_argument("--inputs", required=True, type=absolute_path, help="private directory containing layers/01.bin through layers/66.bin")
     parser.add_argument("--output", required=True, type=absolute_path, help="new directory for the verified disk.raw")
     parser.add_argument("--check-only", action="store_true", help="verify private layers and available disk space without building")
+    parser.add_argument("--download", action="store_true", help="fetch missing OCI layers by their fixed digests")
     args = parser.parse_args()
     try:
         if os.path.lexists(args.output):
             raise ValueError(f"output already exists: {args.output}")
         if not args.output.parent.is_dir():
             raise ValueError(f"output parent is not an existing directory: {args.output.parent}")
-        layers = (args.inputs / "layers").resolve(strict=True)
         check_space(args.output.parent)
-        check_inputs(layers, read_manifest())
+        layers = args.inputs / "layers"
+        manifest = read_manifest()
+        if args.download:
+            download_missing_layers(layers, manifest, args.output.parent)
+        else:
+            check_inputs(layers.resolve(strict=True), manifest)
         print(f"Input check passed: {LAYER_COUNT} layers matched size and SHA-256", flush=True)
         if not args.check_only:
             build(layers, args.output)
