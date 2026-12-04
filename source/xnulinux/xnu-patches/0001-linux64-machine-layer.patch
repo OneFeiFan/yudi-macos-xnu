@@ -1,0 +1,2428 @@
+The LINUX64 machine layer: XNU hosted inside a Linux kernel by xnu.ko.
+
+The CPU, MMU and exceptions are Linux's: XNU runs at EL1 on Linux's page tables (its kernel L1 entries installed by the
+host), with hardware interrupts masked and a virtual interrupt flag; exceptions are taken in Linux's vectors and handed
+back (kernel faults to linux64_kernel_fault, user space through linux64_el0_run/linux64_el0_exception). Idle, timers,
+the console, printf/kprintf, panics and failed asserts go to the host; entropy comes from the host until corecrypto
+registers. Every hosted path is behind `if (linux64_hook)`: the same kernel still boots on hardware.
+
+The interface to the host is linux64/linux64_abi.h (shared with xnu.ko) and linux64/linux64.h, copied into
+EXTERNAL_HEADERS/linux64 from xnu-patches/include by scripts/vm-xnu-rebuild.sh.
+
+diff --git a/bsd/dev/arm64/sysctl.c b/bsd/dev/arm64/sysctl.c
+index f380ae5..7db22a8 100644
+--- a/bsd/dev/arm64/sysctl.c
++++ b/bsd/dev/arm64/sysctl.c
+@@ -303,7 +303,7 @@ static int
+ virtual_address_size SYSCTL_HANDLER_ARGS
+ {
+ #pragma unused(arg1, arg2, oidp)
+-	int return_value = 64 - T0SZ_BOOT;
++	int return_value = 64 - T0SZ_HW;   /* LINUX64: the user address width (pmap_user_va_bits) */
+ 	return SYSCTL_OUT(req, &return_value, sizeof(return_value));
+ }
+ 
+diff --git a/config/MASTER.arm64.bcm2837 b/config/MASTER.arm64.bcm2837
+index 0c52cc6..87d19c7 100644
+--- a/config/MASTER.arm64.bcm2837
++++ b/config/MASTER.arm64.bcm2837
+@@ -33,7 +33,7 @@
+ #  BSD_RELEASE =    [ BSD_BASE no_printf_str no_kprintf_str secure_kernel config_imgsrc_access ]
+ #  BSD_DEV =        [ BSD_BASE config_netboot config_imgsrc_access pgo config_vnguard rosetta BSD_EXTRAS_DEV ]
+ #  BSD_DEBUG =      [ BSD_BASE config_netboot config_imgsrc_access pgo config_vnguard rosetta BSD_EXTRAS_DEBUG ]
+-#  FILESYS_BASE =   [ devfs fifo fs_compression config_protect config_mnt_rootsnap config_triggers config_fse routefs namedstreams config_dataless_files bindfs config_ext_resolver config_firmlinks config_searchfs config_file_leases ]
++#  FILESYS_BASE =   [ devfs fifo fs_compression config_protect config_mnt_rootsnap config_triggers config_fse routefs namedstreams config_dataless_files bindfs config_ext_resolver config_firmlinks config_searchfs config_file_leases config_mount_prebootrecovery ]
+ #  FILESYS_RELEASE= [ FILESYS_BASE ]
+ #  FILESYS_DEV =    [ FILESYS_BASE fdesc config_union_mounts ]
+ #  FILESYS_DEBUG =  [ FILESYS_BASE fdesc config_union_mounts ]
+diff --git a/libkern/crypto/corecrypto_rand.c b/libkern/crypto/corecrypto_rand.c
+index d46815b..acea296 100644
+--- a/libkern/crypto/corecrypto_rand.c
++++ b/libkern/crypto/corecrypto_rand.c
+@@ -27,9 +27,19 @@
+  */
+ 
+ #include <libkern/crypto/crypto_internal.h>
++#include <linux64/linux64.h>
+ #include <corecrypto/ccrng.h>
++#include <string.h>
+ #include <libkern/crypto/rand.h>
+ 
++/*
++ * LINUX64 (xnulinux): until the corecrypto kext registers g_crypto_funcs (and on a hosted kernel without it), random
++ * bytes come from the host's generator (Linux's get_random_bytes, LINUX64_CALL_RANDOM). A context made before then
++ * holds nothing (linux64_rng_ctx_size).
++ */
++#define linux64_rng_fallback()  (g_crypto_funcs == NULL && linux64_hook != 0)
++#define linux64_rng_ctx_size    (2 * sizeof(uint64_t))
++
+ int
+ cc_rand_generate(void *out, size_t outlen)
+ {
+@@ -41,6 +51,9 @@ cc_rand_generate(void *out, size_t outlen)
+ 		if (rng_state != NULL) {
+ 			error = ccrng_generate(rng_state, outlen, out);
+ 		}
++	} else if (linux64_rng_fallback()) {
++		linux64_random(out, outlen);
++		error = 0;
+ 	}
+ 
+ 	return error;
+@@ -58,6 +71,10 @@ crypto_random_generate(
+ 	void *random,
+ 	size_t random_size)
+ {
++	if (linux64_rng_fallback()) {
++		linux64_random(random, random_size);
++		return;
++	}
+ 	g_crypto_funcs->random_generate_fn(ctx, random, random_size);
+ }
+ 
+@@ -67,12 +84,19 @@ crypto_random_uniform(
+ 	uint64_t bound,
+ 	uint64_t *random)
+ {
++	if (linux64_rng_fallback()) {
++		*random = linux64_random_uniform(bound);
++		return;
++	}
+ 	g_crypto_funcs->random_uniform_fn(ctx, bound, random);
+ }
+ 
+ size_t
+ crypto_random_kmem_ctx_size(void)
+ {
++	if (linux64_rng_fallback()) {
++		return linux64_rng_ctx_size;
++	}
+ 	return g_crypto_funcs->random_kmem_ctx_size_fn();
+ }
+ 
+@@ -80,5 +104,9 @@ void
+ crypto_random_kmem_init(
+ 	crypto_random_ctx_t ctx)
+ {
++	if (linux64_rng_fallback()) {
++		memset(ctx, 0, linux64_rng_ctx_size);
++		return;
++	}
+ 	g_crypto_funcs->random_kmem_init_fn(ctx);
+ }
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+index ac1713e..8486021 100644
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1,4 +1,5 @@
+ #include <kern/boot_progress.h>
++#include <linux64/linux64.h>
+ /*
+  * Copyright (c) 2007-2024 Apple Inc. All rights reserved.
+  *
+@@ -228,6 +229,13 @@ extern vm_offset_t segLOWESTKC, segHIGHESTKC, segLOWESTROKC, segHIGHESTROKC;
+ extern vm_offset_t segLOWESTAuxKC, segHIGHESTAuxKC, segLOWESTROAuxKC, segHIGHESTROAuxKC;
+ extern vm_offset_t segLOWESTRXAuxKC, segHIGHESTRXAuxKC, segHIGHESTNLEAuxKC;
+ 
++/* LINUX64 (xnulinux): the hosted machine layer's state (linux64/linux64.h), set by xnu.ko before arm_init */
++uintptr_t linux64_hook;
++uintptr_t linux64_slide;
++unsigned int linux64_vint[LINUX64_CPU_SLOTS];
++unsigned int linux64_ipi_pending[LINUX64_CPU_SLOTS];
++unsigned long linux64_dbg[LINUX64_NCOUNTERS];
++
+ static void
+ arm_slide_rebase_and_sign_image(void)
+ {
+@@ -285,10 +293,14 @@ arm_slide_rebase_and_sign_image(void)
+ 		 * using hardcoded kernel link address
+ 		 */
+ 		slide = (uintptr_t)k_mh - VM_KERNEL_LINK_ADDRESS;
++		if (linux64_hook) {
++			/* LINUX64: xnu.ko loaded, slid (load commands too) and signed the image already. */
++			slide = linux64_slide;
++		}
+ 
+ 		/* rebase and sign jops */
+ 		static_kernelcache = &__thread_starts_sect_end[0] != &__thread_starts_sect_start[0];
+-		if (static_kernelcache) {
++		if (static_kernelcache && !linux64_hook) {
+ 			rebase_threaded_starts( &__thread_starts_sect_start[0],
+ 			    &__thread_starts_sect_end[0],
+ 			    (uintptr_t)k_mh, (uintptr_t)k_mh - slide, slide);
+@@ -341,6 +353,28 @@ arm_auxkc_init(void *mh, void *base)
+ #endif /* defined(HAS_APPLE_PAC) */
+ }
+ 
++/*
++ * LINUX64 (xnulinux): where a secondary CPU starts (LINUX64_CALL_CPU_START), on the host's thread for that CPU, in
++ * its own world (the host's page tables, which hold XNU's kernel mappings; XNU's keys). start_cpu's work on hardware
++ * (MMU, vectors, stacks) is the host's; arm_init_cpu sets the thread pointer and goes on into the scheduler.
++ */
++void arm_init_cpu(cpu_data_t *cpu_data_ptr, uint64_t hib_header_phys);
++void linux64_cpu_entry(cpu_data_t *cpu_data_ptr) __attribute__((noreturn));
++void
++linux64_cpu_entry(cpu_data_t *cpu_data_ptr)
++{
++	arm_init_cpu(cpu_data_ptr, 0);
++	__builtin_unreachable();
++}
++
++/* LINUX64: a failed assert() while hosted (see kern/assert.h); the host may end the run. */
++void
++linux64_assert_report(const char *file, int line, const char *expr)
++{
++	struct linux64_assert_info a = { file, line, expr };
++	linux64_call(LINUX64_CALL_ASSERT, &a);
++}
++
+ /*
+  *		Routine:		arm_init
+  *		Function:		Runs on the boot CPU, once, on entry from iBoot.
+@@ -431,6 +465,17 @@ arm_init(
+ 		/* Native non-Apple 4K builds expose the hardware page size at any RAM size. */
+ #if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
+ 		PAGE_SHIFT_CONST = ARM_PGSHIFT;
++		/*
++		 * LINUX64 (xnulinux): hosted, the host's 4 KB translation granule is the hardware page; boot-arg linux64_vm16k=1
++		 * makes the kernel's VM page 16 KB over it (PAGE_RATIO 4, as Apple's 4 KB-granule SoCs run with more than 1 GB):
++		 * a quarter of the page faults, and the page size macOS binaries are built for.
++		 */
++		{
++			uint32_t vm16k = 0;
++			if (linux64_hook && PE_parse_boot_argn("linux64_vm16k", &vm16k, sizeof(vm16k)) && vm16k) {
++				PAGE_SHIFT_CONST = PAGE_MAX_SHIFT;
++			}
++		}
+ #else
+ 		/*
+ 		 * Select the advertised kernel page size.
+diff --git a/osfmk/arm/cpu_data.h b/osfmk/arm/cpu_data.h
+index 743117b..753d128 100644
+--- a/osfmk/arm/cpu_data.h
++++ b/osfmk/arm/cpu_data.h
+@@ -61,8 +61,9 @@ current_thread_fast(void)
+ 	 *
+ 	 * and ignores the "attribute const", so do it the "dumb" way.
+ 	 */
++	/* LINUX64 (xnulinux): TPIDR_EL1 belongs to Linux; XNU's kernel keeps its thread pointer in TPIDRRO_EL0 */
+ 	unsigned long result;
+-	__asm__ ("mrs %0, TPIDR_EL1" : "=r" (result));
++	__asm__ ("mrs %0, TPIDRRO_EL0" : "=r" (result));
+ 	return __unsafe_forge_single(thread_t, result);
+ #else
+ 	// TPIDRPRW
+@@ -101,7 +102,7 @@ current_thread_volatile(void)
+ 	 */
+ #if defined(__arm64__)
+ 	unsigned long result;
+-	__asm__ volatile ("mrs %0, TPIDR_EL1" : "=r" (result));
++	__asm__ volatile ("mrs %0, TPIDRRO_EL0" : "=r" (result));	/* LINUX64: see current_thread_fast */
+ 	return __unsafe_forge_single(thread_t, result);
+ #else
+ 	// TPIDRPRW
+@@ -114,7 +115,16 @@ current_thread_volatile(void)
+ static inline vm_offset_t
+ exception_stack_pointer(void)
+ {
+-	vm_offset_t result = 0;
++	vm_offset_t result = 0, spsel;
++	/*
++	 * LINUX64 (xnulinux): hosted XNU runs on Linux's SP_EL1 stack, and SP_EL0 is
++	 * Linux's `current`; never flip SPSel. When already on SP_EL1, sp is the answer.
++	 */
++	__asm__ volatile ("mrs %0, SPSel" : "=r" (spsel));
++	if (spsel & 1) {
++		__asm__ volatile ("mov %0, sp" : "=r" (result));
++		return result;
++	}
+ 	__asm__ volatile (
+                  "msr		SPSel, #1  \n"
+                  "mov		%0, sp     \n"
+diff --git a/osfmk/arm/locks.h b/osfmk/arm/locks.h
+index e5c898f..da72512 100644
+--- a/osfmk/arm/locks.h
++++ b/osfmk/arm/locks.h
+@@ -112,7 +112,14 @@ extern bool                has_lock_pv;
+ #define LOCK_SNOOP_SPINS_MCS    10
+ #define LOCK_PRETEST            0
+ 
+-#define wait_for_event()        __builtin_arm_wfe()
++/*
++ * LINUX64 (xnulinux): a CPU waiting here may wait for another that the host holds (it runs Linux for a while); every
++ * ~1 ms of waiting lets the host take this CPU's interrupts, so the two cannot wait on each other forever
++ * (linux64_spin_relax, osfmk/arm/machine_routines_common.c).
++ */
++extern unsigned long linux64_hook;
++extern void linux64_spin_relax(void);
++#define wait_for_event()        ({ __builtin_arm_wfe(); if (__improbable(linux64_hook)) linux64_spin_relax(); })
+ 
+ #ifndef __BUILDING_XNU_LIB_UNITTEST__
+ #if SCHED_HYGIENE_DEBUG
+diff --git a/osfmk/arm/machdep_call.c b/osfmk/arm/machdep_call.c
+index 7dc0e57..349d015 100644
+--- a/osfmk/arm/machdep_call.c
++++ b/osfmk/arm/machdep_call.c
+@@ -38,6 +38,7 @@
+ 
+ #include <kern/thread.h>
+ #include <mach/mach_types.h>
++#include <linux64/linux64.h>
+ #include <arm/machdep_call.h>
+ #if __arm64__
+ #include <arm64/machine_machdep.h>
+@@ -49,6 +50,10 @@ uintptr_t
+ get_tpidrro(void)
+ {
+ 	uintptr_t       uthread;
++	if (linux64_hook) {
++		/* LINUX64 (xnulinux): in the kernel TPIDRRO_EL0 is the thread pointer; EL0 gets cthread_self on return */
++		return current_thread()->machine.cthread_self;
++	}
+ 	__asm__ volatile ("mrs %0, TPIDRRO_EL0" : "=r" (uthread));
+ 	return uthread;
+ }
+@@ -56,6 +61,9 @@ get_tpidrro(void)
+ void
+ set_tpidrro(uintptr_t uthread)
+ {
++	if (linux64_hook) {
++		return;	/* LINUX64: loaded from cthread_self on the way back to user space (linux64_el0_run) */
++	}
+ 	__asm__ volatile ("msr TPIDRRO_EL0, %0" : : "r" (uthread));
+ }
+ 
+diff --git a/osfmk/arm/machine_routines_common.c b/osfmk/arm/machine_routines_common.c
+index b65f76c..eac911b 100644
+--- a/osfmk/arm/machine_routines_common.c
++++ b/osfmk/arm/machine_routines_common.c
+@@ -27,6 +27,7 @@
+  */
+ 
+ #include <arm/machine_cpu.h>
++#include <linux64/linux64.h>
+ #include <arm/cpu_internal.h>
+ #include <arm/cpuid.h>
+ #include <arm/cpuid_internal.h>
+@@ -1094,6 +1095,59 @@ ml_set_interrupts_enabled_with_debug(boolean_t enable, boolean_t __unused debug)
+ 
+ 	thread = current_thread();
+ 
++	{
++		/*
++		 * LINUX64 (xnulinux): XNU runs on its own kernel stacks, where Linux cannot take an interrupt
++		 * (its entry code treats a foreign stack as overflow). Keep IRQs masked in hardware and track
++		 * XNU's view in linux64_vint (per CPU); timer "interrupts" are delivered from cpu_idle.
++		 */
++		if (linux64_hook) {
++			unsigned int slot = linux64_cpu_slot();
++			boolean_t was = linux64_vint[slot] ? TRUE : FALSE;
++			if (enable && !was) {
++				/*
++				 * Kernel code that runs long without going to user space or idle never sees a host interrupt
++				 * (hardware IRQs stay masked in XNU's kernel), which stalls Linux (RCU) and stops XNU's own
++				 * clock. Where XNU would take a pending interrupt, re-enabling interrupts, let Linux run its
++				 * interrupts every 2 ms and deliver XNU's timer if it is due, as the IRQ path does; and take an
++				 * IPI another CPU sent.
++				 */
++				static uint64_t linux64_last_kyield[LINUX64_CPU_SLOTS];
++				uint64_t now = mach_absolute_time();
++				cpu_data_t *cdp = thread->machine.CpuDatap;
++				if (cdp->cpu_int_state == NULL) {
++					if (now - linux64_last_kyield[slot] > 48000) {
++						extern void rtclock_intr(unsigned int);
++						linux64_last_kyield[slot] = now;
++						/*
++						 * Not with preemption off (a spinlock held): Linux may reschedule this CPU's thread
++						 * away for as long as it likes, and every other CPU spins on the lock until XNU's
++						 * ticket-lock timeout panics.
++						 */
++						if (get_preemption_level() == 0) {
++							linux64_call2(LINUX64_CALL_PREEMPTED, 1, 0);
++						}
++						if (cdp->rtcPop != 0 && cdp->rtcPop != 0xFFFFFFFFFFFFFFFFULL && mach_absolute_time() >= cdp->rtcPop) {
++							cdp->cpu_decrementer = -1;
++							rtclock_intr(FALSE);
++						}
++					}
++					linux64_ipi_take();
++				}
++				if (get_preemption_level() == 0) {
++					while (thread->machine.CpuDatap->cpu_pending_ast & AST_URGENT) {
++						ast_taken_kernel();
++					}
++				}
++				/* ast_taken_kernel may have switched this thread out: it can be back on another CPU */
++				linux64_vint[linux64_cpu_slot()] = 1;
++			} else if (!enable) {
++				linux64_vint[slot] = 0;
++			}
++			return was;
++		}
++	}
++
+ 	state = __builtin_arm_rsr("DAIF");
+ 
+ 	if (__improbable(!(state & DAIF_DEBUGF))) {
+@@ -1366,6 +1420,68 @@ ml_early_cpu_max_number(void)
+ 	return ml_get_max_cpu_number();
+ }
+ 
++/*
++ * LINUX64 (xnulinux): inter-processor interrupts while hosted. The sender sets the target's pending slot and asks the
++ * host to make the target look (wake it from its idle call, or interrupt its user code); the target takes it where its
++ * interrupts are enabled again (ml_set_interrupts_enabled), when the host interrupted its user code, and after idle,
++ * as the IPI's FIQ would be taken on hardware: cpu_signal_handler, with interrupts off.
++ */
++/*
++ * LINUX64 (xnulinux): called from spin-waits (wait_for_event, the cross-call wait). The CPU being waited for may be
++ * held by the host: in a call into it (file I/O, idle) or running Linux there. On hardware this CPU would take
++ * interrupts meanwhile; hosted, with interrupts masked here, the host would never get this CPU back, and if the other
++ * CPU's host side waits for this one (an IPI, a lock), neither moves. So every ~1 ms of spinning the host takes this
++ * CPU's interrupts (LINUX64_CALL_PREEMPTED). Nothing of XNU's runs here (no IPI, no AST): the spinning code may hold
++ * per-CPU lock state that a context switch would break.
++ */
++static uint64_t linux64_last_relax[LINUX64_CPU_SLOTS];
++void
++linux64_spin_relax(void)
++{
++	unsigned int slot = linux64_cpu_slot();
++	uint64_t now = mach_absolute_time();
++
++	if (now - linux64_last_relax[slot] < 24000) {     /* ~1 ms of the 24 MHz timebase */
++		return;
++	}
++	linux64_last_relax[slot] = now;
++	linux64_call2(LINUX64_CALL_PREEMPTED, 1, 0);
++	/*
++	 * Spinning with XNU's interrupts enabled, a CPU takes another CPU's IPI on hardware (its FIQ): the other may be
++	 * waiting for exactly that (a cross-call's acknowledgment) before it lets go of what this one spins on. Take a
++	 * pending one here as the FIQ would, interrupts off around the handler; no AST, no context switch.
++	 */
++	if (linux64_vint[slot] && getCpuDatap()->cpu_int_state == NULL) {
++		linux64_vint[slot] = 0;
++		linux64_ipi_take();
++		linux64_vint[slot] = 1;
++	}
++}
++
++void
++linux64_ipi_take(void)
++{
++	unsigned int slot = linux64_cpu_slot();
++
++	if (os_atomic_load(&linux64_ipi_pending[slot], relaxed) && os_atomic_xchg(&linux64_ipi_pending[slot], 0, acquire)) {
++		cpu_signal_handler();
++	}
++}
++
++void
++linux64_cpu_signal(unsigned int cpu)
++{
++	cpu_data_t *target = CpuDataEntries[cpu].cpu_data_vaddr;
++	uint64_t mpidr;
++
++	if (target == NULL) {
++		return;
++	}
++	mpidr = target->cpu_phys_id;
++	os_atomic_store(&linux64_ipi_pending[LINUX64_CPU_SLOT(mpidr)], 1, release);
++	linux64_call2(LINUX64_CALL_IPI, mpidr, 0);
++}
++
+ void
+ ml_set_max_cpus(unsigned int max_cpus __unused)
+ {
+@@ -1384,6 +1500,12 @@ ml_wait_max_cpus(void)
+ {
+ 	assert(lockdown_done);
+ 	lck_mtx_lock(&max_cpus_lock);
++	{
++		/* LINUX64 (xnulinux): hosted without the CPU kext that calls ml_set_max_cpus(); one CPU, known now. */
++		if (linux64_hook) {
++			max_cpus_initialized = MAX_CPUS_SET;
++		}
++	}
+ 	while (max_cpus_initialized != MAX_CPUS_SET) {
+ 		max_cpus_initialized = MAX_CPUS_WAIT;
+ 		lck_mtx_sleep(&max_cpus_lock, LCK_SLEEP_DEFAULT, &max_cpus_initialized, THREAD_UNINT);
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+index 79d0bc1..fc50363 100644
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -327,6 +327,32 @@ const struct page_table_attr * const native_pt_attr = &pmap_pt_attr_16k;
+ const struct page_table_attr * const native_pt_attr = &pmap_pt_attr_4k;
+ #endif /* !__ARM_16K_PG__ */
+ 
++#if !__ARM_16K_PG__ && !ARM_PARAMETERIZED_PMAP
++/*
++ * LINUX64 (xnulinux): user pmaps of a 4 KiB build walk from level 0 and span the 47 bits TTBR0 runs with (T0SZ_HW), as a macOS
++ * userland expects (ThreadSanitizer's shadow, nano malloc and MACH_VM_MAX_ADDRESS all sit above the 39 bits a level-1 root reaches).
++ * The kernel pmap keeps pmap_pt_attr_4k (TTBR1, level-1 root).
++ */
++const struct page_table_attr pmap_pt_attr_4k_user = {
++	.pta_level_info = pmap_table_level_info_4k,
++	.pta_root_level = PMAP_TT_L0_LEVEL,
++	.pta_commpage_level = PMAP_TT_L1_LEVEL,
++	.pta_max_level  = PMAP_TT_L3_LEVEL,
++	.pta_ops = &native_pt_ops,
++	.ap_ro = ARM_PTE_AP(AP_RORO),
++	.ap_rw = ARM_PTE_AP(AP_RWRW),
++	.ap_rona = ARM_PTE_AP(AP_RONA),
++	.ap_rwna = ARM_PTE_AP(AP_RWNA),
++	.ap_xn = ARM_PTE_PNX | ARM_PTE_NX,
++	.ap_x = ARM_PTE_PNX,
++	.pta_page_size  = 4096,
++	.pta_pagezero_size = 4096,
++	.pta_page_shift = 12,
++	.pta_va_valid_mask = (1ULL << (64 - T0SZ_HW)) - 1,
++};
++const struct page_table_attr * const user_pt_attr = &pmap_pt_attr_4k_user;
++#endif /* !__ARM_16K_PG__ && !ARM_PARAMETERIZED_PMAP */
++
+ 
+ #if DEVELOPMENT || DEBUG
+ int vm_footprint_suspend_allowed = 1;
+@@ -520,7 +546,7 @@ _Static_assert((ARM64_MAX_OFFSET_DEVICE_LARGE > ARM64_MIN_MAX_ADDRESS) && (ARM64
+ _Static_assert((ARM64_MAX_OFFSET_DEVICE_SMALL > ARM64_MIN_MAX_ADDRESS) && (ARM64_MAX_OFFSET_DEVICE_SMALL <= MACH_VM_MAX_ADDRESS),
+     "Small device address space size outside allowable range");
+ 
+-#  ifdef XNU_TARGET_OS_OSX
++#  if defined(XNU_TARGET_OS_OSX) || !__ARM_16K_PG__   /* LINUX64: macOS userland gets the whole 47-bit space by default */
+ SECURITY_READ_ONLY_LATE(vm_map_offset_t) arm64_pmap_max_offset_default = MACH_VM_MAX_ADDRESS;
+ #  else
+ SECURITY_READ_ONLY_LATE(vm_map_offset_t) arm64_pmap_max_offset_default = 0x0;
+@@ -2983,7 +3009,8 @@ pmap_root_alloc_size(pmap_t pmap)
+ 	const pt_attr_t * const pt_attr = pmap_get_pt_attr(pmap);
+ 	unsigned int root_level = pt_attr_root_level(pt_attr);
+ 	const uint64_t index = pt_attr_va_valid_mask(pt_attr);
+-	return ((index >> pt_attr_ln_shift(pt_attr, root_level)) + 1) * sizeof(tt_entry_t);
++	vm_size_t size = ((index >> pt_attr_ln_shift(pt_attr, root_level)) + 1) * sizeof(tt_entry_t);
++	return (size < PMAP_ROOT_ALLOC_SIZE) ? PMAP_ROOT_ALLOC_SIZE : size;   /* LINUX64: a level-0 root fills half a page */
+ }
+ 
+ 
+@@ -3108,6 +3135,16 @@ pmap_create_options_internal(
+ 	}
+ 
+ 	p->ttep = ml_static_vtop((vm_offset_t)p->tte);
++	if (pt_attr_root_level(pmap_get_pt_attr(p)) == PMAP_TT_L0_LEVEL) {
++		/* LINUX64: the root already is the level-0 table TTBR0 walks from */
++		p->hw_tte = p->tte;
++		p->hw_ttep = p->ttep;
++		for (i = 0; i < tte_index_max; i++) {
++			p->tte[i] = ARM_TTE_TYPE_FAULT;
++		}
++		FLUSH_PTE();
++		goto root_ready;
++	}
+ 	p->hw_tte = pmap_tt1_allocate(p, pmap_root_alloc_size(p), 0);
+ 	if (!p->hw_tte) {
+ 		pmap_tt1_deallocate(p, p->tte, pmap_root_alloc_size(p), 0);
+@@ -3129,6 +3166,7 @@ pmap_create_options_internal(
+ 	p->hw_tte[0] = (p->ttep & ARM_TTE_TABLE_MASK) | ARM_TTE_TYPE_TABLE | ARM_TTE_VALID;
+ 
+ 	FLUSH_PTE();
++root_ready:
+ 
+ 	/*
+ 	 *  initialize the rest of the structure
+@@ -3406,6 +3444,10 @@ pmap_destroy_internal(
+ 
+ 
+ 
++	if (pmap->hw_tte == pmap->tte) {
++		pmap->hw_tte = (tt_entry_t *) NULL;   /* LINUX64: a level-0 root is both; free it once, below */
++		pmap->hw_ttep = 0;
++	}
+ 	if (pmap->tte) {
+ 		pmap_tt1_deallocate(pmap, pmap->tte, pmap_root_alloc_size(pmap), 0);
+ 		pmap->tte = (tt_entry_t *) NULL;
+@@ -12980,6 +13022,8 @@ pmap_user_va_bits(pmap_t pmap __unused)
+ #if __ARM_MIXED_PAGE_SIZE__
+ 	uint64_t tcr_value = pmap_get_pt_attr(pmap)->pta_tcr_value;
+ 	return 64 - ((tcr_value >> TCR_T0SZ_SHIFT) & TCR_TSZ_MASK);
++#elif !__ARM_16K_PG__ && !ARM_PARAMETERIZED_PMAP
++	return 64 - T0SZ_HW;    /* LINUX64: user pmaps walk from level 0 (pmap_pt_attr_4k_user) */
+ #else
+ 	return 64 - T0SZ_BOOT;
+ #endif
+diff --git a/osfmk/arm/pmap/pmap_pt_geometry.h b/osfmk/arm/pmap/pmap_pt_geometry.h
+index fc64830..aaff3fb 100644
+--- a/osfmk/arm/pmap/pmap_pt_geometry.h
++++ b/osfmk/arm/pmap/pmap_pt_geometry.h
+@@ -169,7 +169,14 @@ extern const struct page_table_ops native_pt_ops;
+ #else /* ARM_PARAMETERIZED_PMAP */
+ 
+ /* The page table attributes are fixed (to allow for const propagation) */
++#if !__ARM_16K_PG__
++/* LINUX64 (xnulinux): user pmaps walk from level 0 over 47 bits, the kernel pmap from level 1 (pmap.c, pmap_pt_attr_4k_user) */
++extern const struct page_table_attr * const user_pt_attr;
++extern const pmap_t kernel_pmap;   /* as in vm/pmap.h, which not every includer of this header has */
++#define pmap_get_pt_attr(pmap) ((pmap) == kernel_pmap ? native_pt_attr : user_pt_attr)
++#else
+ #define pmap_get_pt_attr(pmap) (native_pt_attr)
++#endif
+ #define pmap_get_pt_ops(pmap) (&native_pt_ops)
+ 
+ #endif /* ARM_PARAMETERIZED_PMAP */
+diff --git a/osfmk/arm/rtclock.c b/osfmk/arm/rtclock.c
+index a17a07d..bf9934d 100644
+--- a/osfmk/arm/rtclock.c
++++ b/osfmk/arm/rtclock.c
+@@ -38,6 +38,7 @@
+  */
+ 
+ #include <mach/mach_types.h>
++#include <linux64/linux64.h>
+ 
+ #include <kern/clock.h>
+ #include <kern/thread.h>
+@@ -327,6 +328,7 @@ rtclock_intr(__unused unsigned int is_user_context)
+ 	struct arm_saved_state * regs;
+ 	unsigned int             user_mode;
+ 	uintptr_t                pc;
++	linux64_count(LINUX64_CTR_RTCLOCK);	/* LINUX64: for the host's monitor */
+ 
+ #if XNU_NATIVE_DWC3_CONSOLE
+ 	extern void unixnu_dwc3_poll(void);
+@@ -366,6 +368,15 @@ rtclock_intr(__unused unsigned int is_user_context)
+ 		pc = 0;
+ 		user_mode = 0;
+ 	}
++	uint64_t sample_fp = regs ? get_saved_state_fp(regs) : 0;
++	if (regs == NULL && linux64_hook) {
++		/*
++		 * LINUX64: hosted, a kernel-mode timer is delivered by a call from where XNU re-enables interrupts (or from idle),
++		 * not by an exception with a saved state: profile the caller (pc-sample charges it to the code that masked).
++		 */
++		pc = (uintptr_t)__builtin_return_address(0);
++		sample_fp = *(uint64_t *)__builtin_frame_address(0);
++	}
+ 	if (abstime >= cdp->rtcPop) {
+ 		/* Log the interrupt service latency (-ve value expected by tool) */
+ 		KDBG_RELEASE(DECR_TRAP_LATENCY | DBG_FUNC_NONE,
+@@ -375,7 +386,7 @@ rtclock_intr(__unused unsigned int is_user_context)
+ 
+ 	/* bring-up profiling (boot-arg pc-sample, osfmk/kern/exception.c) */
+ 	extern void virt_pc_sample(uint64_t pc, uint64_t fp, unsigned int user_mode, uint32_t decrementer, bool due);
+-	virt_pc_sample(pc, regs ? get_saved_state_fp(regs) : 0, user_mode, cdp->cpu_decrementer, abstime >= cdp->rtcPop);
++	virt_pc_sample(pc, sample_fp, user_mode, cdp->cpu_decrementer, abstime >= cdp->rtcPop);
+ 
+ 	/* call the generic etimer */
+ 	timer_intr(user_mode, pc);
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+index f7f387e..cd928a3 100644
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -28,6 +28,7 @@
+ 
+ extern volatile unsigned long long port_crumb; /* port bring-up breadcrumb (link_compat.c) */
+ #include <mach_kdp.h>
++#include <linux64/linux64.h>
+ #include <debug.h>
+ 
+ #include <kern/assert.h>
+@@ -1089,7 +1090,8 @@ arm_vm_page_granular_helper(vm_offset_t start, vm_offset_t _end, vm_offset_t va,
+ 				/*
+ 				 * Set the 'guarded page' flag to enable ARM BTI enforcement.
+ 				 */
+-				if (guarded) {
++				/* LINUX64: Linux enables SCTLR_EL1.BT1, and this kernel is not built with BTI landing pads. */
++				if (guarded && !linux64_hook) {
+ 					ptmp |= ARM_PTE_GP;
+ 				}
+ #endif /* BTI_ENFORCED */
+@@ -2194,14 +2196,28 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 
+ 	arm_vm_physmap_init(args);
+ 	port_crumb = 38;
+-	set_mmu_ttb_alternate(cpu_ttep & TTBR_BADDR_MASK);
++	{
++		if (linux64_hook) {
++			/*
++			 * LINUX64 (xnulinux): TTBR1 is Linux's. The host installs XNU's kernel L1 entries
++			 * (the kernel VA range only) into Linux's top-level L1 table; TTBR0 stays Linux's.
++			 */
++			linux64_call(LINUX64_CALL_KERNEL_TABLES, cpu_tte);
++		} else {
++			set_mmu_ttb_alternate(cpu_ttep & TTBR_BADDR_MASK);
++		}
++	}
+ 	port_crumb = 39;
+ 
+ #if XNU_MONITOR
+ 	ml_enable_monitor();
+ #endif
+ 
+-	set_mmu_ttb(invalid_ttep & TTBR_BADDR_MASK);
++	{
++		if (!linux64_hook) {
++			set_mmu_ttb(invalid_ttep & TTBR_BADDR_MASK);
++		}
++	}
+ 
+ 	flush_mmu_tlb();
+ 	port_crumb = 40;
+@@ -2267,9 +2283,14 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 		vm_kernel_etext = segTEXTEXECB + segSizeTEXTEXEC;
+ 		vm_kernel_slid_top = vm_slinkedit;
+ 	} else {
+-		assert(segDATACONSTB == segTEXTB + segSizeTEXT);
+-		assert(segTEXTEXECB == segDATACONSTB + segSizeDATACONST);
+-		vm_kernel_etext = segTEXTB + segSizeTEXT + segSizeDATACONST + segSizeTEXTEXEC;
++		if (linux64_hook) {
++			/* LINUX64: this kernel is linked with the KC segment layout (k27): segments are not adjacent. */
++			vm_kernel_etext = segTEXTEXECB + segSizeTEXTEXEC;
++		} else {
++			assert(segDATACONSTB == segTEXTB + segSizeTEXT);
++			assert(segTEXTEXECB == segDATACONSTB + segSizeDATACONST);
++			vm_kernel_etext = segTEXTB + segSizeTEXT + segSizeDATACONST + segSizeTEXTEXEC;
++		}
+ 		vm_kernel_slid_top = vm_prelink_einfo;
+ 	}
+ 
+diff --git a/osfmk/arm64/asm.h b/osfmk/arm64/asm.h
+index 84deb3f..2579711 100644
+--- a/osfmk/arm64/asm.h
++++ b/osfmk/arm64/asm.h
+@@ -135,7 +135,7 @@
+ .endmacro
+ 
+ .macro READ_THREAD
+-	mrs $0, TPIDR_EL1
++	mrs $0, TPIDRRO_EL0
+ .endmacro
+ 
+ .macro BRANCH_EXTERN
+diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
+index d10d7a1..0c3e1ed 100644
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -32,6 +32,7 @@
+  */
+ 
+ #include <pexpert/arm64/board_config.h>
++#include <linux64/linux64.h>
+ #include <kern/kalloc.h>
+ #include <kern/machine.h>
+ #include <kern/cpu_number.h>
+@@ -100,6 +101,7 @@ extern void __attribute__((noreturn)) arm64_prepare_for_sleep(boolean_t deep_sle
+ extern void __attribute__((noreturn)) arm64_prepare_for_sleep(boolean_t deep_sleep);
+ #endif
+ extern void arm64_force_wfi_clock_gate(void);
++extern void rtclock_intr(unsigned int);
+ #if defined(APPLETYPHOON)
+ // <rdar://problem/15827409>
+ extern void typhoon_prepare_for_wfi(void);
+@@ -430,6 +432,11 @@ wfe_to_deadline_or_interrupt(uint32_t cid, uint64_t wfe_deadline, cpu_data_t *cd
+ 	 * another core/cluster in a powergated state.
+ 	 * Hence, optionally unmask IRQs+FIQs across WFE.
+ 	 */
++	{
++		if (linux64_hook) {
++			unmask = false;	/* LINUX64: never unmask hardware IRQs while hosted */
++		}
++	}
+ 	if (unmask) {
+ 		/* Latch SW IRQ+FIQ counter prior to unmasking
+ 		 * interrupts.
+@@ -494,6 +501,37 @@ wfe_to_deadline_or_interrupt(uint32_t cid, uint64_t wfe_deadline, cpu_data_t *cd
+ 	return ipending || (nirqc != irqc);
+ }
+ 
++/*
++ * LINUX64 (xnulinux): hosted, idle goes straight to the host, which runs Linux until XNU's next timer deadline and
++ * comes back; the due timer is then delivered here as its interrupt would be. No WFE/WFI and no timer interrupt of
++ * XNU's own apply (idle_enable stays FALSE without the CPU kext: cpu_machine_init never runs).
++ */
++static void
++linux64_cpu_idle(cpu_data_t *cpu_data_ptr)
++{
++	uint64_t now = mach_absolute_time();
++	uint64_t deadline = cpu_data_ptr->rtcPop;
++	uint64_t ns = 0;	/* a timer already due: no sleep, only let Linux take its interrupts */
++
++	linux64_count(LINUX64_CTR_CPU_IDLE);
++	if (deadline == 0 || deadline == EndOfAllTime) {
++		ns = NSEC_PER_MSEC;	/* no timer armed: check the run queue again in 1 ms */
++	} else if (deadline > now) {
++		/* relative: XNU's timebase (mach_absolute_time) is offset from the host's counter */
++		absolutetime_to_nanoseconds(deadline - now, &ns);
++	}
++	if (linux64_dbg[LINUX64_CTR_DUMP_REQ] && os_atomic_xchg(&linux64_dbg[LINUX64_CTR_DUMP_REQ], 0, relaxed)) {
++		linux64_dump_threads();	/* the host asked: who is blocked, and where */
++	}
++	linux64_count(LINUX64_CTR_HOST_IDLE);
++	linux64_call2(LINUX64_CALL_IDLE, ns, (unsigned long)&linux64_ipi_pending[linux64_cpu_slot()]);
++	cpu_data_ptr->cpu_decrementer = -1;
++	rtclock_intr(FALSE);
++	linux64_ipi_take();		/* what woke the host's idle call early, if it was another CPU */
++	ClearIdlePop(TRUE);
++	cpu_idle_exit(FALSE);
++}
++
+ /*
+  *	Routine:	cpu_idle
+  *	Function:
+@@ -506,6 +544,9 @@ cpu_idle(void)
+ 	uint64_t        new_idle_timeout_ticks = 0x0ULL, lastPop;
+ 	bool idle_disallowed = false;
+ 
++	if (linux64_hook) {
++		linux64_cpu_idle(cpu_data_ptr);
++	}
+ 	if (__improbable((!idle_enable))) {
+ 		idle_disallowed = true;
+ 		os_atomic_inc(&virt_idle_disallowed[0], relaxed);
+@@ -1004,7 +1045,12 @@ cpu_start(int cpu)
+ #endif
+ #endif /* CONFIG_SPTM */
+ 
+-		PE_cpu_start_internal(cpu_data_ptr->cpu_id, (vm_offset_t)NULL, (vm_offset_t)NULL);
++		if (linux64_hook) {
++			/* LINUX64 (xnulinux): the host starts the CPU, on a Linux CPU of that MPIDR, at linux64_cpu_entry */
++			linux64_call2(LINUX64_CALL_CPU_START, cpu_data_ptr->cpu_phys_id, (unsigned long)cpu_data_ptr);
++		} else {
++			PE_cpu_start_internal(cpu_data_ptr->cpu_id, (vm_offset_t)NULL, (vm_offset_t)NULL);
++		}
+ 
+ 	}
+ }
+diff --git a/osfmk/arm64/cswitch.s b/osfmk/arm64/cswitch.s
+index a191eb3..035b1a8 100644
+--- a/osfmk/arm64/cswitch.s
++++ b/osfmk/arm64/cswitch.s
+@@ -185,7 +185,7 @@
+  *  arg2 - Scratch register
+  */
+ .macro	set_thread_registers
+-	msr		TPIDR_EL1, $0						// Write new thread pointer to TPIDR_EL1
++	msr		TPIDRRO_EL0, $0						// LINUX64: the thread pointer (TPIDR_EL1 is Linux's; EL0's TPIDRRO is set on return to user space)
+ 	ldr		$1, [$0, ACT_CPUDATAP]
+ 	str		$0, [$1, CPU_ACTIVE_THREAD]
+ 
+@@ -217,8 +217,6 @@
+ 	bfi		$1, $2, #0, #MACHDEP_TPIDR_CPU_DATA_COUNT
+ 	msr		TPIDR_EL0, $1                       // ... into the lower bits.
+ 
+-	ldr		$1, [$0, TH_CTH_SELF]				// Get cthread pointer
+-	msr		TPIDRRO_EL0, $1
+ 
+ 	ldr		$1, [$0, TH_THREAD_ID]				// Save the bottom 32-bits of the thread ID into
+ 	msr		CONTEXTIDR_EL1, $1					// CONTEXTIDR_EL1 (top 32-bits are RES0).
+@@ -333,7 +331,7 @@ LEXT(machine_load_context)
+ 
+ LEXT(Call_continuation)
+ 	ARM64_PROLOG
+-	mrs		x4, TPIDR_EL1						// Get the current thread pointer
++	mrs		x4, TPIDRRO_EL0						// Get the current thread pointer
+ 
+ 	/* ARM64_TODO arm loads the kstack top instead of arg4. What should we use? */
+ 	LOAD_KERN_STACK_TOP	dst=x5, src=x4, tmp=x6
+@@ -359,7 +357,7 @@ LEXT(Call_continuation)
+ #else
+ 	blr		x20									// Branch to the continuation
+ #endif
+-	mrs		x0, TPIDR_EL1						// Get the current thread pointer
++	mrs		x0, TPIDRRO_EL0						// Get the current thread pointer
+ 	b		EXT(thread_terminate)				// Kill the thread
+ 
+ 
+@@ -394,7 +392,7 @@ Lswitch_threads:
+ 
+ LEXT(Shutdown_context)
+ 	ARM64_PROLOG
+-	mrs		x10, TPIDR_EL1							// Get thread pointer
++	mrs		x10, TPIDRRO_EL0							// Get thread pointer
+ 	LOAD_KERN_STACK_TOP	dst=x11, src=x10, tmp=x12	// Get the top of the kernel stack
+ 	save_general_registers	x11, 12
+ 	msr		DAIFSet, #(DAIFSC_STANDARD_DISABLE)	// Disable interrupts
+@@ -412,7 +410,7 @@ LEXT(Shutdown_context)
+ 
+ LEXT(Idle_context)
+ 	ARM64_PROLOG
+-	mrs		x0, TPIDR_EL1						// Get thread pointer
++	mrs		x0, TPIDRRO_EL0						// Get thread pointer
+ 	LOAD_KERN_STACK_TOP	dst=x1, src=x0, tmp=x2	// Get the top of the kernel stack
+ 	save_general_registers	x1, 2
+ 	LOAD_INT_STACK_THREAD	dst=x2, src=x0, tmp=x1
+@@ -429,7 +427,7 @@ LEXT(Idle_context)
+ 
+ LEXT(Idle_load_context)
+ 	ARM64_PROLOG
+-	mrs		x0, TPIDR_EL1						// Get thread pointer
++	mrs		x0, TPIDRRO_EL0						// Get thread pointer
+ 	LOAD_KERN_STACK_TOP	dst=x1, src=x0, tmp=x2	// Get the top of the kernel stack
+ 	load_general_registers	x1, 2
+ 	set_process_dependent_keys_and_sync_context	x0, x1, x2, x3, w4
+@@ -444,3 +442,199 @@ LEXT(machine_set_current_thread)
+ 
+ 
+ /* vim: set ts=4: */
++
++/*
++ * LINUX64 (xnulinux): user space while hosted. linux64_el0_run(ss) enters EL0 with the user state in ss
++ * (IRQs stay masked at EL0), on this CPU, with VBAR_EL1 pointing at linux64_el0_vectors and SP_EL0 holding the
++ * user sp. What the kernels need back on the next exception from EL0 (XNU's thread pointer, which TPIDRRO_EL0 holds in
++ * the kernel and the user's TSD at EL0; Linux's vectors, its `current` in SP_EL0, its shadow call stack in x18 and
++ * SCTLR_EL1) goes in a block at the top of the thread's kernel stack, where SP_EL1 points at that exception: per thread,
++ * so per CPU. The exception builds a register frame below it, puts all that back and calls
++ * linux64_el0_exception(frame) (sleh.c), which hands it to sleh_synchronous and returns to user space again.
++ */
++#define LINUX64_EL0_BLOCK	64		// thread, SP_EL0, VBAR_EL1, x18, SCTLR_EL1
++#define LINUX64_EL0_FRAME	(36 * 8 + 528)	// struct linux64_el0_frame (sleh.c)
++
++	.text
++	.align 2
++	.globl EXT(linux64_el0_run)
++LEXT(linux64_el0_run)
++	ARM64_PROLOG
++	mrs		x11, TPIDRRO_EL0						// this CPU's thread
++	LOAD_KERN_STACK_TOP	dst=x12, src=x11, tmp=x13
++	sub		x15, x12, #LINUX64_EL0_BLOCK
++	str		x11, [x15, #0]
++	mrs		x10, SP_EL0
++	str		x10, [x15, #8]
++	mrs		x10, VBAR_EL1
++	str		x10, [x15, #16]
++	str		x18, [x15, #24]
++	mrs		x10, SCTLR_EL1
++	str		x10, [x15, #32]
++	adrp	x10, EXT(linux64_el0_vectors)@page
++	add		x10, x10, EXT(linux64_el0_vectors)@pageoff
++	msr		VBAR_EL1, x10
++	ldr		x10, [x0, SS64_SP]
++	msr		SP_EL0, x10
++	ldr		x10, [x0, SS64_PC]
++	msr		ELR_EL1, x10
++	ldr		w10, [x0, SS64_CPSR]
++	orr		w10, w10, #0x40						// FIQ stays masked at EL0 while hosted; a (Linux) IRQ preempts user code
++	msr		SPSR_EL1, x10
++	// the user's NEON/FP state (arm_context_t ns, right after ss): upcalls may let Linux schedule, which reuses the registers
++	add		x9, x0, NS64_Q0
++	ldp		q0, q1, [x9, #0]
++	ldp		q2, q3, [x9, #32]
++	ldp		q4, q5, [x9, #64]
++	ldp		q6, q7, [x9, #96]
++	ldp		q8, q9, [x9, #128]
++	ldp		q10, q11, [x9, #160]
++	ldp		q12, q13, [x9, #192]
++	ldp		q14, q15, [x9, #224]
++	ldp		q16, q17, [x9, #256]
++	ldp		q18, q19, [x9, #288]
++	ldp		q20, q21, [x9, #320]
++	ldp		q22, q23, [x9, #352]
++	ldp		q24, q25, [x9, #384]
++	ldp		q26, q27, [x9, #416]
++	ldp		q28, q29, [x9, #448]
++	ldp		q30, q31, [x9, #480]
++	ldr		w10, [x9, #512]
++	msr		FPSR, x10
++	ldr		w10, [x9, #516]
++	msr		FPCR, x10
++	mov		sp, x15								// the next exception from EL0 starts below the block
++	ldr		x10, [x11, TH_CTH_SELF]				// the user's TSD (Darwin reads it from TPIDRRO_EL0)
++	msr		TPIDRRO_EL0, x10
++	/*
++	 * x1: JOP off for this thread (arm64, not arm64e): EnIA (31) and EnDA (27) off at EL0. Only after the last
++	 * kernel pointer authentication (LOAD_KERN_STACK_TOP authenticates; with EnDA off it would trap to brk).
++	 */
++	cbz		x1, 1f
++	mrs		x10, SCTLR_EL1
++	mov		x11, #((1 << 31) | (1 << 27))
++	bic		x10, x10, x11
++	msr		SCTLR_EL1, x10
++1:
++	isb
++	add		x30, x0, SS64_X0
++	ldp		x2, x3, [x30, #16]
++	ldp		x4, x5, [x30, #32]
++	ldp		x6, x7, [x30, #48]
++	ldp		x8, x9, [x30, #64]
++	ldp		x10, x11, [x30, #80]
++	ldp		x12, x13, [x30, #96]
++	ldp		x14, x15, [x30, #112]
++	ldp		x16, x17, [x30, #128]
++	ldp		x18, x19, [x30, #144]
++	ldp		x20, x21, [x30, #160]
++	ldp		x22, x23, [x30, #176]
++	ldp		x24, x25, [x30, #192]
++	ldp		x26, x27, [x30, #208]
++	ldp		x28, x29, [x30, #224]
++	ldp		x0, x1, [x30, #0]
++	ldr		x30, [x30, #240]
++	eret
++
++	.text
++	.align 11
++	.globl EXT(linux64_el0_vectors)
++LEXT(linux64_el0_vectors)
++	.rept 8										// current EL (SP0, SPx): not expected while at EL0
++	b		Llinux64_el0_bad
++	.align 7
++	.endr
++	b		Llinux64_el0_entry						// lower EL, AArch64: sync
++	.align 7
++	b		Llinux64_el0_irq						// IRQ: the host's interrupt arrived while user code ran
++	.align 7
++	.rept 2										// FIQ, SError
++	b		Llinux64_el0_entry
++	.align 7
++	.endr
++	.rept 4										// lower EL, AArch32
++	b		.
++	.align 7
++	.endr
++
++Llinux64_el0_bad:								// note it for the monitor (linux64_dbg[14] = ESR) and stop here
++	adrp	x9, _linux64_dbg@PAGE
++	add		x9, x9, _linux64_dbg@PAGEOFF
++	mrs		x10, ESR_EL1
++	str		x10, [x9, #112]
++	b		.
++
++Llinux64_el0_irq:								// as an exception, with ESR = ~0 (LINUX64_EL0_ESR_IRQ: no ESR has bits 63:32 set)
++	sub		sp, sp, #LINUX64_EL0_FRAME
++	stp		x0, x1, [sp, #0]
++	mov		x1, #1
++	b		Llinux64_el0_common
++Llinux64_el0_entry:
++	sub		sp, sp, #LINUX64_EL0_FRAME
++	stp		x0, x1, [sp, #0]
++	mov		x1, #0
++Llinux64_el0_common:
++	stp		x2, x3, [sp, #16]
++	stp		x4, x5, [sp, #32]
++	stp		x6, x7, [sp, #48]
++	stp		x8, x9, [sp, #64]
++	stp		x10, x11, [sp, #80]
++	stp		x12, x13, [sp, #96]
++	stp		x14, x15, [sp, #112]
++	stp		x16, x17, [sp, #128]
++	stp		x18, x19, [sp, #144]
++	stp		x20, x21, [sp, #160]
++	stp		x22, x23, [sp, #176]
++	stp		x24, x25, [sp, #192]
++	stp		x26, x27, [sp, #208]
++	stp		x28, x29, [sp, #224]
++	str		x30, [sp, #240]
++	mrs		x0, SP_EL0
++	str		x0, [sp, #248]
++	mrs		x0, ELR_EL1
++	str		x0, [sp, #256]
++	mrs		x0, SPSR_EL1
++	str		x0, [sp, #264]
++	mrs		x0, ESR_EL1
++	cbz		x1, 1f
++	mov		x0, #-1
++1:
++	str		x0, [sp, #272]
++	mrs		x0, FAR_EL1
++	str		x0, [sp, #280]
++	add		x9, sp, #288						// the user's NEON/FP registers (linux64_el0_exception keeps them in uNeon)
++	stp		q0, q1, [x9, #0]
++	stp		q2, q3, [x9, #32]
++	stp		q4, q5, [x9, #64]
++	stp		q6, q7, [x9, #96]
++	stp		q8, q9, [x9, #128]
++	stp		q10, q11, [x9, #160]
++	stp		q12, q13, [x9, #192]
++	stp		q14, q15, [x9, #224]
++	stp		q16, q17, [x9, #256]
++	stp		q18, q19, [x9, #288]
++	stp		q20, q21, [x9, #320]
++	stp		q22, q23, [x9, #352]
++	stp		q24, q25, [x9, #384]
++	stp		q26, q27, [x9, #416]
++	stp		q28, q29, [x9, #448]
++	stp		q30, q31, [x9, #480]
++	mrs		x10, FPSR
++	str		w10, [x9, #512]
++	mrs		x10, FPCR
++	str		w10, [x9, #516]
++	add		x9, sp, #LINUX64_EL0_FRAME			// linux64_el0_run's block
++	ldr		x10, [x9, #0]
++	msr		TPIDRRO_EL0, x10					// XNU's thread pointer again
++	ldr		x10, [x9, #8]
++	msr		SP_EL0, x10
++	ldr		x10, [x9, #16]
++	msr		VBAR_EL1, x10
++	ldr		x18, [x9, #24]						// the host's x18 again (user code owns x18 at EL0)
++	ldr		x10, [x9, #32]						// SCTLR_EL1 as the kernels expect it (EnIA/EnDA back on)
++	msr		SCTLR_EL1, x10
++	isb
++	mov		x0, sp
++	mov		x29, xzr
++	bl		EXT(linux64_el0_exception)
++	b		.
+diff --git a/osfmk/arm64/exception_asm.h b/osfmk/arm64/exception_asm.h
+index b0772a7..b2e9f03 100644
+--- a/osfmk/arm64/exception_asm.h
++++ b/osfmk/arm64/exception_asm.h
+@@ -299,7 +299,7 @@ Lspill_registers_skip_elr_far_\@:
+  * SP0 is expected to already be selected.  Clobbers x1 and tmp.
+  */
+ .macro SWITCH_TO_INT_STACK	tmp
+-	mrs		x1, TPIDR_EL1
++	mrs		x1, TPIDRRO_EL0
+ 	LOAD_INT_STACK_THREAD	dst=x1, src=x1, tmp=\tmp
+ 	mov		sp, x1			// Set the stack pointer to the interrupt stack
+ .endmacro
+diff --git a/osfmk/arm64/locore.s b/osfmk/arm64/locore.s
+index 13d2819..1837c6a 100644
+--- a/osfmk/arm64/locore.s
++++ b/osfmk/arm64/locore.s
+@@ -144,7 +144,7 @@
+ 
+ #endif /* DEVELOPMENT || DEBUG */
+ #if CONFIG_XNUPOST
+-	mrs		x0, TPIDR_EL1
++	mrs		x0, TPIDRRO_EL0
+ 	/*
+ 	 * If hitting this with a null TPIDR, it's likely that this was an unexpected
+ 	 * exception in early boot rather than an expected one as a part of a test.
+@@ -257,7 +257,7 @@ Lbegin_panic_lockdown_continue_\@:
+ 	 * Find the kernelcache table for the exception vectors by accessing
+ 	 * the per-CPU data.
+ 	 */
+-	mrs		x18, TPIDR_EL1
++	mrs		x18, TPIDRRO_EL0
+ 	ldr		x18, [x18, ACT_CPUDATAP]
+ 	ldr		x18, [x18, CPU_EXC_VECTORS]
+ 
+@@ -354,7 +354,7 @@ Lbegin_panic_lockdown_continue_\@:
+ 	str		x1, [x0, #24]						// spsr
+ 	mrs		x1, SP_EL0
+ 	str		x1, [x0, #32]						// sp
+-	mrs		x1, TPIDR_EL1
++	mrs		x1, TPIDRRO_EL0
+ 	str		x1, [x0, #40]						// tpidr (thread pointer)
+ 
+ 	/* Get timestamp */
+@@ -396,7 +396,7 @@ Lbegin_panic_lockdown_continue_\@:
+ 	cmp		x1, x2								// If we have a data abort, we need to
+ 	b.ne	Lvalid_stack_\@						// ...validate the stack pointer
+ 	mrs		x0, SP_EL0					// Get SP_EL0
+-	mrs		x1, TPIDR_EL1						// Get thread pointer
++	mrs		x1, TPIDRRO_EL0						// Get thread pointer
+ 	/*
+ 	 * Check for either a NULL TPIDR or a NULL kernel stack, both of which
+ 	 * are expected in early boot, but will cause recursive faults if not
+@@ -490,7 +490,7 @@ Lvalid_stack_\@:
+  * Clobbers NZCV.
+  */
+ .macro CHECK_EXCEPTION_STACK invalid_stack_label
+-	mrs		x18, TPIDR_EL1					// Get thread pointer
++	mrs		x18, TPIDRRO_EL0					// Get thread pointer
+ 	/*
+ 	 * The thread pointer might be invalid during early boot.
+ 	 * Return zero in x18 to indicate that we failed to execute the check.
+@@ -631,7 +631,7 @@ Lel0_serror_vector_64:
+ 	// SWITCH_TO_INT_STACK requires a clobberable tmp register, but at this
+ 	// point in the exception vector we can't spare the extra GPR.  Instead note
+ 	// that EL1_SP0_VECTOR ends with x0 == sp and use this to unclobber x0.
+-	mrs		x1, TPIDR_EL1
++	mrs		x1, TPIDRRO_EL0
+ 	LOAD_INT_STACK_THREAD	dst=x1, src=x1, tmp=x0
+ 	mov		x0, sp
+ 	mov		sp, x1
+@@ -701,7 +701,7 @@ Lkernel_stack_valid:
+ 	 * Slow path: check/map redzone.
+ 	 * Skip redzone mapping if preemption is disabled (e.g. possibly in SPTM context)
+ 	 */
+-	mrs		x0, TPIDR_EL1
++	mrs		x0, TPIDRRO_EL0
+ 	ldr		w0, [x0, ACT_PREEMPT_CNT]
+ 	cbnz		w0, Lel1_sp0_redzone_done_\@			// Preemption disabled, skip redzone
+ 
+@@ -822,7 +822,7 @@ Lel1_sp1_synchronous_vector_continue:
+ 	 *
+ 	 * Ensure that we actually performed the check on a legitmate value now.
+ 	 */
+-	mrs		x0, TPIDR_EL1
++	mrs		x0, TPIDRRO_EL0
+ 	LOAD_EXCEP_STACK_THREAD dst=x0, src=x0, tmp=x1
+ 	cmp		x0, x18
+ 	/* If we aren't equal, something is very wrong and we should lockdown. */
+@@ -875,7 +875,7 @@ LEXT(el1_sp1_synchronous_vector_long_spill_failed)
+ 	/* Macro returns x0=1 if it performed a simulated lockdown */
+ 	cbz		x0, 0f
+ 	/* This was a test; return to fault handler so they can fixup the system. */
+-	mrs		x0, TPIDR_EL1
++	mrs		x0, TPIDRRO_EL0
+ 	ldr		x16, [x0, TH_EXPECTED_FAULT_HANDLER]
+ #if __has_feature(ptrauth_calls)
+ 	movk	x17, #TH_EXPECTED_FAULT_HANDLER_DIVERSIFIER
+@@ -944,7 +944,7 @@ el1_sp1_serror_vector_long:
+ #if __ARM_KERNEL_PROTECT__
+ 	mov		x18, #0 						// Zero x18 to avoid leaking data to user SS
+ #endif
+-	mrs		x0, TPIDR_EL1						// Load the thread register
++	mrs		x0, TPIDRRO_EL0						// Load the thread register
+ 	LOAD_USER_PCB	dst=x0, src=x0, tmp=x1		// Load the user context pointer
+ 	mrs		x1, SP_EL0							// Load the user stack pointer
+ 	str		x1, [x0, SS64_SP]					// Store the user stack pointer in the user PCB
+@@ -953,7 +953,7 @@ el1_sp1_serror_vector_long:
+ 	msr		SPSel, #0							// Switch to SP0
+ 	stp		x0, x1, [sp, SS64_X0]				// Save x0, x1 to the user PCB
+ 	stp		x2, x3, [sp, SS64_X2]				// Save x2, x3 to the user PCB
+-	mrs		x1, TPIDR_EL1						// Load the thread register
++	mrs		x1, TPIDRRO_EL0						// Load the thread register
+ 
+ 
+ 
+@@ -1321,7 +1321,7 @@ Lblocked_user_sync_exception:
+  *  sp - Interrupt stack for the current CPU
+  */
+ .macro BEGIN_INTERRUPT_HANDLER
+-	mrs		x22, TPIDR_EL1
++	mrs		x22, TPIDRRO_EL0
+ 	ldr		x23, [x22, ACT_CPUDATAP]			// Get current cpu
+ 	/* Update IRQ count; CPU_STAT_IRQ.* is required to be accurate for the WFE idle sequence  */
+ 	ldr		w1, [x23, CPU_STAT_IRQ]
+@@ -1529,7 +1529,7 @@ LEXT(fleh_check_map_redzone)
+ 	PUSH_FRAME
+ 
+ 	/* Check if we have a valid thread */
+-	mrs		x1, TPIDR_EL1
++	mrs		x1, TPIDRRO_EL0
+ 	cbz		x1, Lfleh_check_map_redzone_skip
+ 
+ 	/* Get kernel stack bottom */
+@@ -1671,7 +1671,7 @@ Lfleh_synchronous_sp1_skip_panic_lockdown:
+ 	 * still on init_thread) and we try to panic(), we'll end up in an infinite
+ 	 * nested exception, so just stop here instead to preserve the call stack.
+ 	 */
+-	mrs		x9, TPIDR_EL1
++	mrs		x9, TPIDRRO_EL0
+ 	cbz		x9, 0f
+ 	ldr		x9, [x9, TH_KSTACKPTR]
+ 	cbz		x9, 0f
+@@ -1742,7 +1742,7 @@ LEXT(xnu_return_to_gl2)
+ 	 * If thread->txm_thread_stack is set, we need to tell SPTM dispatch to 
+ 	 * resume the TXM thread in x0.
+ 	 */
+-	mrs		x8, TPIDR_EL1
++	mrs		x8, TPIDRRO_EL0
+ 	ldr		x8, [x8, TH_TXM_THREAD_STACK]
+ 	cbz		x8, 1f
+ 	mov		x0, x8
+@@ -1756,7 +1756,7 @@ LEXT(xnu_return_to_gl2)
+ 	 * we need to tell SPTM dispatch to resume the SK thread.
+ 	 */
+ 1:
+-	mrs		x8, TPIDR_EL1
++	mrs		x8, TPIDRRO_EL0
+ 	ldr		x9, [x8, TH_EXCLAVES_INTSTATE]
+ 	and		x9, x9, TH_EXCLAVES_EXECUTION
+ 	cbz		x9, 1f
+@@ -1783,7 +1783,7 @@ LEXT(return_to_kernel)
+ 	UNWIND_PROLOGUE
+ 	RETURN_TO_KERNEL_UNWIND
+ 	tbnz	w0, #DAIF_IRQF_SHIFT, exception_return  // Skip AST check if IRQ disabled
+-	mrs		x3, TPIDR_EL1                           // Load thread pointer
++	mrs		x3, TPIDRRO_EL0                           // Load thread pointer
+ 	ldr		w1, [x3, ACT_PREEMPT_CNT]               // Load preemption count
+ 	msr		DAIFSet, #DAIFSC_ALL                    // Disable exceptions
+ 	cbnz	x1, exception_return_unint_tpidr_x3     // If preemption disabled, skip AST check
+@@ -1802,6 +1802,12 @@ LEXT(return_to_kernel)
+ 	.globl EXT(thread_bootstrap_return)
+ LEXT(thread_bootstrap_return)
+ 	ARM64_PROLOG
++	// LINUX64 (xnulinux): hosted, a new user thread's first return goes through C (user space is not hosted yet)
++	adrp	x9, _linux64_hook@PAGE
++	ldr		x9, [x9, _linux64_hook@PAGEOFF]
++	cbz		x9, 1f
++	b		EXT(linux64_thread_bootstrap_return)
++1:
+ #if CONFIG_DTRACE
+ 	bl		EXT(dtrace_thread_bootstrap)
+ #endif
+@@ -1816,7 +1822,13 @@ LEXT(thread_bootstrap_return)
+ 	.globl EXT(arm64_thread_exception_return)
+ LEXT(arm64_thread_exception_return)
+ 	ARM64_PROLOG
+-	mrs		x0, TPIDR_EL1
++	// LINUX64 (xnulinux): hosted, a return to user space goes through C (user space is not hosted yet)
++	adrp	x9, _linux64_hook@PAGE
++	ldr		x9, [x9, _linux64_hook@PAGEOFF]
++	cbz		x9, 1f
++	b		EXT(linux64_thread_bootstrap_return)
++1:
++	mrs		x0, TPIDRRO_EL0
+ 	LOAD_USER_PCB	dst=x21, src=x0, tmp=x28
+ 	mov		x28, xzr
+ 
+@@ -1835,7 +1847,7 @@ check_user_asts:
+ 	bl		EXT(__asan_handle_no_return)
+ 	POP_FRAME_WITHOUT_LR
+ #endif /* KASAN_TBI */
+-	mrs		x3, TPIDR_EL1					// Load thread pointer
++	mrs		x3, TPIDRRO_EL0					// Load thread pointer
+ 
+ 	movn		w2, #0
+ 	str		w2, [x3, TH_IOTIER_OVERRIDE]			// Reset IO tier override to -1 before returning to user
+@@ -1927,7 +1939,7 @@ no_asts:
+ 	PUSH_FRAME
+ 	bl		EXT(arm_debug_set)					// Establish thread debug state in live regs
+ 	POP_FRAME_WITHOUT_LR
+-	mrs		x3, TPIDR_EL1						// Reload thread pointer
++	mrs		x3, TPIDRRO_EL0						// Reload thread pointer
+ 	ldr		x4, [x3, ACT_CPUDATAP]				// Reload CPU data pointer
+ L_skip_user_set_debug_state:
+ 
+@@ -1937,7 +1949,7 @@ L_skip_user_set_debug_state:
+ exception_return:
+ 	msr		DAIFSet, #DAIFSC_ALL				// Disable exceptions
+ exception_return_unint:
+-	mrs		x3, TPIDR_EL1					// Load thread pointer
++	mrs		x3, TPIDRRO_EL0					// Load thread pointer
+ exception_return_unint_tpidr_x3:
+ 	mov		sp, x21						// Reload the pcb pointer
+ 
+@@ -2006,7 +2018,7 @@ Lexception_return_restore_registers:
+ 	// SPSR_EL1.M != EL0: no SME state to restore
+ 	bne		Lno_sme_saved_state
+ 
+-	mrs		x3, TPIDR_EL1
++	mrs		x3, TPIDRRO_EL0
+ 	add		x3, x3, ACT_UMATRIX_HDR
+ 	ldr		x2, [x3]
+ 	cbz		x2, Lno_sme_saved_state
+@@ -2071,7 +2083,7 @@ Lno_gcr_mask_el0_reset:
+ #endif /* HAS_MTE */
+ 	// If sync_on_cswitch and ERET is not a CSE, issue an ISB now. Unconditionally clear the
+ 	// sync_on_cswitch flag.
+-	mrs		x1, TPIDR_EL1
++	mrs		x1, TPIDRRO_EL0
+ 	ldr		x1, [x1, ACT_CPUDATAP]
+ 
+ 	// Redefined for backporting.
+@@ -2095,7 +2107,7 @@ Lno_gcr_mask_el0_reset:
+ 	mrs		x2, SPSR_EL1
+ 	tst		x2, #(PSR64_MODE_EL_MASK)
+ 	b.ne	1f
+-	mrs		x2, TPIDR_EL1
++	mrs		x2, TPIDRRO_EL0
+ 	ldr		w2, [x2, TH_ARM_MACHINE_FLAGS]
+ 	tbz		w2, #ARM_MACHINE_THREAD_DISABLE_USER_JOP_SHIFT, 1f
+ 	mrs		x2, SCTLR_EL1
+@@ -2184,7 +2196,7 @@ user_take_ast:
+ 	.text
+ 	.align 2
+ preempt_underflow:
+-	mrs		x0, TPIDR_EL1
++	mrs		x0, TPIDRRO_EL0
+ 	str		x0, [sp, #-16]!						// We'll print thread pointer
+ 	adr		x0, L_underflow_str					// Format string
+ 	CALL_EXTERN panic							// Game over
+@@ -2197,7 +2209,7 @@ L_underflow_str:
+ 	.text
+ 	.align 2
+ preempt_count_notzero:
+-	mrs		x0, TPIDR_EL1
++	mrs		x0, TPIDRRO_EL0
+ 	str		x0, [sp, #-16]!						// We'll print thread pointer
+ 	ldr		w0, [x0, ACT_PREEMPT_CNT]
+ 	str		w0, [sp, #8]
+@@ -2457,7 +2469,7 @@ ppl_exit:
+ 	add		x15, x15, x10, lsl #32
+ 
+ 	/* Load the preemption count. */
+-	mrs		x10, TPIDR_EL1
++	mrs		x10, TPIDRRO_EL0
+ 	ldr		w12, [x10, ACT_PREEMPT_CNT]
+ 
+ 	/* Detect underflow */
+@@ -2493,7 +2505,7 @@ Lno_preempt_underflow:
+ 	mov		w12, #0
+ 
+ 	/* Restore the thread pointer into x10. */
+-	mrs		x10, TPIDR_EL1
++	mrs		x10, TPIDRRO_EL0
+ 
+ Lskip_collect_measurement:
+ #endif /* SCHED_HYGIENE_DEBUG */
+@@ -2743,7 +2755,7 @@ LEXT(_sptm_pre_entry_hook)
+ 	stp		x6, x7, [sp, #0x30]
+ 
+ 	/* Increase the preemption count. */
+-	mrs		x9, TPIDR_EL1
++	mrs		x9, TPIDRRO_EL0
+ 	cbz		x9, Lskip_preemption_check_sptmhook
+ 	ldr		w10, [x9, ACT_PREEMPT_CNT]
+ 	add		w10, w10, #1
+@@ -2803,7 +2815,7 @@ LEXT(_sptm_post_exit_hook)
+ 
+ 
+ 	/* Load the preemption count. */
+-	mrs		x0, TPIDR_EL1
++	mrs		x0, TPIDRRO_EL0
+ 	cbz		x0, Lsptm_skip_ast_taken_sptmhook
+ 	ldr		w12, [x0, ACT_PREEMPT_CNT]
+ 
+@@ -2834,7 +2846,7 @@ Lno_preempt_underflow_sptmhook:
+ 	mov		w12, #0
+ 
+ 	/* Restore x0 as the thread pointer */
+-	mrs		x0, TPIDR_EL1
++	mrs		x0, TPIDRRO_EL0
+ 
+ Lskip_collect_measurement_sptmhook:
+ #endif /* SCHED_HYGIENE_DEBUG */
+@@ -2916,7 +2928,7 @@ LEXT(panic_lockdown_record_debug_data)
+ 	mov		x1, sp
+ 	str		x1, [x0, #PANIC_LOCKDOWN_INITIATOR_STATE_INITIATOR_SP]
+ 
+-	mrs		x1, TPIDR_EL1
++	mrs		x1, TPIDRRO_EL0
+ 	str		x1, [x0, #PANIC_LOCKDOWN_INITIATOR_STATE_INITIATOR_TPIDR]
+ 
+ 	mrs		x1, MPIDR_EL1
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+index f456377..b66afca 100644
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -27,6 +27,7 @@
+  */
+ 
+ #include <arm64/machine_machdep.h>
++#include <linux64/linux64.h>
+ #include <arm64/proc_reg.h>
+ #include <arm/machine_cpu.h>
+ #include <arm/cpu_internal.h>
+@@ -385,6 +386,7 @@ wfe_process_recommendation(void)
+ void
+ machine_idle(void)
+ {
++	linux64_count(LINUX64_CTR_MACHINE_IDLE);	/* LINUX64: for the host's monitor */
+ 	/* Interrupts are expected to be masked on entry or re-entry via
+ 	 * Idle_load_context()
+ 	 */
+@@ -400,6 +402,13 @@ machine_idle(void)
+ 		 */
+ 		Idle_context();
+ 	}
++	{
++		/* LINUX64 (xnulinux): hosted, hardware IRQs stay masked; only the virtual flag changes. */
++		if (linux64_hook) {
++			LINUX64_VINT = 1;
++			return;
++		}
++	}
+ 	__builtin_arm_wsr("DAIFClr", DAIFSC_STANDARD_DISABLE);
+ }
+ 
+@@ -441,6 +450,12 @@ ml_get_interrupts_enabled(void)
+ {
+ 	uint64_t        value;
+ 
++	{
++		/* LINUX64: interrupts are virtual while hosted (see ml_set_interrupts_enabled_with_debug). */
++		if (linux64_hook) {
++			return LINUX64_VINT ? TRUE : FALSE;
++		}
++	}
+ 	MRS(value, "DAIF");
+ 	if ((value & DAIF_STANDARD_DISABLE) == DAIF_STANDARD_DISABLE) {
+ 		return FALSE;
+@@ -1367,7 +1382,9 @@ ml_parse_cpu_topology(void)
+ 	assert(((tpidr_el0 & MACHDEP_TPIDR_CLUSTERID_MASK) >> MACHDEP_TPIDR_CLUSTERID_SHIFT) == boot_cpu->cluster_id);
+ 	__builtin_arm_wsr64("TPIDR_EL0", tpidr_el0);
+ 
+-	__builtin_arm_wsr64("TPIDRRO_EL0", 0);
++	if (!linux64_hook) {	/* LINUX64: hosted, TPIDRRO_EL0 already holds the kernel's thread pointer */
++		__builtin_arm_wsr64("TPIDRRO_EL0", 0);
++	}
+ }
+ 
+ const ml_topology_info_t *
+@@ -2529,6 +2546,12 @@ ml_set_decrementer(uint32_t dec_value)
+ 		}
+ 	}
+ 
++	{
++		/* LINUX64 (xnulinux): the generic timer is Linux's; cpu_idle hands the deadline to the host. */
++		if (linux64_hook) {
++			return;
++		}
++	}
+ 	if (cdp->cpu_set_decrementer_func) {
+ 		cdp->cpu_set_decrementer_func((uint32_t)counter_value);
+ 	} else {
+diff --git a/osfmk/arm64/machine_routines_asm.s b/osfmk/arm64/machine_routines_asm.s
+index 96650a0..445ce31 100644
+--- a/osfmk/arm64/machine_routines_asm.s
++++ b/osfmk/arm64/machine_routines_asm.s
+@@ -95,7 +95,7 @@ Lcre_start_\@:
+ 
+ 
+ .macro LOAD_CPU_JOP_KEY	dst, tmp
+-	mrs		\tmp, TPIDR_EL1
++	mrs		\tmp, TPIDRRO_EL0
+ 	ldr		\tmp, [\tmp, ACT_CPUDATAP]
+ 	ldr		\dst, [\tmp, CPU_JOP_KEY]
+ .endmacro
+@@ -1748,6 +1748,11 @@ LEXT(arm64_force_wfi_clock_gate)
+ LEXT(arm64_replace_bootstack)
+ 	ARM64_STACK_PROLOG
+ 	PUSH_FRAME
++	// LINUX64 (xnulinux): hosted, SP_EL1 is Linux's kernel stack and SP_EL0 is Linux's `current`;
++	// XNU must not touch either. Its exception stacks are unused while hosted.
++	adrp	x9, _linux64_hook@PAGE
++	ldr		x9, [x9, _linux64_hook@PAGEOFF]
++	cbnz	x9, Lreplace_bootstack_hosted
+ 	// Set the exception stack pointer
+ 	ldr		x0, [x0, CPU_EXCEPSTACK_TOP]
+ 	mrs		x4, DAIF					// Load current DAIF; use x4 as pinst may trash x1-x3
+@@ -1763,6 +1768,7 @@ LEXT(arm64_replace_bootstack)
+ 	mov		sp, x0
+ 	msr		SPSel, #0
+ 	msr		DAIF, x4					// Restore interrupt state
++Lreplace_bootstack_hosted:
+ 	POP_FRAME
+ 	ARM64_STACK_EPILOG EXT(arm64_replace_bootstack)
+ 
+diff --git a/osfmk/arm64/pac_asm.h b/osfmk/arm64/pac_asm.h
+index d211433..cb48971 100644
+--- a/osfmk/arm64/pac_asm.h
++++ b/osfmk/arm64/pac_asm.h
+@@ -216,7 +216,7 @@
+  * Expects interrupts to be disabled.
+  */
+ .macro PACGA_IRG_RESEED x, y, z
+-	mrs     \x, TPIDR_EL1
++	mrs     \x, TPIDRRO_EL0
+ 	ldr     \x, [\x, ACT_CPUDATAP]
+ 
+ 	// No need for atomic - These are per CPU and interrupts are disabled
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+index d8f1b19..3fac7b4 100644
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -1,4 +1,5 @@
+ #include <kern/boot_progress.h>
++#include <linux64/linux64.h>
+ /*
+  * Copyright (c) 2012-2023 Apple Inc. All rights reserved.
+  *
+@@ -78,6 +79,7 @@
+ #if CONFIG_TELEMETRY
+ #include <kern/telemetry.h>
+ #include <kern/trap_telemetry.h>
++#include <kern/recount.h>
+ #endif
+ 
+ #include <prng/entropy.h>
+@@ -3646,3 +3648,274 @@ sleh_panic_lockdown_should_initiate_el1_sp0_sync(uint64_t esr, uint64_t elr,
+ }
+ __SECURITY_STACK_DISALLOWED_POP
+ #endif /* CONFIG_SPTM */
++
++/*
++ * LINUX64 (xnulinux): a data or instruction abort on an XNU kernel address, taken in Linux's vectors and forwarded by
++ * the host (xnu.ko through FKI). Does what handle_kernel_abort does for a kernel-map fault: the pmap fast path for
++ * permission/access-flag faults, then vm_fault. Returns KERN_SUCCESS when the access can be retried.
++ */
++kern_return_t linux64_kernel_fault(uint64_t far, uint64_t esr);
++kern_return_t
++linux64_kernel_fault(uint64_t far, uint64_t esr)
++{
++	uint32_t ec = (uint32_t)((esr >> 26) & 0x3f);
++	fault_status_t fault_code = (fault_status_t)(esr & 0x3f);
++	vm_prot_t fault_type = VM_PROT_READ;
++	kern_return_t result = KERN_FAILURE;
++
++	if (ec == 0x21) {               /* instruction abort, current EL */
++		fault_type = VM_PROT_READ | VM_PROT_EXECUTE;
++	} else if (ec == 0x25) {        /* data abort, current EL */
++		if (esr & (1u << 6)) {  /* WnR */
++			fault_type = VM_PROT_READ | VM_PROT_WRITE;
++		}
++	} else {
++		return KERN_FAILURE;
++	}
++	if (!is_vm_fault(fault_code)) {
++		return KERN_FAILURE;
++	}
++	/* a kernel address faults on the kernel map; a user one (copyio) on the current thread's map */
++	vm_map_t map = kernel_map;
++	if (!VM_KERNEL_ADDRESS(far)) {
++		thread_t thread = current_thread();
++		if (thread == THREAD_NULL || thread->map == VM_MAP_NULL || thread->map == kernel_map) {
++			return KERN_FAILURE;
++		}
++		map = thread->map;
++	}
++	kern_return_t ffr = KERN_FAILURE;
++	if (!is_translation_fault(fault_code)) {
++		ffr = arm_fast_fault(map->pmap, far, fault_type, (fault_code == FSC_ACCESS_FLAG_FAULT_L3), FALSE);
++	}
++	kern_return_t kr = ffr == KERN_SUCCESS ? KERN_SUCCESS :
++	    vm_fault(map, far, fault_type, FALSE, VM_KERN_MEMORY_NONE, THREAD_UNINT, NULL, 0);
++	if (ffr == KERN_SUCCESS) {
++		return KERN_SUCCESS;
++	}
++	return kr;
++}
++
++/*
++ * LINUX64 (xnulinux): a kernel fault vm_fault could not resolve, taken inside a copyin/copyout routine: the pc its
++ * copyio recovery entry returns through (the routine then returns an error; x0 = EFAULT), 0 when pc has none.
++ */
++uint64_t linux64_kernel_fault_recover(uint64_t pc, uint64_t far, uint64_t esr);
++uint64_t
++linux64_kernel_fault_recover(uint64_t pc, uint64_t far, uint64_t esr)
++{
++	struct copyio_recovery_entry *e = find_copyio_recovery_entry(pc);
++	thread_t thread = current_thread();
++
++	if (e == NULL) {
++		return 0;
++	}
++	if (thread != THREAD_NULL) {
++		thread->machine.recover_esr = esr;
++		thread->machine.recover_far = far;
++	}
++	return (uint64_t)copyio_recover_table + (uint64_t)e->cre_recovery;
++}
++
++/*
++ * LINUX64 (xnulinux): the first return of a new user thread (thread_bootstrap_return) while hosted. The pending ASTs
++ * run as on the way to user space (for the first BSD thread: bsdinit_task, which execs launchd), and the thread enters
++ * user space through linux64_el0_run (the host is told where user space starts the first time).
++ */
++void linux64_thread_bootstrap_return(void) __attribute__((noreturn));
++/* boot-arg linux64_trace=1 logs every EL0 exception, and system calls with their paths and results */
++static int linux64_trace_level = -1;
++static inline int
++linux64_tracing(void)
++{
++	if (__improbable(linux64_trace_level < 0)) {
++		int v = 0;
++		if (!PE_parse_boot_argn("linux64_trace", &v, sizeof(v))) {
++			v = 0;
++		}
++		linux64_trace_level = v;
++	}
++	return linux64_trace_level;
++}
++
++static thread_t linux64_svc_thread;	/* linux64_trace: the thread whose system call is in flight, and its number */
++static long long linux64_svc_num;
++
++/* LINUX64: user-space exceptions by class for the host (linux64_abi.h, LINUX64_EL0_CLASSES) */
++uint64_t linux64_el0_stat[LINUX64_EL0_CPUS][2][LINUX64_EL0_CLASSES];
++static uint64_t linux64_el0_t0[LINUX64_EL0_CPUS];
++static uint8_t linux64_el0_cls[LINUX64_EL0_CPUS];
++
++void
++linux64_thread_bootstrap_return(void)
++{
++	thread_t thread = current_thread();
++
++	static int reported;
++
++	(void)ml_set_interrupts_enabled(FALSE);
++	ast_taken_user();
++	if (linux64_svc_thread == thread && linux64_tracing()) {	/* what the system call returned (C set: x0 is errno) */
++		linux64_svc_thread = NULL;
++		extern int proc_selfpid(void);
++		kprintf("linux64: [%d] svc %lld -> x0 0x%llx x1 0x%llx%s\n", proc_selfpid(), linux64_svc_num, get_saved_state_reg(thread->machine.upcb, 0),
++		    get_saved_state_reg(thread->machine.upcb, 1), (get_saved_state_cpsr(thread->machine.upcb) & PSR64_C) ? " (error)" : "");
++	}
++	if (reported++ == 0) {
++		linux64_call2(LINUX64_CALL_USER_ENTER, get_saved_state_pc(thread->machine.upcb), 0);
++	}
++	/*
++	 * An arm64 (not arm64e) process runs the arm64e system libraries with JOP off: Apple hardware disables the user
++	 * IA/DA keys for it; hosted, user code runs with SCTLR_EL1.EnIA/EnDA cleared (linux64_el0_run puts them back on
++	 * the next exception), or a blraaz on one of its unsigned function pointers fails (EXC_ARM_PAC_FAIL).
++	 */
++#if PRECISE_USER_KERNEL_TIME
++	recount_enter_user();		/* user time vs system time, as locore's return to user space does */
++#endif
++	{	/* the host's per-class accounting (linux64_abi.h): the exception this CPU took last is now done */
++		unsigned int slot = (unsigned int)cpu_number() & (LINUX64_EL0_CPUS - 1);
++		if (linux64_el0_t0[slot] != 0) {
++			linux64_el0_stat[slot][1][linux64_el0_cls[slot]] += __builtin_arm_rsr64("CNTVCT_EL0") - linux64_el0_t0[slot];
++			linux64_el0_t0[slot] = 0;
++		}
++	}
++	linux64_el0_run(thread->machine.upcb, (thread->machine.arm_machine_flags & ARM_MACHINE_THREAD_DISABLE_USER_JOP) != 0);
++}
++
++/* LINUX64: the registers linux64_el0_vectors saved for an exception taken at EL0 (cswitch.s) */
++struct linux64_el0_frame {
++	uint64_t x[31];
++	uint64_t sp, pc, cpsr, esr, far;
++	uint64_t neon[64];			/* q0..q31 */
++	uint32_t fpsr, fpcr;
++	uint64_t pad;
++};
++_Static_assert(__builtin_offsetof(struct linux64_el0_frame, neon) == 288, "linux64_el0_frame layout");
++_Static_assert(sizeof(struct linux64_el0_frame) == 36 * 8 + 528, "linux64_el0_frame size");
++
++void linux64_el0_exception(struct linux64_el0_frame *f) __attribute__((noreturn));
++void
++linux64_el0_exception(struct linux64_el0_frame *f)
++{
++	thread_t thread = current_thread();
++	arm_saved_state_t *ss = thread->machine.upcb;
++
++#if PRECISE_USER_KERNEL_TIME
++	recount_leave_user();		/* interrupts are still off here, as on locore's exception entry */
++#endif
++	linux64_count(LINUX64_CTR_EL0_EXC);	/* for the host's monitor: EL0 exceptions, the last one's ESR, FAR, PC */
++	{
++		unsigned int slot = (unsigned int)cpu_number() & (LINUX64_EL0_CPUS - 1), ec = (unsigned int)ESR_EC(f->esr);
++		unsigned int cls = f->esr == ~0ULL ? 3 : ec == ESR_EC_SVC_64 ? 0 : ec == ESR_EC_DABORT_EL0 ? 1 : ec == ESR_EC_IABORT_EL0 ? 2 : 4;
++		linux64_el0_stat[slot][0][cls]++;
++		linux64_el0_cls[slot] = (uint8_t)cls;
++		linux64_el0_t0[slot] = __builtin_arm_rsr64("CNTVCT_EL0");
++	}
++	linux64_dbg[LINUX64_CTR_EL0_ESR] = f->esr;
++	linux64_dbg[LINUX64_CTR_EL0_FAR] = f->far;
++	linux64_dbg[LINUX64_CTR_EL0_PC] = f->pc;
++	if (linux64_tracing()) kprintf("linux64: EL0 exception esr 0x%llx far 0x%llx pc 0x%llx x16 %lld ttbr0 0x%llx ttep 0x%llx\n", f->esr, f->far, f->pc, f->x[16],
++	    __builtin_arm_rsr64("TTBR0_EL1"), (uint64_t)thread->map->pmap->ttep);
++	/*
++	 * The whole user state at once, signed once as locore's exception entry does (HAS_APPLE_PAC): the per-field setters
++	 * each check the old signature and sign again, five times per exception. EL0 runs with IRQ/FIQ masked while hosted
++	 * (no XNU interrupts at EL0 yet); XNU must see the user's own PSTATE, or its abort path takes the user fault for
++	 * one from a non-interruptible context.
++	 */
++	{
++		arm_saved_state64_t *s64 = saved_state64(ss);
++		uint32_t cpsr = (uint32_t)f->cpsr & ~(uint32_t)0x3c0;
++		for (unsigned i = 0; i < 29; i++) {
++			if (i != 16 && i != 17) {
++				s64->x[i] = f->x[i];
++			}
++		}
++		s64->fp = f->x[29];
++		s64->sp = f->sp;
++#if HAS_APPLE_PAC
++		uint64_t intr = ml_pac_safe_interrupts_disable();
++		asm volatile (
++			"mov	x9, lr"				"\n"
++			"mov	x0, %[ss]"			"\n"
++			"mrs	x10, SPSel"			"\n"
++			"msr	SPSel, #1"			"\n"
++			"mov	x1, %[pc]"			"\n"
++			"mov	w2, %w[cpsr]"			"\n"
++			"mov	x3, %[lr]"			"\n"
++			"mov	x4, %[x16]"			"\n"
++			"mov	x5, %[x17]"			"\n"
++			"str	x1, [x0, %[SS64_PC]]"		"\n"
++			"str	w2, [x0, %[SS64_CPSR]]"		"\n"
++			"str	x3, [x0, %[SS64_LR]]"		"\n"
++			"stp	x4, x5, [x0, %[SS64_X16]]"	"\n"
++			"bl	_ml_sign_thread_state"		"\n"
++			"msr	SPSel, x10"			"\n"
++			"mov	lr, x9"				"\n"
++			:
++			: [ss] "r"(ss), [pc] "r"(f->pc), [cpsr] "r"(cpsr), [lr] "r"(f->x[30]), [x16] "r"(f->x[16]), [x17] "r"(f->x[17]),
++			  [SS64_X16] "i"(ss64_offsetof(x[16])), [SS64_PC] "i"(ss64_offsetof(pc)),
++			  [SS64_CPSR] "i"(ss64_offsetof(cpsr)), [SS64_LR] "i"(ss64_offsetof(lr))
++			: "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x16", "x17", "memory"
++		);
++		ml_pac_safe_interrupts_restore(intr);
++#else
++		s64->x[16] = f->x[16];
++		s64->x[17] = f->x[17];
++		s64->lr = f->x[30];
++		s64->pc = f->pc;
++		s64->cpsr = cpsr;
++#endif
++	}
++	{
++		arm_neon_saved_state_t *ns = thread->machine.uNeon;
++		memcpy(&ns->ns_64.v.q[0], f->neon, sizeof(f->neon));
++		ns->ns_64.fpsr = f->fpsr;
++		ns->ns_64.fpcr = f->fpcr;
++	}
++	if (f->esr == ~0ULL) {
++		/*
++		 * A host IRQ arrived while user code ran (EL0 runs with IRQs unmasked). Let Linux take it and run what it
++		 * must (its tick, RCU, other tasks), then deliver XNU's timer "interrupt" if it is due, as sleh_irq
++		 * would: the quantum expiry it may raise preempts this thread on the way back to user space.
++		 */
++		cpu_data_t *cdp = getCpuDatap();
++		(void)ml_set_interrupts_enabled(FALSE);	/* XNU's (virtual) interrupt state: off, as in sleh_irq */
++		linux64_call2(LINUX64_CALL_PREEMPTED, 0, 0);
++		if (cdp->rtcPop != EndOfAllTime && cdp->rtcPop != 0 && mach_absolute_time() >= cdp->rtcPop) {
++			cdp->cpu_int_state = ss;
++			cdp->cpu_stat.irq_ex_cnt++;
++			cdp->cpu_decrementer = -1;
++			rtclock_intr(TRUE);
++			cdp->cpu_int_state = NULL;
++		}
++		if (os_atomic_load(&linux64_ipi_pending[linux64_cpu_slot()], relaxed)) {	/* another CPU's IPI, as sleh_fiq takes it */
++			cdp->cpu_int_state = ss;
++			linux64_ipi_take();
++			cdp->cpu_int_state = NULL;
++		}
++		thread_exception_return();
++	}
++	if (ESR_EC(f->esr) == ESR_EC_SVC_64 && linux64_tracing()) {
++		long long num = (long long)f->x[16];
++		linux64_svc_thread = thread;
++		linux64_svc_num = num;
++		if (num == 202 && f->x[1] > 0 && f->x[1] <= 8) {	/* sysctl: the MIB and this thread's kernel stack */
++			int mib[8] = {0};
++			if (copyin((user_addr_t)f->x[0], mib, f->x[1] * sizeof(int)) == 0) {
++				kprintf("linux64: svc 202 mib %d.%d.%d.%d (len %llu) kstack 0x%llx\n", mib[0], mib[1], mib[2], mib[3], f->x[1],
++				    (uint64_t)thread->kernel_stack);
++			}
++		}
++		if (num == 59 || num == 244 || num == 5 || num == 398 || num == 463 || num == 33 || num == 338 || num == 340 || num == 466 || num == 469) {
++			char path[128];
++			size_t len = 0;
++			uint64_t ua = (num == 463 || num == 466 || num == 469 || num == 244) ? f->x[1] : f->x[0];
++			if (copyinstr((user_addr_t)ua, path, sizeof(path), &len) == 0) {
++				extern int proc_selfpid(void);
++				kprintf("linux64: [%d] svc %lld path \"%s\"\n", proc_selfpid(), num, path);
++			}
++		}
++	}
++	sleh_synchronous(thread->machine.contextData, f->esr, (vm_offset_t)f->far, false);
++	thread_exception_return();
++}
+diff --git a/osfmk/arm64/status.c b/osfmk/arm64/status.c
+index c615764..72ec4a7 100644
+--- a/osfmk/arm64/status.c
++++ b/osfmk/arm64/status.c
+@@ -2103,16 +2103,17 @@ machine_thread_state_initialize(thread_t thread)
+                         "mov	x3, #0"                 "\n"
+                         "mov	x4, #0"                 "\n"
+                         "mov	x5, #0"                 "\n"
++                        "mrs	x10, SPSel"             "\n"
+                         "msr	SPSel, #1"              "\n"
+                         VERIFY_USER_THREAD_STATE_INSTR  "\n"
+                         "mov	x6, lr"                 "\n"
+                         "bl     _ml_sign_thread_state"  "\n"
+-                        "msr	SPSel, #0"              "\n"
++                        "msr	SPSel, x10"             "\n"
+                         "mov	lr, x6"                 "\n"
+                         :
+                         : [iss] "r"(thread->machine.upcb), [usr] "r"(thread->machine.upcb->ss_64.cpsr),
+                           VERIFY_USER_THREAD_STATE_INPUTS
+-                        : "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x17"
++                        : "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x10", "x17"
+                 );
+ 		ml_pac_safe_interrupts_restore(intr);
+ 	}
+diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
+index 11d9eb4..8c59a02 100644
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -1,4 +1,5 @@
+ #include <kern/boot_progress.h>
++#include <linux64/linux64.h>
+ /*
+  * Copyright (c) 2000-2020 Apple, Inc. All rights reserved.
+  *
+@@ -532,6 +533,13 @@ console_resume()
+ void
+ console_write(char *str, int size)
+ {
++	{
++		/* LINUX64 (xnulinux): hosted XNU's console (/dev/console, km) goes to the host (stage 996: bytes, length). */
++		if (linux64_hook && str && size > 0) {
++			linux64_call2(LINUX64_CALL_CONSOLE_WRITE, (unsigned long)str, (unsigned long)size);
++			return;
++		}
++	}
+ 	if (disableConsoleOutput) {
+ 		return;
+ 	}
+diff --git a/osfmk/console/serial_general.c b/osfmk/console/serial_general.c
+index b1ca47a..d878442 100644
+--- a/osfmk/console/serial_general.c
++++ b/osfmk/console/serial_general.c
+@@ -33,6 +33,7 @@
+  */
+ 
+ #include <kern/spl.h>
++#include <linux64/linux64.h>
+ #include <mach/std_types.h>
+ #include <types.h>
+ #include <kern/thread.h>
+@@ -48,13 +49,32 @@ SECURITY_READ_ONLY_LATE(unsigned int) serialmode;
+  *  characters that have been typed.
+  */
+ 
++/*
++ * LINUX64 (xnulinux): a hosted XNU's console input comes from the host (LINUX64_CALL_CONSOLE_READ), polled by the serial keyboard thread like a UART.
++ */
++static int
++linux64_cons_getc(void)
++{
++	static char buf[64];
++	static int n, i;
++
++	if (i < n) {
++		return (unsigned char)buf[i++];
++	}
++	struct linux64_buf_req q = { .buf = buf, .len = sizeof(buf), .result = 0 };
++	linux64_call(LINUX64_CALL_CONSOLE_READ, &q);
++	n = q.result > 0 ? (int)q.result : 0;
++	i = 0;
++	return n ? (unsigned char)buf[i++] : -1;
++}
++
+ void
+ serial_keyboard_init(void)
+ {
+ 	kern_return_t   result;
+ 	thread_t                thread;
+ 
+-	if (!(serialmode & SERIALMODE_INPUT)) { /* Leave if we do not want a serial console */
++	if (!(serialmode & SERIALMODE_INPUT) && !linux64_hook) { /* Leave if we do not want a serial console */
+ 		return;
+ 	}
+ 
+@@ -82,7 +102,7 @@ serial_keyboard_poll(void)
+ 	uint64_t next;
+ 
+ 	while (1) {
+-		chr = _serial_getc(false); /* Get a character if there is one */
++		chr = linux64_hook ? linux64_cons_getc() : _serial_getc(false); /* Get a character if there is one */
+ 		if (chr < 0) { /* The serial buffer is empty */
+ 			break;
+ 		}
+diff --git a/osfmk/kern/assert.h b/osfmk/kern/assert.h
+index 4224c9d..4a1fe94 100644
+--- a/osfmk/kern/assert.h
++++ b/osfmk/kern/assert.h
+@@ -193,9 +193,28 @@ STATIC_IF_KEY_DECLARE_TRUE(mach_assert);
+ #define mach_assert_enabled_expr(ex) \
+ 	(mach_assert_enabled() || __builtin_constant_p(!(ex)))
+ 
++#if defined(XNU_KERNEL_PRIVATE) && defined(__arm64__)
++/*
++ * LINUX64 (xnulinux): hosted inside Linux there is no XNU exception vector for the assert brk, so a
++ * failed assert() is reported to the host, which decides whether XNU continues or the run ends.
++ */
++#ifdef __cplusplus
++extern "C" {
++#endif
++extern unsigned long linux64_hook;
++extern void linux64_assert_report(const char *file, int line, const char *expr);
++#ifdef __cplusplus
++}
++#endif
++#define assert(ex) \
++	(mach_assert_enabled_expr(ex) && !(ex) \
++	? (linux64_hook ? linux64_assert_report(__FILE_NAME__, __LINE__, #ex) \
++	: (void)mach_assert_abort(#ex)) : (void)0)
++#else
+ #define assert(ex) \
+ 	(mach_assert_enabled_expr(ex) && !(ex) \
+ 	? (void)mach_assert_abort(#ex) : (void)0)
++#endif
+ 
+ #define assertf(ex, fmt, args...)  ({ \
+ 	if (mach_assert_enabled_expr(ex) && __builtin_expect(!(ex), 0L)) {      \
+diff --git a/osfmk/kern/backtrace.c b/osfmk/kern/backtrace.c
+index 77044be..2c195af 100644
+--- a/osfmk/kern/backtrace.c
++++ b/osfmk/kern/backtrace.c
+@@ -48,7 +48,7 @@
+ #include <arm64/mte.h>
+ #endif // HAS_MTE
+ 
+-#if __x86_64__
++#if __x86_64__ || __arm64__	/* LINUX64: hosted, a kernel stack also has frames in Linux's text, beyond 32 bits of stext */
+ static void
+ _backtrace_packed_out_of_reach(void)
+ {
+@@ -58,7 +58,7 @@ _backtrace_packed_out_of_reach(void)
+ 	//
+ 	// This is an Intel only issue.
+ }
+-#endif // __x86_64__
++#endif // __x86_64__ || __arm64__
+ 
+ // Pack an address according to a particular packing format.
+ static size_t
+@@ -74,7 +74,7 @@ _backtrace_pack_addr(backtrace_pack_t packing, uint8_t *dst, size_t dst_size,
+ 	case BTP_KERN_OFFSET_32:;
+ 		uintptr_t addr_delta = addr - vm_kernel_stext;
+ 		int32_t addr_packed = (int32_t)addr_delta;
+-#if __x86_64__
++#if __x86_64__ || __arm64__
+ 		if ((uintptr_t)(int32_t)addr_delta != addr_delta) {
+ 			addr = (vm_offset_t)&_backtrace_packed_out_of_reach;
+ 			addr_delta = addr - vm_kernel_stext;
+diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
+index 0eae1f6..8d31f1d 100644
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -55,6 +55,7 @@
+  */
+ 
+ #include <mach_assert.h>
++#include <linux64/linux64.h>
+ #include <mach_kdp.h>
+ #include <kdp/kdp.h>
+ #include <kdp/kdp_core.h>
+@@ -754,7 +755,20 @@ DebuggerTrapWithState(debugger_op db_op, const char *db_message, const char *db_
+ 	 * The rest of the cores are halted by IPI if possible; if that
+ 	 * fails it will fall back to dbgwrap.
+ 	 */
++	{
++		/*
++		 * LINUX64 (xnulinux): the hosted kernel's exceptions are taken by Linux, which does not hand XNU this trap
++		 * (an uncategorized exception), so a stackshot (spindump, tailspin, sysdiagnose) ended the whole run. The
++		 * stackshot needs no trap frame (handle_debugger_trap takes it with do_stackshot(NULL)) and there is one CPU:
++		 * call the handler here, as the trap would (kdp_trap -> handle_debugger_trap).
++		 */
++		if (linux64_hook && db_op == DBOP_STACKSHOT) {
++			handle_debugger_trap(0, 0, 0, NULL);	/* the exception number only matters for breakpoints */
++			goto trapped;
++		}
++	}
+ 	TRAP_DEBUGGER;
++trapped:
+ 
+ 	ret = CPUDEBUGGERRET;
+ 
+@@ -1253,6 +1267,26 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
+ {
+ #pragma clang diagnostic pop
+ 
++#if defined(__arm64__)
++	{
++		/* LINUX64 (xnulinux): report the panic to the host (see arm_init.c). */
++		if (linux64_hook) {
++			/* the formatted message when there are arguments (the format string alone otherwise) */
++			static char linux64_panic_buf[512];
++			const char *msg = panic_format_str;
++			if (panic_args != NULL && panic_format_str != NULL) {
++				extern int vsnprintf(char *, size_t, const char *, va_list);
++				va_list ap;
++				va_copy(ap, *panic_args);
++				vsnprintf(linux64_panic_buf, sizeof(linux64_panic_buf), panic_format_str, ap);
++				va_end(ap);
++				msg = linux64_panic_buf;
++			}
++			linux64_call2(LINUX64_CALL_PANIC, (unsigned long)msg, panic_caller);
++		}
++	}
++#endif
++
+ #if defined(__x86_64__) && (DEVELOPMENT || DEBUG)
+ 	read_lbr();
+ #endif
+diff --git a/osfmk/kern/kext_alloc.c b/osfmk/kern/kext_alloc.c
+index 119c6c7..f3e43a6 100644
+--- a/osfmk/kern/kext_alloc.c
++++ b/osfmk/kern/kext_alloc.c
+@@ -26,6 +26,7 @@
+  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
+  */
+ #include <kern/assert.h>
++#include <linux64/linux64.h>
+ #include <kern/debug.h>
+ #include <kern/kext_alloc.h>
+ #include <kern/misc_protos.h>
+@@ -218,6 +219,18 @@ check_reachable:
+ 	}
+ #endif
+ 
++	{
++		/*
++		 * LINUX64 (xnulinux): hosted XNU has no page-fault path of its own yet (Linux takes the abort), so kext
++		 * memory is wired up front instead of faulted in on first touch.
++		 */
++		if (linux64_hook) {
++			kern_return_t wr = vm_map_wire_kernel(g_kext_map, addr, addr + size, VM_PROT_DEFAULT, VM_KERN_MEMORY_KEXT, FALSE);
++			if (wr != KERN_SUCCESS) {
++				printf("linux64: kext_alloc wire failed %d\n", wr);
++			}
++		}
++	}
+ 	/* Check that the memory is reachable by kernel text */
+ 	if ((addr + size) > kext_alloc_max) {
+ 		kext_free((vm_offset_t)addr, size);
+diff --git a/osfmk/kern/link_compat.c b/osfmk/kern/link_compat.c
+index e494eab..fc40514 100644
+--- a/osfmk/kern/link_compat.c
++++ b/osfmk/kern/link_compat.c
+@@ -65,3 +65,21 @@ native_verified_block_manifest_sha384(unsigned int device, const char *uuid, uin
+ }
+ 
+ #endif
++
++/*
++ * LINUX64 (xnulinux): macOS 27 kernel functions that 27.2's RTBuddy kext imports and xnu-12377 does not have.
++ * The hosted kernel has no coprocessors; both are no-ops.
++ */
++int os_log_coprocessor_with_handle(void);
++int
++os_log_coprocessor_with_handle(void)
++{
++	return 0;
++}
++
++int os_metric_coprocessor(void);
++int
++os_metric_coprocessor(void)
++{
++	return 0;
++}
+diff --git a/osfmk/kern/printf.c b/osfmk/kern/printf.c
+index 2fc6931..d581670 100644
+--- a/osfmk/kern/printf.c
++++ b/osfmk/kern/printf.c
+@@ -155,6 +155,7 @@
+  */
+ 
+ #include <debug.h>
++#include <linux64/linux64.h>
+ #include <mach_kdp.h>
+ #include <mach/boolean.h>
+ #include <kern/cpu_number.h>
+@@ -876,6 +877,20 @@ __printflike(1, 0)
+ static int
+ vprintf_internal(const char *fmt, va_list ap_in, void *caller)
+ {
++	{
++		/* LINUX64 (xnulinux): hosted XNU prints through the host (dmesg), like kprintf. */
++		if (linux64_hook && fmt) {
++			extern int vsnprintf(char *, size_t, const char *, va_list);
++			char buf[256];
++			va_list ap;
++			va_copy(ap, ap_in);
++			vsnprintf(buf, sizeof(buf), fmt, ap);
++			va_end(ap);
++			linux64_call(LINUX64_CALL_KPRINTF, buf);
++			(void)caller;
++			return 0;
++		}
++	}
+ 	if (fmt) {
+ 		struct console_printbuf_state info_data;
+ 
+diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
+index b2aae03..af01ff3 100644
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -65,6 +65,7 @@
+  */
+ 
+ #include <kern/sched_prim.h>
++#include <linux64/linux64.h>
+ 
+ #if !SCHED_TEST_HARNESS
+ 
+@@ -3010,6 +3011,7 @@ thread_invoke(
+ 
+ 	thread_continue_t       continuation = self->continuation;
+ 	void                    *parameter   = self->parameter;
++	linux64_count(LINUX64_CTR_SWITCHES); linux64_dbg[LINUX64_CTR_THREAD] = (unsigned long)thread;	/* LINUX64: for the host's monitor */
+ 
+ 	struct recount_snap snap = { 0 };
+ 	recount_snapshot(&snap);
+@@ -6452,6 +6454,7 @@ processor_idle(
+ 	recount_processor_idle(&processor->pr_recount, &snap);
+ 
+ 	while (1) {
++		linux64_count(LINUX64_CTR_IDLE_THREAD);	/* LINUX64: for the host's monitor */
+ 		/*
+ 		 * Ensure that updates to my processor and pset state,
+ 		 * made by the IPI source processor before sending the IPI,
+@@ -9984,3 +9987,45 @@ sysctl_clutch_thread_group_cpu_time_for_thread(__unused thread_t thread,
+ #endif /* !SCHED_TEST_HARNESS */
+ 
+ #endif /* DEVELOPMENT || DEBUG */
++
++/*
++ * LINUX64 (xnulinux) diagnostics: print every thread's state, wait event, continuation and a few saved frames, when the
++ * host asks (LINUX64_CTR_DUMP_REQ). Called from the hosted idle path with interrupts off; the list is walked without its
++ * lock (another CPU may change it meanwhile: a diagnostic, not a consistent snapshot).
++ */
++void
++linux64_dump_threads(void)
++{
++	thread_t t;
++	int n = 0;
++	extern int proc_pid(struct proc *);
++	queue_iterate(&threads, t, thread_t, threads) {
++		if (++n > 400) {
++			break;
++		}
++		void *bp = get_bsdthreadtask_info(t);
++		if (bp == NULL || proc_pid((struct proc *)bp) == 0) {
++			/* the kernel's own threads: only those blocked with a saved stack (not parked on a continuation) */
++			if (t->continuation != NULL || t->kernel_stack == 0) {
++				continue;
++			}
++			kprintf("linux64 proc 0 kernel_task\n");
++		} else {
++			kprintf("linux64 proc %d %s\n", proc_pid((struct proc *)bp), proc_name_address((struct proc *)bp));
++		}
++		struct arm_kernel_saved_state *ss = (struct arm_kernel_saved_state *)(void *)t->machine.kstackptr;
++		uint64_t lr = 0, fp = 0;
++		if (ss != NULL && t->kernel_stack != 0) {
++			lr = ss->lr | 0xffffff8000000000ULL;
++			fp = ss->fp;
++		}
++		kprintf("linux64 thread %p tid %llu state 0x%x pri %d wait %p cont %p lr 0x%llx\n",
++		    t, t->thread_id, t->state, t->sched_pri, (void *)t->wait_event, (void *)t->continuation, lr);
++		for (int f = 0; f < 14 && fp != 0 && t->kernel_stack != 0 &&
++		    fp >= t->kernel_stack && fp < t->kernel_stack + kernel_stack_size; f++) {
++			uint64_t *frame = (uint64_t *)fp;
++			kprintf("linux64     frame 0x%llx\n", frame[1] | 0xffffff8000000000ULL);
++			fp = frame[0];
++		}
++	}
++}
+diff --git a/osfmk/kern/stack.c b/osfmk/kern/stack.c
+index 1111ccf..9bc5118 100644
+--- a/osfmk/kern/stack.c
++++ b/osfmk/kern/stack.c
+@@ -30,6 +30,7 @@
+  */
+ 
+ #include <mach/mach_host.h>
++#include <linux64/linux64.h>
+ #include <mach/mach_types.h>
+ #include <mach/processor_set.h>
+ 
+@@ -185,6 +186,24 @@ STARTUP(TUNABLES, STARTUP_RANK_MIDDLE, stack_init);
+  *	block.
+  */
+ 
++/*
++ * LINUX64 (xnulinux): an exception taken on an XNU kernel stack enters Linux's vectors, whose overflow check wants
++ * bit THREAD_SHIFT (14) of sp clear, as on Linux's 2*THREAD_SIZE-aligned stacks. Hosted, each stack starts on a
++ * 32 KiB boundary. The allocation's mask aligns the address after its first guard page (kernel_memory_allocate with
++ * KMA_GUARD_FIRST: the start plus one page is 32 KiB aligned), so the stack sits one page plus 32 KiB above the start
++ * (the two guard pages, then unused wired pages, then the stack, then the upper guard page), for any page size.
++ */
++static inline vm_offset_t
++linux64_stack_lead(void)
++{
++	return linux64_hook ? ptoa(1) + 0x8000 : ptoa(2);
++}
++static inline vm_offset_t
++linux64_stack_mask(void)
++{
++	return linux64_hook ? (stack_addr_mask | 0x7fff) : stack_addr_mask;
++}
++
+ static vm_offset_t
+ stack_alloc_internal(void)
+ {
+@@ -218,7 +237,7 @@ stack_alloc_internal(void)
+ 		 */
+ 
+ 		kernel_memory_allocate(kernel_map, &stack,
+-		    kernel_stack_size + ptoa(3), stack_addr_mask,
++		    kernel_stack_size + linux64_stack_lead() + ptoa(1), linux64_stack_mask(),
+ 		    flags, VM_KERN_MEMORY_STACK);
+ 
+ 		/*
+@@ -226,7 +245,10 @@ stack_alloc_internal(void)
+ 		 * guard pages.  Skip past them to get the actual stack base address.
+ 		 */
+ 
+-		stack += ptoa(2);
++		stack += linux64_stack_lead();
++		if (linux64_hook && (stack & 0x7fff)) {	/* Linux would take an exception on it for a stack overflow */
++			panic("linux64: kernel stack %p is not on a 32 KiB boundary", (void *)stack);
++		}
+ 	}
+ 	return stack;
+ }
+@@ -389,8 +411,8 @@ stack_collect(void)
+ 			stack = (vm_offset_t)vm_map_trunc_page(
+ 				stack,
+ 				VM_MAP_PAGE_MASK(kernel_map));
+-			stack -= ptoa(2);
+-			kmem_free(kernel_map, stack, kernel_stack_size + ptoa(3),
++			stack -= linux64_stack_lead();
++			kmem_free(kernel_map, stack, kernel_stack_size + linux64_stack_lead() + ptoa(1),
+ 			    KMF_GUARD_FIRST | KMF_GUARD_LAST | KMF_GUARD_STACK);
+ 			stack = 0;
+ 
+diff --git a/osfmk/mach/arm/thread_status.h b/osfmk/mach/arm/thread_status.h
+index 99971b0..efc6ab8 100644
+--- a/osfmk/mach/arm/thread_status.h
++++ b/osfmk/mach/arm/thread_status.h
+@@ -522,6 +522,7 @@ extern void ml_check_signed_state(const arm_saved_state_t *, uint64_t, uint32_t,
+ 	        asm volatile (                                                  \
+ 	                "mov	x9, lr"				"\n"            \
+ 	                "mov	x0, %[iss]"			"\n"            \
++	                "mrs	x10, SPSel"			"\n"            \
+ 	                "msr	SPSel, #1"			"\n"            \
+ 	                "ldp	x4, x5, [x0, %[SS64_X16]]"	"\n"            \
+ 	                "ldr	x7, [x0, %[SS64_PC]]"		"\n"            \
+@@ -535,7 +536,7 @@ extern void ml_check_signed_state(const arm_saved_state_t *, uint64_t, uint32_t,
+ 	                _instr					"\n"            \
+ 	                "bl	_ml_sign_thread_state"		"\n"            \
+ 	                "0:"					"\n"            \
+-	                "msr	SPSel, #0"			"\n"            \
++	                "msr	SPSel, x10"			"\n"            \
+ 	                "mov	lr, x9"				"\n"            \
+ 	                :                                                       \
+ 	                : [iss]         "r"(_iss),                              \
+@@ -544,7 +545,7 @@ extern void ml_check_signed_state(const arm_saved_state_t *, uint64_t, uint32_t,
+ 	                  [SS64_CPSR]	"i"(ss64_offsetof(cpsr)),               \
+ 	                  [SS64_LR]	"i"(ss64_offsetof(lr)),##__VA_ARGS__    \
+ 	                : "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", \
+-	                  "x9", "x16", "x17"                                    \
++	                  "x9", "x10", "x16", "x17"                             \
+ 	        );                                                              \
+ 	        ml_pac_safe_interrupts_restore(_intr);                          \
+ 	} while (0)
+diff --git a/osfmk/mach/arm/vm_param.h b/osfmk/mach/arm/vm_param.h
+index bb62cdd..9bea611 100644
+--- a/osfmk/mach/arm/vm_param.h
++++ b/osfmk/mach/arm/vm_param.h
+@@ -149,6 +149,11 @@ extern int PAGE_SHIFT_CONST;
+ #undef MACH_VM_MAX_ADDRESS_RAW
+ #define MACH_VM_MAX_ADDRESS_RAW 0x00007FFFFE000000ULL
+ #endif /* defined(XNU_PLATFORM_iPhoneOS) && EXTENDED_USER_VA_SUPPORT */
++#if !__ARM_16K_PG__ && !defined(XNU_PLATFORM_MacOSX)
++/* LINUX64 (xnulinux): 4 KiB user pmaps span 47 bits (pmap_pt_attr_4k_user), the macOS layout its userland expects */
++#undef MACH_VM_MAX_ADDRESS_RAW
++#define MACH_VM_MAX_ADDRESS_RAW 0x00007FFFFE000000ULL
++#endif
+ /* threshold for allocations to be placed in the large file range */
+ #define VM_LARGE_FILE_THRESHOLD (1ULL << 30)
+ #define MACH_VM_JUMBO_ADDRESS ((mach_vm_offset_t) 0x0000000FC0000000ULL)
+@@ -294,7 +299,7 @@ extern int PAGE_SHIFT_CONST;
+ 
+ #if XNU_KERNEL_PRIVATE
+ #define VM_KERNEL_STRIP_MASK            (-1ULL << (64 - T1SZ_BOOT))
+-#define VM_USER_STRIP_MASK              (-1ULL >> (T0SZ_BOOT))
++#define VM_USER_STRIP_MASK              (-1ULL >> (T0SZ_HW))   /* LINUX64: user addresses span the width TTBR0 runs with */
+ #define _VM_KERNEL_STRIP_PTR(_va)       ({((_va) & 1ULL << 55) ? ((_va) | VM_KERNEL_STRIP_MASK) : ((_va) & VM_USER_STRIP_MASK);})
+ #else /* XNU_KERNEL_PRIVATE */
+ 
+diff --git a/osfmk/prng/prng_random.c b/osfmk/prng/prng_random.c
+index 44b993c..4ce279b 100644
+--- a/osfmk/prng/prng_random.c
++++ b/osfmk/prng/prng_random.c
+@@ -28,6 +28,7 @@
+ 
+ extern volatile unsigned long long port_crumb; /* port bring-up breadcrumb (link_compat.c) */
+ #include <kern/locks.h>
++#include <linux64/linux64.h>
+ #include <kern/cpu_number.h>
+ #include <libkern/section_keywords.h>
+ #include <libkern/crypto/sha2.h>
+@@ -368,13 +369,23 @@ random_cpu_init(int cpu)
+ 		panic("random_cpu_init: kernel prng has not been installed");
+ 	}
+ 
+-	prng_funcs.initgen(prng_ctx, cpu);
++	if (prng_funcs.initgen != NULL) {
++		prng_funcs.initgen(prng_ctx, cpu);
++	}
+ }
+ 
+ /* export good random numbers to the rest of the kernel */
+ __mockable void
+ read_random(void * buffer, u_int numbytes)
+ {
++	/*
++	 * LINUX64 (xnulinux): without the corecrypto kext nobody calls register_and_init_prng() and prng_funcs stays
++	 * zeroed; hosted, the host's generator (Linux's get_random_bytes) stands in.
++	 */
++	if (prng_funcs.generate == NULL && linux64_hook) {
++		linux64_random(buffer, numbytes);
++		return;
++	}
+ 	prng_funcs.refresh(prng_ctx);
+ 	read_random_generate(buffer, numbytes);
+ }
+@@ -433,7 +444,9 @@ write_random(void * buffer, u_int numbytes)
+ 		memcpy(seed, buffer, numbytes);
+ 	}
+ 
+-	prng_funcs.reseed(prng_ctx, sizeof(seed), seed);
++	if (prng_funcs.reseed != NULL) {
++		prng_funcs.reseed(prng_ctx, sizeof(seed), seed);
++	}
+ 	cc_clear(sizeof(seed), seed);
+ 
+ 	return 0;
+diff --git a/pexpert/arm/pe_kprintf.c b/pexpert/arm/pe_kprintf.c
+index fea9411..cdccb1f 100644
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -1,4 +1,5 @@
+ #include <kern/boot_progress.h>
++#include <linux64/linux64.h>
+ /*
+  * Copyright (c) 2000-2019 Apple Inc. All rights reserved.
+  */
+@@ -107,6 +108,20 @@ kprintf(const char *fmt, ...)
+ 	boolean_t       state;
+ 	void           *caller = __builtin_return_address(0);
+ 
++	{
++		/* LINUX64 (xnulinux): hosted XNU prints through the host (dmesg). */
++		if (linux64_hook) {
++			extern int vsnprintf(char *, size_t, const char *, va_list);
++			char buf[256];
++			va_start(listp, fmt);
++			vsnprintf(buf, sizeof(buf), fmt, listp);
++			va_end(listp);
++			linux64_call(LINUX64_CALL_KPRINTF, buf);
++			(void)caller;
++			return;
++		}
++	}
++
+ 	if (!disable_serial_output && !disable_kprintf_output) {
+ 		va_start(listp, fmt);
+ 		va_copy(listp2, listp);
+diff --git a/bsd/kern/mach_loader.c b/bsd/kern/mach_loader.c
+index 6ce6141..8fb290b 100644
+--- a/bsd/kern/mach_loader.c
++++ b/bsd/kern/mach_loader.c
+@@ -801,7 +801,7 @@ load_machfile(
+ #if defined(__arm64__)
+ 	if (result->is_64bit_addr) {
+ #if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
+-		vm_map_pageshift = FOURK_PAGE_SHIFT;
++		vm_map_pageshift = PAGE_SHIFT;	/* LINUX64: the kernel's VM page (16 KB over a 4 KB granule with linux64_vm16k) */
+ #else
+ 		/* enforce 16KB alignment of VM map entries */
+ 		vm_map_pageshift = SIXTEENK_PAGE_SHIFT;
+diff --git a/osfmk/vm/vm_shared_region.c b/osfmk/vm/vm_shared_region.c
+index a9b12f4..263775c 100644
+--- a/osfmk/vm/vm_shared_region.c
++++ b/osfmk/vm/vm_shared_region.c
+@@ -788,7 +788,7 @@ vm_shared_region_create(
+ #endif /* CODE_SIGNING_MONITOR */
+ 			int vm_map_pageshift = PAGE_SHIFT;
+ #if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
+-			vm_map_pageshift = FOURK_PAGE_SHIFT;
++			vm_map_pageshift = PAGE_SHIFT;	/* LINUX64: as the task maps (mach_loader.c) */
+ #else
+ 			if (is_64bit ||
+ 			    page_shift_user32 == SIXTEENK_PAGE_SHIFT) {
+diff --git a/osfmk/arm/commpage/commpage.c b/osfmk/arm/commpage/commpage.c
+index 1f672e9..0413ad9 100644
+--- a/osfmk/arm/commpage/commpage.c
++++ b/osfmk/arm/commpage/commpage.c
+@@ -155,8 +155,9 @@ commpage_populate(void)
+ 	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_32_LEGACY + _COMM_PAGE_RW_OFFSET)) = (uint8_t) page_shift_user32;
+ 	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_32 + _COMM_PAGE_RO_OFFSET)) = (uint8_t) page_shift_user32;
+ #if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
+-	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_64_LEGACY + _COMM_PAGE_RW_OFFSET)) = (uint8_t) FOURK_PAGE_SHIFT;
+-	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_64 + _COMM_PAGE_RO_OFFSET)) = (uint8_t) FOURK_PAGE_SHIFT;
++	/* LINUX64: user maps take the kernel's VM page (mach_loader.c) */
++	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_64_LEGACY + _COMM_PAGE_RW_OFFSET)) = (uint8_t) PAGE_SHIFT;
++	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_64 + _COMM_PAGE_RO_OFFSET)) = (uint8_t) PAGE_SHIFT;
+ #else
+ 	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_64_LEGACY + _COMM_PAGE_RW_OFFSET)) = (uint8_t) SIXTEENK_PAGE_SHIFT;
+ 	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_64 + _COMM_PAGE_RO_OFFSET)) = (uint8_t) SIXTEENK_PAGE_SHIFT;

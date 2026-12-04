@@ -1,0 +1,271 @@
+--- a/vgpu_daemon.c
++++ b/vgpu_daemon.c
+@@ -43,6 +43,11 @@
+ /* Native KGSL wait outcome, scoped to the owning renderer context. */
+ extern int virgl_renderer_yudi_context_faulted(uint32_t ctx_id);
+ 
++/* Optional fast path for renderer-validated FKI system DMA-BUFs. */
++extern void virgl_renderer_yudi_enable_system_page_heads(void) __attribute__((weak));
++extern const uint64_t *virgl_renderer_yudi_get_system_page_heads(uint32_t client, uint32_t resource,
++							       uint64_t len) __attribute__((weak));
++
+ #include "xnudrm_proto.h"
+ #include "yudi_scanout_lease.h"
+ #include "iosurface_import.h"
+@@ -76,6 +81,7 @@
+ 	int used;
+ 	uint32_t client;
+ 	uint32_t handle;
++	int fd;	/* fd-backed maps have no VMA. */
+ 	void *va;
+ 	size_t len;
+ };
+@@ -97,6 +103,7 @@
+ static int verbose;
+ static int hc = -1;	/* /dev/xnu-hostcall */
+ static int verify_fki_pages;
++static bool use_system_page_heads;
+ enum { HOST_PAGE_SIZE = 4096, GUEST_PAGE_SIZE = 16384 };
+ static int socket_mode;
+ static uint8_t *msg, *rep;
+@@ -236,6 +243,15 @@
+ 
+ #include "scanout_lease_io.h"
+ 
++static void release_mapping(struct map *mapping)
++{
++	if (mapping->fd >= 0)
++		close(mapping->fd);
++	else
++		munmap(mapping->va, mapping->len);
++	mapping->used = 0;
++}
++
+ static int drop_client(uint32_t c)
+ {
+ 	if (c >= MAX_CLIENTS || !clients[c].used)
+@@ -244,12 +260,9 @@
+ 	for (uint32_t i = 1; i < MAX_RES; i++)
+ 		if (resv[i].used && resv[i].client == c)
+ 			drop_resource(i, c);
+-	for (uint32_t i = 1; i < MAX_MAPS; i++) {
+-		if (maps[i].used && maps[i].client == c) {
+-			munmap(maps[i].va, maps[i].len);
+-			maps[i].used = 0;
+-		}
+-	}
++	for (uint32_t i = 1; i < MAX_MAPS; i++)
++		if (maps[i].used && maps[i].client == c)
++			release_mapping(&maps[i]);
+ 	pthread_mutex_lock(&fence_lk);
+ 	for (uint32_t i = 1; i < MAX_FENCES; i++)
+ 		if (fences[i].used && fences[i].client == c)
+@@ -482,8 +495,7 @@
+ 
+ /* ---- mapping ---- */
+ 
+-/* virgl owns the blob backing. Export a temporary FD only when it is needed
+- * for mmap or to transfer to the socket client. */
++/* Export the original backing for a VMA, a map reference, or a socket transfer. */
+ static int export_mapping_fd(uint32_t handle, int *fd)
+ {
+ 	uint32_t type = 0;
+@@ -493,13 +505,73 @@
+ 	return ret;
+ }
+ 
++/* Keep the guest-visible range packing identical for cached and translated pages. */
++static bool append_mapping_range(struct xnudrm_range *ranges, uint32_t *count,
++				 uint32_t limit, uint64_t pa, size_t bytes)
++{
++	if (*count && ranges[*count - 1].pa + ranges[*count - 1].len == pa) {
++		ranges[*count - 1].len += bytes;
++		return true;
++	}
++	if (*count == limit)
++		return false;
++	ranges[(*count)++] = (struct xnudrm_range){ .pa = pa, .len = bytes };
++	return true;
++}
++
++static int translate_mapping(int fd, uint32_t handle, size_t len,
++			     struct xnudrm_range *ranges, uint32_t limit, void **mapped_va)
++{
++	void *va = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++	if (va == MAP_FAILED)
++		return -errno;
++
++	const size_t n = len / HOST_PAGE_SIZE;
++	for (size_t i = 0; i < n; ++i)
++		(void)*(volatile uint8_t *)((uint8_t *)va + i * HOST_PAGE_SIZE);
++	uint64_t *pa = malloc(n * sizeof(*pa));
++	if (!pa) {
++		munmap(va, len);
++		return -ENOMEM;
++	}
++	struct xnu_hostcall_xlate x = { (uintptr_t)va, len, (uintptr_t)pa, n };
++	uint32_t nr = 0;
++	int error = 0;
++	if (ioctl(hc, XNU_HOSTCALL_XLATE, &x)) {
++		error = -errno;
++		goto fail;
++	}
++	for (size_t i = 0; i < n; ++i) {
++		const size_t in_page = (i * HOST_PAGE_SIZE) & (GUEST_PAGE_SIZE - 1);
++		if (verify_fki_pages &&
++		    (!pa[i] || (in_page ? pa[i] != pa[i - 1] + HOST_PAGE_SIZE
++		                       : (pa[i] & (GUEST_PAGE_SIZE - 1))))) {
++			fprintf(stderr, "map h=%u: invalid 16 KiB physical page at offset %#zx\n",
++			        handle, i * HOST_PAGE_SIZE);
++			error = -EINVAL;
++			goto fail;
++		}
++		if (!append_mapping_range(ranges, &nr, limit, pa[i], HOST_PAGE_SIZE)) {
++			error = -E2BIG;
++			goto fail;
++		}
++	}
++	free(pa);
++	*mapped_va = va;
++	return nr;
++
++fail:
++	free(pa);
++	munmap(va, len);
++	return error;
++}
++
+ static int do_map(uint32_t client, struct xnudrm_hdr *h, uint8_t *out,
+ 		  uint32_t *outlen, int *out_fd)
+ {
+ 	uint32_t handle = (uint32_t)h->arg0;
+ 	size_t len = (size_t)h->arg1;
+ 	struct res *r = res_of(handle);
+-	size_t n, i;
+ 	int id;
+ 
+ 	*out_fd = -1;
+@@ -527,53 +599,31 @@
+ 	int fd = -1;
+ 	if (export_mapping_fd(handle, &fd))
+ 		return -EINVAL;
+-	void *va = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+-	const int map_error = errno;
+-	close(fd);
+-	if (va == MAP_FAILED)
+-		return -map_error;
+-	n = len >> 12;
+-	for (i = 0; i < n; i++)
+-		(void)*(volatile uint8_t *)((uint8_t *)va + (i << 12));
+-	uint64_t *pa = malloc(n * sizeof(*pa));
+-	if (!pa) {
+-		munmap(va, len);
+-		return -ENOMEM;
+-	}
+-	struct xnu_hostcall_xlate x = { (uintptr_t)va, len, (uintptr_t)pa, n };
+-	if (ioctl(hc, XNU_HOSTCALL_XLATE, &x)) {
+-		int e = -errno;
+-		free(pa);
+-		munmap(va, len);
+-		return e;
+-	}
+ 	struct xnudrm_range *rg = (void *)out;
+-	uint32_t nr = 0, maxr = (XNUDRM_MAX_MSG - sizeof(*h)) / sizeof(*rg);
+-	for (i = 0; i < n; i++) {
+-		const size_t in_page = (i * HOST_PAGE_SIZE) & (GUEST_PAGE_SIZE - 1);
+-		if (verify_fki_pages &&
+-		    (!pa[i] || (in_page ? pa[i] != pa[i - 1] + HOST_PAGE_SIZE
+-		                       : (pa[i] & (GUEST_PAGE_SIZE - 1))))) {
+-			fprintf(stderr, "map h=%u: invalid 16 KiB physical page at offset %#zx\n",
+-			        handle, i * HOST_PAGE_SIZE);
+-			free(pa);
+-			munmap(va, len);
+-			return -EINVAL;
++	const uint32_t maxr = (XNUDRM_MAX_MSG - sizeof(*h)) / sizeof(*rg);
++	const uint64_t *heads = NULL;
++	if (use_system_page_heads && len)
++		heads = virgl_renderer_yudi_get_system_page_heads(client, handle, len);
++
++	void *va = NULL;
++	uint32_t nr = 0;
++	if (heads) {
++		/* The renderer guarantees validated heads for this resource prefix.
++		 * Keep the exported DMA-BUF alive independently of the resource. */
++		for (size_t i = 0; i < len / GUEST_PAGE_SIZE; ++i) {
++			if (!append_mapping_range(rg, &nr, maxr, heads[i], GUEST_PAGE_SIZE)) {
++				close(fd);
++				return -E2BIG;
++			}
+ 		}
+-		if (nr && rg[nr - 1].pa + rg[nr - 1].len == pa[i]) {
+-			rg[nr - 1].len += 4096;
+-			continue;
+-		}
+-		if (nr == maxr) {
+-			free(pa);
+-			munmap(va, len);
+-			return -E2BIG;
+-		}
+-		rg[nr].pa = pa[i];
+-		rg[nr].len = 4096;
+-		nr++;
++	} else {
++		int translated = translate_mapping(fd, handle, len, rg, maxr, &va);
++		close(fd);
++		fd = -1;
++		if (translated < 0)
++			return translated;
++		nr = translated;
+ 	}
+-	free(pa);
+ 	if (socket_mode) {
+ 		munmap(va, len);
+ 		if (export_mapping_fd(handle, out_fd))
+@@ -583,18 +633,17 @@
+ 			fprintf(stderr, "fki 16 KiB map h=%u bytes=%zu ranges=%u\n", handle, len, nr);
+ 		return 0;
+ 	}
+-	maps[id].used = 1;
+-	maps[id].client = client;
+-	maps[id].handle = handle;
+-	maps[id].va = va;
+-	maps[id].len = len;
++	maps[id] = (struct map){
++		.used = 1, .client = client, .handle = handle, .fd = fd, .va = va, .len = len,
++	};
+ 	h->arg0 = id;
+ 	*outlen = nr * sizeof(*rg);
+ 	if (verbose)
+-		fprintf(stderr, "map %d: h=%u %zu bytes, %u ranges, first pa %#llx len %#llx, last end %#llx\n",
++		fprintf(stderr, "map %d: h=%u %zu bytes, %u ranges, first pa %#llx len %#llx, last end %#llx%s\n",
+ 			id, handle, len, nr, (unsigned long long)rg[0].pa,
+ 			(unsigned long long)rg[0].len,
+-			(unsigned long long)(rg[nr - 1].pa + rg[nr - 1].len));
++			(unsigned long long)(rg[nr - 1].pa + rg[nr - 1].len),
++			fd >= 0 ? " backing=fd" : "");
+ 	return 0;
+ }
+ 
+@@ -603,9 +652,7 @@
+ 	uint32_t id = (uint32_t)h->arg0;
+ 	if (!id || id >= MAX_MAPS || !maps[id].used || maps[id].client != client)
+ 		return -EINVAL;
+-	if (!socket_mode)
+-		munmap(maps[id].va, maps[id].len);
+-	maps[id].used = 0;
++	release_mapping(&maps[id]);
+ 	return 0;
+ }
+ 
+@@ -888,6 +935,11 @@
+ 		perror("/dev/xnu-hostcall");
+ 		return 1;
+ 	}
++	if (verify_fki_pages && virgl_renderer_yudi_enable_system_page_heads &&
++	    virgl_renderer_yudi_get_system_page_heads) {
++		virgl_renderer_yudi_enable_system_page_heads();
++		use_system_page_heads = true;
++	}
+ 	pressure_fd = open("/sys/module/yudi_dma16/parameters/pressure_epoch", O_RDONLY | O_CLOEXEC);
+ 	if (pressure_fd >= 0)
+ 		refresh_pressure_epoch();

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       inputs_directory:
-        description: Absolute directory on this runner containing private image layers
+        description: Absolute private layer cache on this runner
         required: true
       output_directory:
         description: New absolute output directory on this runner
@@ -23,4 +23,4 @@ jobs:
         env:
           YUDI_INPUT_DIRECTORY: ${{ inputs.inputs_directory }}
           YUDI_OUTPUT_DIRECTORY: ${{ inputs.output_directory }}
-        run: python3 tools/build.py image --inputs "$YUDI_INPUT_DIRECTORY" --output "$YUDI_OUTPUT_DIRECTORY"
+        run: python3 tools/build.py image --download --inputs "$YUDI_INPUT_DIRECTORY" --output "$YUDI_OUTPUT_DIRECTORY"

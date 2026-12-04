@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+echo VKQ_START
+export VT_ICD=/Library/GPUBundles/XnuCpuMetal.bundle/Contents/Frameworks/libvulkan_virtio.dylib
+export XNUDRM_DEBUG=1
+cd /var/tmp/p2 || cd /System/Volumes/Data/var/tmp/p2
+./venus-compute compute.spv
+echo VKQ_RC=$?
+echo VKQ_DONE

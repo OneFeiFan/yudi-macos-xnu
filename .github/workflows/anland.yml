@@ -1,0 +1,42 @@
+name: Build patched Anland Android app
+
+on:
+  push:
+    branches: [codex/source-preview]
+    paths:
+      - 'source/anland/**'
+      - '.github/workflows/anland.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: yudi
+      - uses: actions/checkout@v4
+        with:
+          repository: SuperTurtleDev/anland
+          ref: c1f3916fc10f1c13b862e0672b7d2ed5c7d7b80d
+          fetch-depth: 0
+          path: anland
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Apply the published yudi patches
+        run: git -C anland apply ../yudi/source/anland/0001-yudi-anland-magisk-selinux.patch ../yudi/source/anland/0002-android-consumer-acquire-fence.patch
+      - name: Install Android build dependencies
+        run: sdkmanager --install 'platforms;android-36' 'ndk;29.0.13113456' 'cmake;3.22.1'
+      - name: Build plain release APK
+        working-directory: anland/consumers/anland_v5/android_consumer
+        run: bash ./gradlew --no-daemon :app:assemblePlainRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anland-yudi-unsigned-apk
+          path: anland/consumers/anland_v5/android_consumer/app/build/outputs/apk/plain/release/*.apk
+          if-no-files-found: error

@@ -1,0 +1,355 @@
+diff --git a/consumers/anland_v5/android_consumer/app/src/main/jni/native_consumer.c b/consumers/anland_v5/android_consumer/app/src/main/jni/native_consumer.c
+--- a/consumers/anland_v5/android_consumer/app/src/main/jni/native_consumer.c
++++ b/consumers/anland_v5/android_consumer/app/src/main/jni/native_consumer.c
+@@ -86,6 +86,7 @@
+     struct buf_info dmabuf_infos[MAX_COLLECT_BUFS];
+     ANativeWindowBuffer *buf_anb[MAX_COLLECT_BUFS];
+     uint64_t buffer_queued_at_ns[MAX_COLLECT_BUFS];
++    uint64_t last_acquire_reject_ns;
+     struct consumer_pacing pacing;
+ 
+     int screen_w;
+@@ -347,12 +348,9 @@
+                 close(fence);
+             break;
+         }
+-        if (fence >= 0)
+-            close(fence);   /* enumeration only: no need to wait the fence */
+-
+         if (!anb->handle || anb->handle->numFds < 1) {
+             LOGE("dequeued buffer has no dma-buf handle on attempt %d", attempt);
+-            api.cancelBuffer(win, anb, -1);
++            api.cancelBuffer(win, anb, fence);
+             continue;
+         }
+ 
+@@ -361,7 +359,7 @@
+         if ((uint32_t)anb->format != s->pixel_format || stride <= 0) {
+             LOGE("buffer format/stride mismatch: requested=%u actual=%d stride=%d",
+                  s->pixel_format, anb->format, stride);
+-            api.cancelBuffer(win, anb, -1);
++            api.cancelBuffer(win, anb, fence);
+             break;
+         }
+ 
+@@ -374,8 +372,8 @@
+             }
+         }
+ 
+-        /* post it back so the next dequeue rotates to another slot */
+-        if (api.queueBuffer(win, anb, -1) != 0) {
++        /* Requeue without writing and pass through the surface acquire fence. */
++        if (api.queueBuffer(win, anb, fence) != 0) {
+             LOGE("failed to queue buffer during collection");
+             break;
+         }
+@@ -1186,6 +1184,27 @@
+     (*g_jvm)->DetachCurrentThread(g_jvm);
+ }
+ 
++/* The caller retains the fence until this proves it signalled. */
++static int wait_acquire_fence(int fence_fd, uint64_t started_ns)
++{
++    struct pollfd event = { .fd = fence_fd, .events = POLLIN };
++    const uint64_t deadline = started_ns + 1000000000ULL;
++    for (;;) {
++        uint64_t now = monotonic_now_ns();
++        if (now >= deadline)
++            return -ETIMEDOUT;
++        int remaining_ms = (int)((deadline - now + 999999ULL) / 1000000ULL);
++        int ready = poll(&event, 1, remaining_ms);
++        if (ready > 0)
++            return (event.revents & POLLIN) && !(event.revents & (POLLERR | POLLHUP | POLLNVAL))
++                ? 0 : -EIO;
++        if (!ready)
++            return -ETIMEDOUT;
++        if (errno != EINTR)
++            return -errno;
++    }
++}
++
+ static void *render_thread_func(void *arg)
+ {
+     struct consumer_state *s = arg;
+@@ -1222,25 +1241,31 @@
+             continue;
+         }
+         if (s->active_hdr_enabled && (uint32_t)anb->format != s->pixel_format) {
+-            if (acqfence >= 0)
+-                close(acqfence);
+-            api.cancelBuffer(s->window, anb, -1);
++            api.cancelBuffer(s->window, anb, acqfence);
+             reject_hdr_display(s, 2);
+             break;
+         }
+-        /* Emulate ANativeWindow_lock: CPU-wait the acquire fence so the buffer is
+-         * already safe to write (SurfaceFlinger done reading the previous frame)
+-         * before we hand it to the producer. A sync_file fd signals POLLIN. */
++        /* Never let the producer write a buffer SurfaceFlinger still owns. */
+         if (acqfence >= 0) {
+             TracyCZoneN(zAcqFence, "acquire fence wait", 1);
+-            struct pollfd fpfd = { .fd = acqfence, .events = POLLIN };
+             const uint64_t wait_start_ns = monotonic_now_ns();
+-            poll(&fpfd, 1, 1000);
++            const int acquired = wait_acquire_fence(acqfence, wait_start_ns);
+             const uint64_t wait_end_ns = monotonic_now_ns();
+             if (wait_end_ns >= wait_start_ns)
+                 pacing_add(&s->pacing.acquire_fence_wait, wait_end_ns - wait_start_ns);
++            TracyCZoneEnd(zAcqFence);
++            if (acquired < 0) {
++                const int cancelled = api.cancelBuffer(s->window, anb, acqfence);
++                if (!s->last_acquire_reject_ns || cancelled != 0 ||
++                    wait_end_ns - s->last_acquire_reject_ns >= PACING_REPORT_INTERVAL_NS) {
++                    LOGE("acquire fence rejected status=%d cancel=%d", acquired, cancelled);
++                    s->last_acquire_reject_ns = wait_end_ns;
++                }
++                if (cancelled != 0)
++                    break;
++                continue;
++            }
+             close(acqfence);
+-            TracyCZoneEnd(zAcqFence);
+         }
+ 
+         int idx = -1;
+@@ -1268,10 +1293,11 @@
+         s->buffer_queued_at_ns[idx] = 0;
+ 
+         TracyCZoneN(zSelect, "select_dmabuf", 1);
+-        int sel = select_dmabuf(s->ctx, idx);
++        int sel = select_dmabuf_checked(s->ctx, idx);
+         TracyCZoneEnd(zSelect);
+         if (sel < 0) {
+-            queue_surface_buffer(s, anb, -1, idx, 0);
++            if (api.cancelBuffer(s->window, anb, -1) != 0)
++                break;
+             usleep(16000);
+             continue;
+         }
+@@ -1282,12 +1308,19 @@
+          * completes (no glFinish stall). rfence == -1 falls back to "ready now". */
+         TracyCZoneN(zRefresh, "refresh_done (producer render)", 1);
+         const uint64_t wait_start_ns = monotonic_now_ns();
+-        int rfence = refresh_done(s->ctx);
++        int rfence;
++        const int completion = refresh_done_checked(s->ctx, &rfence);
+         const uint64_t completion_ns = monotonic_now_ns();
+         TracyCZoneEnd(zRefresh);
+         if (completion_ns >= wait_start_ns) {
+             s->pacing.producer_waits++;
+             pacing_add(&s->pacing.producer_wait, completion_ns - wait_start_ns);
++        }
++        if (completion < 0) {
++            /* The producer already owns this target. Without completion proof,
++             * leave it dequeued and stop this render thread. No unfenced reuse. */
++            LOGE("producer completion failed status=%d; keeping target %d dequeued", completion, idx);
++            break;
+         }
+         int queue_rc = queue_surface_buffer(s, anb, rfence, idx, completion_ns);
+         if (queue_rc != 0 && s->active_hdr_enabled) {
+diff --git a/libdisplay_consumer/display_consumer.c b/libdisplay_consumer/display_consumer.c
+--- a/libdisplay_consumer/display_consumer.c
++++ b/libdisplay_consumer/display_consumer.c
+@@ -3,6 +3,7 @@
+ #include "../common/socket_utils.h"
+ 
+ #include <errno.h>
++#include <fcntl.h>
+ #include <poll.h>
+ #include <pthread.h>
+ #include <stdbool.h>
+@@ -395,76 +396,118 @@
+     return ret;
+ }
+ 
++int select_dmabuf_checked(display_ctx *ctx, int idx)
++{
++    pthread_mutex_lock(&ctx->state_lock);
++    bool fallback = ctx->fallback;
++    pthread_mutex_unlock(&ctx->state_lock);
++    if (fallback)
++        try_exit_fallback(ctx);
++
++    pthread_mutex_lock(&ctx->state_lock);
++    int result;
++    if (ctx->fallback || !ctx->shm_ptr || ctx->buf_ready_efd < 0 || ctx->fence_fd < 0) {
++        result = -EAGAIN;
++    } else if (idx < 0 || idx >= ctx->stored_count || ctx->buffer_pending) {
++        result = -EINVAL;
++    } else {
++        *ctx->shm_ptr = (uint32_t)idx;
++        result = eventfd_write(ctx->buf_ready_efd, 1) == 0 ? 0 : -errno;
++        ctx->buffer_pending = result == 0;
++    }
++    pthread_mutex_unlock(&ctx->state_lock);
++    return result;
++}
++
+ int select_dmabuf(display_ctx *ctx, int idx)
+ {
+-    if (ctx->fallback) {
+-        try_exit_fallback(ctx);   /* holds state_lock internally for the transition */
+-        if (ctx->fallback)
+-            return 0;
+-    }
+-
+-    if (idx < 0 || idx >= ctx->stored_count)
+-        return -1;
+-
+-    *ctx->shm_ptr = (uint32_t)idx;
+-    eventfd_t val = 1;
+-    eventfd_write(ctx->buf_ready_efd, val);
+-    ctx->buffer_pending = true;
+-    return 0;
+-}
+-
+-/* Wait for the producer to finish the frame, then return its render-done fence so
+- * the caller can hand it to ANativeWindow_queueBuffer (SurfaceFlinger waits on it
+- * GPU-side before scanout). The producer sends exactly one message per frame on the
+- * dedicated fence channel; the message itself is the "frame rendered" signal (no
+- * separate eventfd, no cross-channel ordering) and the optional fence rides as
+- * SCM_RIGHTS ancillary data. Returns the fence fd (caller owns it), or -1 if none /
+- * on error. */
+-int refresh_done(display_ctx *ctx)
+-{
+-    if (!ctx->buffer_pending)
+-        return -1;
+-
+-    /* Block (with a 5s safety timeout) on the fence channel: the arrival of the
+-     * producer's per-frame message is the render-done signal. Timeout / no POLLIN
+-     * (producer stalled or gone) -> fall back so the render thread never hangs. */
+-    struct pollfd pfd = { .fd = ctx->fence_fd, .events = POLLIN };
+-    int ret = poll(&pfd, 1, 5000);
+-    if (ret <= 0 || !(pfd.revents & POLLIN)) {
+-        enter_fallback(ctx);
+-        return -1;
+-    }
++    int result = select_dmabuf_checked(ctx, idx);
++    return result == 0 || result == -EAGAIN ? 0 : -1;
++}
++
++/* Match exactly one producer completion message to the selected target. The
++ * same descriptor must be used for poll and recvmsg even during fallback. */
++int refresh_done_checked(display_ctx *ctx, int *fence_fd)
++{
++    *fence_fd = -1;
++    pthread_mutex_lock(&ctx->state_lock);
++    if (!ctx->buffer_pending) {
++        pthread_mutex_unlock(&ctx->state_lock);
++        return -ENODATA;
++    }
++    int channel = fcntl(ctx->fence_fd, F_DUPFD_CLOEXEC, 0);
++    int error = channel < 0 ? errno : 0;
+     ctx->buffer_pending = false;
+-
+-    int rfence = -1;
+-    char b;
+-    struct iovec iov = { .iov_base = &b, .iov_len = 1 };
++    pthread_mutex_unlock(&ctx->state_lock);
++    if (error)
++        return -error;
++
++    struct pollfd pfd = { .fd = channel, .events = POLLIN };
++    int ready = poll(&pfd, 1, 5000);
++    if (ready <= 0 || !(pfd.revents & POLLIN)) {
++        error = ready < 0 ? errno : ready == 0 ? ETIMEDOUT : EPIPE;
++        close(channel);
++        return -error;
++    }
++
++    char byte;
++    struct iovec iov = { .iov_base = &byte, .iov_len = 1 };
+     union {
+-        char buf[CMSG_SPACE(sizeof(int))];
++        char bytes[CMSG_SPACE(4 * sizeof(int))];
+         struct cmsghdr align;
+-    } cmsg;
+-    struct msghdr msg = {
++    } control;
++    struct msghdr message = {
+         .msg_iov = &iov,
+         .msg_iovlen = 1,
+-        .msg_control = cmsg.buf,
+-        .msg_controllen = sizeof(cmsg.buf),
++        .msg_control = control.bytes,
++        .msg_controllen = sizeof(control.bytes),
+     };
+-    /* Non-blocking even though poll reported POLLIN: if a concurrent enter_fallback
+-     * (from a JNI input thread) swapped fence_fd between the poll and this recvmsg,
+-     * we get EAGAIN (n < 0) instead of reading a stale/foreign socket. A clean EOF
+-     * (n == 0) means the producer closed the channel -> fall back. No fence in the
+-     * message => queue with -1 ("ready now"). */
+-    ssize_t n = recvmsg(ctx->fence_fd, &msg, MSG_DONTWAIT);
+-    if (n == 0) {
+-        enter_fallback(ctx);
+-        return -1;
+-    }
+-    if (n > 0) {
+-        struct cmsghdr *c = CMSG_FIRSTHDR(&msg);
+-        if (c && c->cmsg_type == SCM_RIGHTS)
+-            memcpy(&rfence, CMSG_DATA(c), sizeof(int));
+-    }
+-    return rfence;
++    ssize_t received = recvmsg(channel, &message, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
++    error = received < 0 ? errno : 0;
++    close(channel);
++    if (error)
++        return -error;
++    if (received == 0)
++        return -EPIPE;
++
++    int render_fence = -1;
++    bool valid = received == 1 && byte == 0 &&
++        !(message.msg_flags & (MSG_CTRUNC | MSG_TRUNC));
++    for (struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message); cmsg;
++         cmsg = CMSG_NXTHDR(&message, cmsg)) {
++        if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS ||
++            cmsg->cmsg_len < CMSG_LEN(sizeof(int))) {
++            valid = false;
++            continue;
++        }
++        size_t count = (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
++        for (size_t i = 0; i < count; ++i) {
++            int fd;
++            memcpy(&fd, CMSG_DATA(cmsg) + i * sizeof(fd), sizeof(fd));
++            if (render_fence >= 0) {
++                close(fd);
++                valid = false;
++            } else {
++                render_fence = fd;
++            }
++        }
++    }
++    if (!valid) {
++        if (render_fence >= 0)
++            close(render_fence);
++        return -EBADMSG;
++    }
++    *fence_fd = render_fence;
++    return 0;
++}
++
++int refresh_done(display_ctx *ctx)
++{
++    int fence_fd;
++    int result = refresh_done_checked(ctx, &fence_fd);
++    if (result < 0 && result != -ENODATA)
++        enter_fallback(ctx);
++    return result == 0 ? fence_fd : -1;
+ }
+ 
+ int push_input_event(display_ctx *ctx, const struct InputEvent *event)
+diff --git a/libdisplay_consumer/display_consumer.h b/libdisplay_consumer/display_consumer.h
+--- a/libdisplay_consumer/display_consumer.h
++++ b/libdisplay_consumer/display_consumer.h
+@@ -12,6 +12,10 @@
+ int  push_dmabufs(display_ctx *ctx, const int *fds, const struct buf_info *infos, int count);
+ int  select_dmabuf(display_ctx *ctx, int idx);
+ int  refresh_done(display_ctx *ctx);
++/* Checked variants return 0 on success or a negative errno. On a successful
++ * refresh, the caller owns *fence_fd, or receives -1 for a fence-less reply. */
++int  select_dmabuf_checked(display_ctx *ctx, int idx);
++int  refresh_done_checked(display_ctx *ctx, int *fence_fd);
+ int  push_input_event(display_ctx *ctx, const struct InputEvent *event);
+ int  push_input_event_with_length(display_ctx *ctx, const struct InputEvent *event, void* payload, size_t size);
+ int  set_fallback_callback(display_ctx *ctx, void (*on_fallback)(void *), void *userdata);

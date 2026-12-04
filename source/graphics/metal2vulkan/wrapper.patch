@@ -1,0 +1,17 @@
+--- a/XnuCpuMetalPlugin.mm
++++ b/XnuCpuMetalPlugin.mm
+@@ -4129,8 +4129,13 @@
+     }
+ 
+     // The backend owns this retained reference even when buffer creation fails.
++    // The ordinary surface's whole range was checked while locked, and keeping
++    // the IOSurface alive also keeps its mapping alive. Scanout keeps its prior path.
++    const auto create = IOSurfaceGetPixelFormat(surface) == kXcmPlainBGRAIOSurface &&
++                        IOSurfaceGetPlaneCount(surface) == 0
++        ? xm2v_buffer_new_seeded_retained_host_copy : xm2v_buffer_new_seeded_host_copy;
+     CFRetain(surface);
+-    Xm2vBuffer *buffer = xm2v_buffer_new_seeded_host_copy(
++    Xm2vBuffer *buffer = create(
+         gXm2vDevice, layout.base, layout.length, MTLResourceStorageModeShared,
+         xcmBeginSeededIOSurfaceAccess, xcmEndSeededIOSurfaceAccess, xcmReleaseSeededIOSurface, surface);
+     if (!buffer) return nil;
