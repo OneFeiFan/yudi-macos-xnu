@@ -99,3 +99,9 @@ python3 tools/build.py update-plan --installed VERSION_JSON
 - 记录 Safari 的完成状态、有效 WebGL 帧数、隐藏时长、上下文丢失和绘制错误。锁屏静止段单独记录。
 - 对视频池分别记录基线、峰值、进程退出和退出后 30 秒数值。宿主导入总量单独记录。通过日志区分共享额度、物理页组拒绝和已实际发生的回收重试。
 - 报告任何目视异常无法与共享源同帧配对的情况。对外只提交脱敏后的阶段结果、源码和产物摘要、统计汇总以及明确授权使用的素材出处。
+
+## 公开源码分支的独立构建
+
+- 从 GitHub 匿名克隆了公开预览分支。公开组件构建通过并产出 Arm64 Linux 的 Anland 守护进程和 Magisk ZIP。 [公开组件 CI](https://github.com/OneFeiFan/yudi-macos-xnu/actions/runs/47422605214)
+- Android consumer 补丁已在固定的公共 Anland 源码上应用并构建。GitHub 产物是用稳定 NDK r29 构建的 unsigned APK，实机安装需匹配设备的应用签名。 [Anland APK CI](https://github.com/OneFeiFan/yudi-macos-xnu/actions/runs/47422932167)
+- 从固定 OCI 来源下载了一层并核对其长度和 SHA-256。另从现有的 66 层缓存，在隔离目录完整生成 50,000,000,000 字节的基础盘，并验证 ASIF 层、主备 GPT、三个分区和 APFS 容器。此项仅验基础盘，完整设备启动盘仍待接齐访客和宿主构建。
