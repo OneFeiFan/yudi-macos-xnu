@@ -3,6 +3,13 @@ name: Build public components
 on:
   pull_request:
   push:
+    paths:
+      - '.github/workflows/ci.yml'
+      - 'tools/**'
+      - 'tests/**'
+      - 'magisk/**'
+      - 'manifests/**'
+      - 'vendor/**'
   workflow_dispatch:
 
 permissions:
