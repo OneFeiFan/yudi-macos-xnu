@@ -13,10 +13,13 @@ python3 tools/build.py components --output out
 
 `.github/workflows/ci.yml` 使用同一入口验证源码清单和构建通用组件。Android Anland、显示桥与宿主 GPU、macOS 访客、系统外集成分别维护依赖，当前接入情况见 [源码清单](SOURCE-MANIFEST.md)。
 
-镜像使用者自行准备 macOS 基础镜像和平台相关输入。在用户控制的本地环境或自托管 runner 完成装配，`assemble.yml` 采用手动触发。用户核对输入清单与每项 SHA-256，并确认源镜像、输出目录、所需平台与构建版本。装配脚本使用指定的独立输出目录，保留原镜像供后续恢复。
+在电脑上运行 [基础盘构建脚本](BUILD-IMAGE.md)，按固定摘要从公开 OCI 来源获取镜像层。装配使用新的输出目录，完成后记录磁盘 SHA-256，保留基础盘供后续恢复。
 
 ```sh
-python3 tools/build.py image --inputs /path/to/private-inputs --output /path/to/out
+mkdir -p "$HOME/yudi-build"
+python3 tools/build.py image --download \
+  --inputs "$HOME/yudi-build/cache" \
+  --output "$HOME/yudi-build/base-26B123"
 ```
 
 装配流程复用已有 `02-assemble.sh`、`03-asif2raw.sh` 与 `04-verify.sh` 支持的输入格式及检查。每个 overlay 的覆盖范围以当前装配记录为准。

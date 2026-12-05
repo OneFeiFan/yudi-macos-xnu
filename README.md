@@ -4,20 +4,22 @@
 
 ## 构建
 
-[安装与恢复说明](docs/INSTALL.md) · [源码目录](source/README.md) · [上游与致谢](docs/UPSTREAMS.md)
+[电脑生成基础盘](docs/BUILD-IMAGE.md) · [平板安装](docs/INSTALL.md) · [yudi FKI 内核](docs/KERNEL.md) · [源码目录](source/README.md) · [上游与致谢](docs/UPSTREAMS.md)
 
 - GitHub Actions 的 **Build public components** 在 Linux 上交叉编译 Arm64 Anland 守护进程，生成 Magisk 手动启动模块。它们是本仓当前可从源码构建的产物。Anland Android App 有单独的源码构建流程。设备内核、宿主渲染器、显示桥和访客渲染库的完整干净构建仍在整理。
-- 构建器按固定摘要自动下载缺失的 Tart OCI 层，并保存在私有缓存。私有 GitHub 仓库可配置带 `yudi-image` 标签的自托管 Linux runner，手动执行 **Assemble private macOS base image**。输出目录的父目录须已存在，目标目录须尚未存在。输出留在该机器。也可以在 Linux/WSL 克隆后直接执行同一命令。
+- 在 Linux 或 WSL2 上手动运行镜像脚本，它会从公开的 Tart OCI 来源下载并校验锁定的层。`--inputs` 是本机缓存目录。出厂 Android 还需要安装与固件匹配的 yudi FKI 内核，并为基础盘配好启动包和访客组件。
 - 已部署基线与可重建组件的区别见 `manifests/baseline.json` 和[发布说明](docs/RELEASE-NOTES.md)、[源码清单](docs/SOURCE-MANIFEST.md)、[验证记录](docs/VALIDATION.md)。通过镜像布局验证的基础盘还需要设备配方及访客组件才能成为本项目的可启动盘。
 
 ```sh
 python3 tools/build.py verify
 python3 tools/build.py components --output out
-python3 tools/build.py image --check-only --inputs /private/inputs --output /private/new-output
-python3 tools/build.py image --download --inputs /private/inputs --output /private/new-output
+mkdir -p "$HOME/yudi-build"
+python3 tools/build.py image --download \
+  --inputs "$HOME/yudi-build/cache" \
+  --output "$HOME/yudi-build/base-26B123"
 ```
 
-组件构建需要 Python、POSIX shell 和 `aarch64-linux-gnu-gcc`。镜像构建需要约 86 GB 工作空间，输入目录下的 `layers/` 存放固定版本的 66 层。详见 [私有镜像构建](vendor/macos27/NOTICE)。
+组件构建需要 Python、POSIX shell 和 `aarch64-linux-gnu-gcc`。首次下载与装配建议在电脑上预留 130 GB。 [基础盘教程与依赖](docs/BUILD-IMAGE.md)
 
 ## Magisk 手动启动
 
@@ -31,8 +33,8 @@ python3 tools/build.py image --download --inputs /private/inputs --output /priva
 python3 tools/build.py update-plan --installed /private/installed-version.json
 ```
 
-本预览已有比对工具。组件事务安装、冷恢复实机演练以及从干净环境重建完整运行栈仍待完成。参考实现将依赖、私有镜像组装和项目组件更新拆开。 [一加平板构建说明](https://github.com/yzddmr6/onepluspad-2pro-macos/blob/main/docs/BUILD.md) · [一加平板安装、升级与恢复](https://github.com/yzddmr6/onepluspad-2pro-macos/blob/main/docs/INSTALL.md)
+本预览已有比对工具。组件事务安装、冷恢复实机演练以及从干净环境重建完整运行栈仍待完成。参考实现分别管理基础盘、项目组件和版本更新。 [一加平板构建说明](https://github.com/yzddmr6/onepluspad-2pro-macos/blob/main/docs/BUILD.md) · [一加平板安装、升级与恢复](https://github.com/yzddmr6/onepluspad-2pro-macos/blob/main/docs/INSTALL.md)
 
 ## 发布范围
 
-这个仓库保存可再分发源码、构建配方、组件版本和校验值。macOS 镜像和系统内容、苹果工具链、厂商原件、设备的本机配置和凭据保存在用户自己的私有输入或备份目录。Anland 源码的许可证见 [GPLv3](vendor/anland/LICENSE)。镜像组装脚本授权和来源见 [NOTICE](vendor/macos27/NOTICE)。
+这个仓库保存可再分发源码、构建配方、组件版本和校验值。macOS 基础盘由电脑上的脚本从固定公开来源装配。生成的磁盘、苹果工具链、厂商原件、本机配置和凭据保存在用户自己的构建或备份目录。Anland 源码的许可证见 [GPLv3](vendor/anland/LICENSE)。镜像组装脚本授权和来源见 [NOTICE](vendor/macos27/NOTICE)。

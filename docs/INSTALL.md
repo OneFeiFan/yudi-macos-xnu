@@ -1,51 +1,88 @@
-# 构建、安装、升级和恢复
+# 在小米 Pad 6 Max 上安装与启动
 
-这是 yudi 的开发预览。当前可从源码构建基础盘和部分项目组件。完整启动包仍需匹配的 Android 内核、宿主运行时、Anland 消费端、显示桥和 macOS 访客库。公开仓库保留各层源码、版本和散列，并记录尚缺的构建衔接。
+这份手册适用于设备代号 `yudi` 的小米 Pad 6 Max 14。先准备平板需要的 Android 内核，再准备 macOS 工作盘和启动包，最后安装 Anland 和 Magisk 入口。
 
-## 设备与构建机
+| 位置 | 需要准备 |
+| --- | --- |
+| 平板 | 实测型号 `2307BRPDCC`，16 GB RAM、1 TB 版。Android 16、带 FKI 的 Linux 5.10.272。其他配置尚未验收。 |
+| 平板存储 | 工作盘需要 50 GB，另外给 Android、chroot 和运行组件留空间。若同时保留两张盘，再预留 50 GB。 |
+| 电脑 | Linux 或 WSL2、USB ADB/Fastboot 和约 130 GB 的构建空间。平板镜像和原厂 boot 另做备份。 |
 
-| 项目 | 已验证或可计算的要求 |
-|---|---|
-| 平板 | 小米 Pad 6 Max 14，设备代号 `yudi`，型号 `2307BRPDCC`，骁龙 8+。实测为 1 TB 版，官网对应 16 GB RAM。其他 SKU 和其他平板尚未覆盖。 |
-| 实测 Android | Android 16、Linux 5.10.272，启动参数 `mem=8G`、`fki.carve_mb=7424`。Android 报告总 RAM 约 7.54 GiB，空闲阶段可用约 2.11 GiB。7424 MiB 是 FKI 划出的区域，实际访客可用容量由启动配置决定。这里的读数是实测配置，最低 RAM 门槛仍待测试。 |
-| 平板存储 | 当前访客盘逻辑大小 50.0 GB，约 46.6 GiB。还要给 Android、chroot 和组件留空间。另一份 50 GB 候选另需同等容量，实测冷压缩备份约 31.5 GB。备份可存电脑或外置存储。 |
-| 构建机 | Linux 或 WSL2，Python 3.9+、bash、GNU coreutils、C 编译器、liblz4、gdisk、`dissect.hypervisor`，自动下载需要 ORAS。公开 Linux 守护进程还需要 AArch64 交叉编译器。 |
-| 构建机存储 | 下载层约 29.93 GB，ASIF 约 35.06 GB，最终 raw 盘 50.0 GB。同一卷从空缓存起峰值约 115 GB，建议预留 130 GB。已缓存且缓存与输出同卷时另需约 86 GB。GitHub 标准托管 runner 的 14 GB 磁盘不足以组装完整基础盘。 |
+实测内核的启动参数包含 `mem=8G`、`fki.carve_mb=7424`。其中 7,424 MiB 是 FKI 预留区，Android 实报总 RAM 约 7.54 GiB。这些是已验收配置，最低内存要求仍待测。 [小米官方规格](https://www.mi.com/xiaomi-pad-6-max/specs)
 
-[小米官方规格](https://www.mi.com/xiaomi-pad-6-max/specs) · [GitHub 托管 runner 规格](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+## 1. 安装 yudi 专用 Android 内核
 
-检查本机条件：
+**原厂 Android 内核无法直接启动这套 macOS。** 需要启用内置 `CONFIG_FKI=y` 的 yudi 5.10.272 构建，以及和该内核 ABI 匹配的 `xnu.ko`、`yudi_dma16.ko` 与原厂 `msm_kgsl.ko`。
+
+1. 在当前 Android 开启 USB 调试，用电脑核对设备并记录固件与当前活动槽位。
+
+   ```sh
+   adb devices
+   adb shell getprop ro.product.device
+   adb shell getprop ro.build.fingerprint
+   adb shell getprop ro.boot.slot_suffix
+   adb shell df -h /data
+   ```
+
+2. 备份 Android 用户数据，并保留与当前固件和槽位匹配的原厂 `boot.img` 及恢复途径。锁定设备需要按小米的设备解锁流程办理。解锁 bootloader 会清除用户数据。 [AOSP 解锁行为](https://source.android.com/docs/core/architecture/bootloader/locking_unlocking)
+3. 用项目的 FKI 补丁构建内核，或从维护者取得已确认与自己的 Android 固件匹配、带有 SHA-256 的 yudi FKI boot 镜像。普通 Pad 6 Max GKI 内核还需应用 FKI 补丁。用下面链接的构建手册准备，并在写入前核对镜像版本与机型。此预览没有可供所有固件直接刷入的 boot 镜像。 [FKI 源码与构建](KERNEL.md)
+4. 使用匹配镜像的设备安装流程。已确认固件支持临时启动时，可用下面方式先验证镜像，随后回到 Android 检查 FKI。永久刷入前须有该固件与槽位的明确配方。临时启动本身不会替你写入 boot 分区。
+
+   ```sh
+   adb reboot bootloader
+   fastboot devices
+   fastboot getvar product
+   fastboot getvar current-slot
+   fastboot boot ./yudi-fki-boot.img
+   ```
+
+5. Android 正常启动后检查版本、root 和 FKI。`/proc/config.gz` 只在内核暴露构建配置时存在，缺失时对照该 boot 镜像的构建配置和模块 ABI。
+
+   ```sh
+   adb shell uname -r
+   adb shell su -c id
+   adb shell su -c 'zcat /proc/config.gz | grep "^CONFIG_FKI=y$"'
+   adb shell cat /proc/cmdline
+   ```
+
+如果 Android 无法启动，回到 fastboot，并用之前保存的匹配镜像和槽位恢复。归档中的早期 `6400 MiB` 配方对应另一轮实验，请按当前启动包记录配对。
+
+## 2. 生成基础盘，准备设备启动包
+
+在电脑上按[基础盘教程](BUILD-IMAGE.md)生成 `disk.raw`。保留这张基础盘，再复制一份作为可写工作盘。只复制到设备上还不能启动 macOS，启动前要准备好以下同一版本的文件。
+
+| 组件 | 用途 |
+| --- | --- |
+| FKI 对应的 `xnu.ko`、`yudi_dma16.ko` 和匹配的原厂 KGSL | 在 Android 加载访客，提供共享缓冲和 GPU 接口。 |
+| `kc.bin`、`trustcache.bin`、该工作盘的 APFS 卷标识 | 用对应 XNU 配方启动这份工作盘。启动器里的 UUID 必须从所用工作盘得到。 |
+| 装好配套 Metal2Vulkan、Turnip 等库的可写工作盘 | 为访客提供对应的图形组件。 |
+| Android 上的宿主 chroot、renderer、daemon、显示桥和启动脚本 | 建立宿主 GPU 服务和 Android 显示链路。Anland 与启动器应使用同一个配置的 socket。 |
+
+[源码清单](SOURCE-MANIFEST.md)列出了早期实机基线的已知摘要和源码。公开构建当前覆盖基础盘、部分开放组件和 FKI 补丁。**从新生成的基础盘自动补齐访客 overlay、KC、设备启动配置，仍没有已经验收的一键安装包。** 如果没有这一套配件，先完成电脑端基础盘与源码构建。其余步骤适用于已有匹配运行包、准备在自己设备上安装的用户。
+
+把已准备好的工作盘推到设备上有足够空间的新路径。下列示例使用 `/data/local/tmp/yudi-macos-preview`。把该路径和工作盘的启动参数同步到自己的设备启动器，勿覆盖在用盘。
 
 ```sh
-adb shell getprop ro.product.device
-adb shell uname -r
 adb shell df -h /data
-adb shell grep MemAvailable /proc/meminfo
+adb shell mkdir -p /data/local/tmp/yudi-macos-preview
+adb push /path/to/yudi-work-disk.raw /data/local/tmp/yudi-macos-preview/yudi-work-disk.raw
+adb shell sha256sum /data/local/tmp/yudi-macos-preview/yudi-work-disk.raw
 ```
 
-## 自动获取并组装基础盘
+## 3. 安装 Anland 并接入 Magisk
 
-对用户自行运行的私有构建，固定 Tart OCI 层按每层 SHA-256 下载并缓存，可从空缓存构建。离线重建可继续用同一份已校验缓存。
+1. 从 `Build patched Anland Android app` 的成功运行下载并解压 APK。以下用电脑上 Android SDK Build Tools 中的命令，把下载件命名为 `anland-unsigned.apk`，再用自己的密钥库签名。已有同包名安装时，要沿用原签名才能覆盖更新。首次安装可以新建密钥库，并为今后更新保留它。 [Android APK 签名指南](https://developer.android.com/studio/publish/app-signing)
 
-```sh
-mkdir -p "$HOME/yudi-build"
-python3 tools/build.py image --download \
-  --inputs "$HOME/yudi-build/cache" \
-  --output "$HOME/yudi-build/base-26B123"
-```
+   ```sh
+   zipalign -P 16 4 anland-unsigned.apk anland-aligned.apk
+   apksigner sign --ks /path/to/anland.jks --out anland-signed.apk anland-aligned.apk
+   apksigner verify anland-signed.apk
+   adb install anland-signed.apk
+   ```
+2. 从 `Build public components` 下载 `yudi-macos-magisk.zip`，或运行 `python3 tools/build.py components --output out` 后取 `out/yudi-macos-magisk.zip`。在已准备好 root 与 Magisk 的设备中打开 Magisk，进入「模块」，选择「从本地安装」并选中该 ZIP。按照 Magisk 的提示重启 Android。 [Magisk 模块指南](https://topjohnwu.github.io/Magisk/guides.html#magisk-modules)
+3. 按 [Magisk 接入步骤](MAGISK.md) 将匹配启动器放进版本目录、生成 `active.conf` 并核对摘要。
+4. 打开 Anland，使显示界面和 Surface 就绪，再到 Magisk 的 `Yudi macOS Launcher` 卡片点「操作」。首启时核对 Anland 是否出现 macOS 登录界面，以及 Android 侧 `/sys/module/xnu` 是否存在。Action 的实机端到端接入尚待验收，项目基线使用已配好的设备启动器。
 
-输出是经过 GPT/APFS 结构校验的 `disk.raw`。项目镜像还需要把配套访客库和设备启动配方装入匹配的输出盘，组装索引见[源码清单](SOURCE-MANIFEST.md)。GitHub 的自动下载和组装工作流适用于带 `yudi-image` 标签的私有自托管 Linux runner，成品保存在构建机。公开 Actions 构建开放组件。
+## 升级与恢复
 
-## 用户数据和备份
-
-| 操作 | 对数据的影响 |
-|---|---|
-| 在电脑下载并构建 | 只写本机缓存和新建输出目录。已有输出会被拒绝。 |
-| 解锁 Android bootloader | 应按会清空 Android 用户数据处理。先备份照片、文件、应用数据和认证恢复信息。 |
-| Magisk 手动入口 | 在已经准备好的 yudi Android 上读取私有运行配置，调用已有启动器。它自身不刷分区。使用的是管理员指定的访客磁盘。 |
-| 切换已验证的组件版本 | 为新版本建立单独目录，保留旧的启动配置与组件。版本切换和更换 macOS 基础盘是两种操作。 |
-| 替换访客盘 | 新盘与原盘分别保存。使用空白或重新组装的盘启动时，原盘上的 macOS 用户文件仍需要原盘或备份才能访问。 |
-
-先关停访客再做一致性的盘备份，保留 SHA-256、对应的 Android 内核和 chroot 版本，以及曾经成功启动的组件清单。已有 50 GB 测试盘不原地覆盖。恢复时把上一个已验证的组件配置和备份盘恢复到新的路径，先检查版本，再选择由它们启动。
-
-[AOSP Bootloader 解锁行为](https://source.android.com/docs/core/architecture/bootloader/locking_unlocking) · [Magisk 接入](MAGISK.md) · [已知缺陷](RELEASE-NOTES.md)
+先从 macOS 正常关机，再备份工作盘和对应的启动包、Android 内核、配置与 SHA-256。更新组件时用新的版本目录和独立工作盘，保留旧目录。回退时让 `active.conf` 指回旧启动器，并使用与旧运行包配套的盘。Magisk 模块的安装与启动动作本身不刷写分区。 [验证记录](VALIDATION.md) · [已知缺陷](RELEASE-NOTES.md)
