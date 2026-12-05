@@ -1,27 +1,46 @@
-# Magisk 手动操作入口
+# 接入 Magisk 手动启动
 
-Magisk 的模块卡使用 `module.prop` 显示版本，点击「操作」会运行 `action.sh`。这个入口面向已经准备好运行目录的 yudi。启动前会核对设备、当前活动版本和启动脚本 SHA-256。 [Magisk 官方开发指南](https://topjohnwu.github.io/Magisk/guides.html#magisk-modules)
+先按 [平板安装手册](INSTALL.md) 装好匹配的 Android FKI 内核、yudi 运行包、已签名 Anland APK 和 Launcher 模块。Magisk 的「操作」按钮通过已准备的设备启动器启动 macOS。
 
-由设备管理员准备 root 私有目录：
+## 1. 放入设备启动器
 
-```text
-/data/adb/yudi-macos/                 0700
-├── active.conf                     0600
-└── releases/
-    └── 0.1.0-alpha.1/              0700
-        ├── start.sh                0600 或 0700
-        └── 该版本启动所需的私有配置与链接
+在电脑上把与该运行包配套的可执行启动脚本推送到设备。脚本应使用本设备的工作盘路径、APFS 卷标识、Anland socket 及配套组件。历史参考脚本内有针对当时设备的固定路径和卷标，请用当前运行包的入口。
+
+```sh
+adb push /path/to/matched-yudi-start.sh /data/local/tmp/yudi-start.sh
+adb shell
+su
 ```
 
-`active.conf` 只读取下列字段。启动脚本的校验值用 `sha256sum start.sh` 获取。
+进入设备的 root shell 后执行。已有安装时使用新的版本目录，并备份原来的 `active.conf`。
 
-```ini
+```sh
+(
+set -eu
+umask 077
+runtime=/data/adb/yudi-macos
 revision=0.1.0-alpha.1
-launcher_sha256=在设备上填入64位小写摘要
+target="$runtime/releases/$revision"
+mkdir -p "$runtime/releases"
+mkdir "$target"
+cp /data/local/tmp/yudi-start.sh "$target/start.sh"
+chown 0:0 "$runtime" "$target" "$target/start.sh"
+chmod 700 "$runtime" "$target" "$target/start.sh"
+digest=$(sha256sum "$target/start.sh")
+printf 'revision=%s\nlauncher_sha256=%s\n' "$revision" "${digest%% *}" > "$runtime/active.conf.new"
+if [ -f "$runtime/active.conf" ]; then
+  cp -p "$runtime/active.conf" "$runtime/active.conf.before-$revision"
+fi
+mv "$runtime/active.conf.new" "$runtime/active.conf"
+chmod 600 "$runtime/active.conf"
+sh /data/adb/modules/yudi.macos.launcher/launch.sh --check "$runtime"
+)
 ```
 
-`start.sh` 是现有运行时的适配入口。它应先让 Android Anland 界面和 Surface 就绪，再把唯一的会话标识和 `desktop` 交给原启动器。启动器负责宿主 chroot 和显示桥的启动顺序。设备路径、镜像路径和网络选项在私有运行配方中维护，凭据不进入模块。
+新装的 Magisk 模块依 Magisk 提示重启后才会出现在上面的路径。校验成功时会打印 `Runtime release ... verified.`。更新时原有版本目录继续保留。
 
-先用 `sh launch.sh --check /data/adb/yudi-macos` 验证。组件仓库的本地测试覆盖配置校验和哈希篡改拒绝，实机 Magisk 卡片启动仍待验。
+## 2. 手动启动
 
-更新时先在新版本目录准备并校验所有组件，然后原子替换 `active.conf`。保留上一份配置和版本目录，恢复时切回原选择。用户系统盘由镜像工具和私有备份管理。
+打开 Anland，确认已经进入就绪的显示界面。再进入 Magisk 模块卡，找到 **Yudi macOS Launcher**，点「操作」。模块检查设备代号、启动器版本和 SHA-256，再执行设备启动器。该模块入口的实机端到端接入仍待验收。 [Magisk 官方模块指南](https://topjohnwu.github.io/Magisk/guides.html#magisk-modules)
+
+如果只换启动版本，可以在访客正常关机后还原旧的 `active.conf` 和对应运行包。更换工作盘、刷 Android 内核和切换 Magisk 启动版本是三项独立操作。

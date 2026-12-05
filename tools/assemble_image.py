@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Build a raw GPT/APFS base disk from private, digest-pinned macOS 27.2 layers."""
+"""Build a raw GPT/APFS base disk from digest-pinned public macOS 27.2 OCI layers."""
 
 import argparse
 import hashlib
@@ -148,9 +148,9 @@ def build(layers, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--inputs", required=True, type=absolute_path, help="private directory containing layers/01.bin through layers/66.bin")
+    parser.add_argument("--inputs", required=True, type=absolute_path, help="download cache containing layers/01.bin through layers/66.bin")
     parser.add_argument("--output", required=True, type=absolute_path, help="new directory for the verified disk.raw")
-    parser.add_argument("--check-only", action="store_true", help="verify private layers and available disk space without building")
+    parser.add_argument("--check-only", action="store_true", help="verify cached layers and available disk space without building")
     parser.add_argument("--download", action="store_true", help="fetch missing OCI layers by their fixed digests")
     args = parser.parse_args()
     try:

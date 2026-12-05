@@ -1,6 +1,6 @@
 # yudi macOS 虚拟机早期点亮基线 · 2026-12-05
 
-这份早期点亮草稿锁定一套在 yudi Android ARM64 平板上完成 Safari、4K 视频和锁屏解锁组合验收的构建。GitHub 项目覆盖 Android Anland 消费端和显示桥、宿主 GPU 与运行时、macOS 访客组件，以及引导、镜像装配、诊断和升级。使用者提供自己的 macOS 基础镜像，在自己的环境中装配。公开项目提供源码、补丁、构建入口和复验文档。 [一加平板项目构建参考](https://github.com/yzddmr6/onepluspad-2pro-macos)
+这份早期点亮草稿锁定一套在 yudi Android ARM64 平板上完成 Safari、4K 视频和锁屏解锁组合验收的构建。GitHub 项目覆盖 Android Anland 消费端和显示桥、宿主 GPU 与运行时、macOS 访客组件，以及引导、镜像装配、诊断和升级。使用者按[基础盘教程](BUILD-IMAGE.md)在自己的电脑上从固定的公开 OCI 来源生成 macOS 基础盘。公开项目提供源码、补丁、构建入口和复验文档。 [一加平板项目构建参考](https://github.com/yzddmr6/onepluspad-2pro-macos)
 
 ## 这套构建的变化
 

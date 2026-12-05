@@ -1,10 +1,10 @@
-name: Assemble private macOS base image
+name: Build macOS base disk on a self-hosted runner
 
 on:
   workflow_dispatch:
     inputs:
-      inputs_directory:
-        description: Absolute private layer cache on this runner
+      cache_directory:
+        description: Absolute OCI download cache directory on this runner
         required: true
       output_directory:
         description: New absolute output directory on this runner
@@ -19,8 +19,8 @@ jobs:
     runs-on: [self-hosted, linux, yudi-image]
     steps:
       - uses: actions/checkout@v4
-      - name: Assemble and verify the private disk
+      - name: Download pinned layers and verify the base disk
         env:
-          YUDI_INPUT_DIRECTORY: ${{ inputs.inputs_directory }}
+          YUDI_INPUT_DIRECTORY: ${{ inputs.cache_directory }}
           YUDI_OUTPUT_DIRECTORY: ${{ inputs.output_directory }}
         run: python3 tools/build.py image --download --inputs "$YUDI_INPUT_DIRECTORY" --output "$YUDI_OUTPUT_DIRECTORY"

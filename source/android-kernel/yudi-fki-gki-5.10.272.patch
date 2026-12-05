@@ -1,0 +1,2309 @@
+diff --git a/android/abi_gki_aarch64_fki b/android/abi_gki_aarch64_fki
+new file mode 100644
+--- /dev/null
++++ b/android/abi_gki_aarch64_fki
+@@ -0,0 +1,50 @@
++[abi_symbol_list]
++# drivers/fki: the foreign kernel interface (CONFIG_FKI), used by out-of-tree foreign-kernel modules (xnu.ko)
++  fki_bind_cpu
++  fki_blob_get
++  fki_blob_put
++  fki_contig_alloc
++  fki_contig_free
++  fki_counter
++  fki_counter_frequency
++  fki_cpu_mpidr
++  fki_enter
++  fki_fault_register
++  fki_fault_unregister
++  fki_file_close
++  fki_file_open
++  fki_file_pwrite
++  fki_file_rw
++  fki_file_sync
++  fki_hostcall
++  fki_idle_until
++  fki_kick_cpu
++  fki_leave
++  fki_log
++  fki_log_alert
++  fki_msleep
++  fki_net_pending
++  fki_net_recv
++  fki_net_send
++  fki_num_cpus
++  fki_pac_swap
++  fki_phys_peek
++  fki_random
++  fki_realtime
++  fki_region_alloc
++  fki_region_free
++  fki_regs_lr
++  fki_regs_pc
++  fki_regs_pstate
++  fki_regs_reg
++  fki_regs_set_pc
++  fki_regs_set_reg
++  fki_thread_should_stop
++  fki_thread_start
++  fki_thread_stop
++  fki_thread_wait
++  fki_thread_wake
++  fki_version
++  fki_window_l1
++  fki_window_set
++  fki_yield
+diff --git a/arch/arm64/configs/gki_defconfig b/arch/arm64/configs/gki_defconfig
+--- a/arch/arm64/configs/gki_defconfig
++++ b/arch/arm64/configs/gki_defconfig
+@@ -738,6 +738,7 @@
+ CONFIG_LIBNVDIMM=y
+ # CONFIG_ND_BLK is not set
+ CONFIG_INTERCONNECT=y
++CONFIG_FKI=y
+ CONFIG_EXT4_FS=y
+ CONFIG_EXT4_FS_POSIX_ACL=y
+ CONFIG_EXT4_FS_SECURITY=y
+diff --git a/arch/arm64/include/asm/fixmap.h b/arch/arm64/include/asm/fixmap.h
+--- a/arch/arm64/include/asm/fixmap.h
++++ b/arch/arm64/include/asm/fixmap.h
+@@ -68,6 +68,8 @@
+ 	FIX_ENTRY_TRAMP_DATA,
+ #define TRAMP_VALIAS		(__fix_to_virt(FIX_ENTRY_TRAMP_TEXT1))
+ #endif /* CONFIG_UNMAP_KERNEL_AT_EL0 */
++	/* Dedicated writable mapping for the foreign kernel's L1 table (FKI). */
++	FIX_FKI_L1,
+ 	__end_of_permanent_fixed_addresses,
+ 
+ 	/*
+diff --git a/arch/arm64/kernel/entry-common.c b/arch/arm64/kernel/entry-common.c
+--- a/arch/arm64/kernel/entry-common.c
++++ b/arch/arm64/kernel/entry-common.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include <linux/context_tracking.h>
++#include <linux/fki.h>
+ #include <linux/ptrace.h>
+ #include <linux/thread_info.h>
+ 
+@@ -148,6 +149,12 @@
+ {
+ 	enter_from_kernel_mode(regs);
+ 	local_daif_inherit(regs);
++	/* FKI: a foreign kernel's BTI fault or other exception 5.10 has no handler for, before bad_mode() panics */
++	if (fki_kernel_die(regs, esr)) {
++		local_daif_mask();
++		exit_to_kernel_mode(regs);
++		return;
++	}
+ 	bad_mode(regs, 0, esr);
+ 	local_daif_mask();
+ 	exit_to_kernel_mode(regs);
+diff --git a/arch/arm64/kernel/kaslr.c b/arch/arm64/kernel/kaslr.c
+--- a/arch/arm64/kernel/kaslr.c
++++ b/arch/arm64/kernel/kaslr.c
+@@ -20,6 +20,10 @@
+ #include <asm/mmu.h>
+ #include <asm/sections.h>
+ #include <asm/setup.h>
++
++#ifdef CONFIG_FKI
++#include <linux/fki.h>
++#endif
+ 
+ enum kaslr_status {
+ 	KASLR_ENABLED,
+@@ -125,6 +129,37 @@
+ 	mask = ((1UL << (VA_BITS_MIN - 2)) - 1) & ~(SZ_2M - 1);
+ 	offset = BIT(VA_BITS_MIN - 3) + (seed & mask);
+ 
++#ifdef CONFIG_FKI
++#if CONFIG_PGTABLE_LEVELS == 3
++	/*
++	 * With 39-bit VAs the kernel image is randomized in the middle half
++	 * of the VMALLOC area, which overlaps the FKI foreign window
++	 * [FKI_WINDOW_LO, FKI_WINDOW_HI). fki_window_reserve_early() marks
++	 * that window busy in vmlist before vmalloc_init(); if the image
++	 * landed inside it, the window's L1 entries would already be in use
++	 * and the reservation would be unsafe. Keep the whole image below
++	 * the window instead.
++	 */
++	{
++		u64 fki_lo = (u64)FKI_WINDOW_LO - KIMAGE_VADDR;
++
++		/*
++		 * The arm64 module region is a MODULES_VSIZE (128 MiB)
++		 * window that moves with the image and, depending on the
++		 * module_alloc_base randomization, can reach up to
++		 * KIMAGE_VADDR + offset + MODULES_VSIZE.  Keep the whole
++		 * window below the FKI foreign window: if it ran into the
++		 * FKI reservation, the vmalloc space used for modules
++		 * would shrink and late modules (msm_drm, touch, camera,
++		 * ...) would fail to load.
++		 */
++		if (offset + (u64)MODULES_VSIZE > fki_lo)
++			offset = (fki_lo - (u64)MODULES_VSIZE) &
++				 ~((u64)SZ_2M - 1);
++	}
++#endif
++#endif
++
+ 	/* use the top 16 bits to randomize the linear region */
+ 	memstart_offset_seed = seed >> 48;
+ 
+diff --git a/arch/arm64/kernel/setup.c b/arch/arm64/kernel/setup.c
+--- a/arch/arm64/kernel/setup.c
++++ b/arch/arm64/kernel/setup.c
+@@ -51,6 +51,10 @@
+ #include <asm/xen/hypervisor.h>
+ #include <asm/mmu_context.h>
+ 
++#ifdef CONFIG_FKI
++extern void __init fki_window_reserve_early(void);
++#endif
++
+ static int num_standard_resources;
+ static struct resource *standard_resources;
+ 
+@@ -372,6 +376,15 @@
+ 	smp_init_cpus();
+ 	smp_build_mpidr_hash();
+ 
++#ifdef CONFIG_FKI
++	/*
++	 * Reserve the foreign kernel window in vmlist before vmalloc_init()
++	 * builds the vmap free-space tree. core_initcall is too late: early
++	 * vmap users can fragment the range.
++	 */
++	fki_window_reserve_early();
++#endif
++
+ 	/* Init percpu seeds for random tags after cpus are set up. */
+ 	kasan_init_sw_tags();
+ 
+diff --git a/arch/arm64/kernel/traps.c b/arch/arm64/kernel/traps.c
+--- a/arch/arm64/kernel/traps.c
++++ b/arch/arm64/kernel/traps.c
+@@ -12,6 +12,7 @@
+ #include <linux/personality.h>
+ #include <linux/kallsyms.h>
+ #include <linux/kprobes.h>
++#include <linux/fki.h>
+ #include <linux/spinlock.h>
+ #include <linux/uaccess.h>
+ #include <linux/hardirq.h>
+@@ -123,6 +124,10 @@
+ 	int ret;
+ 	unsigned long flags;
+ 
++	/* FKI: a foreign kernel's own exception (FPAC, undefined instruction, BTI) goes to its handler first */
++	if (fki_kernel_die(regs, err))
++		return;
++
+ 	raw_spin_lock_irqsave(&die_lock, flags);
+ 
+ 	oops_enter();
+@@ -406,6 +411,10 @@
+ 	if (call_undef_hook(regs) == 0)
+ 		return;
+ 
++	/* FKI: an undefined instruction in a foreign kernel's code (5.10 ends kernel-mode ones in BUG_ON, not die()) */
++	if (!user_mode(regs) && fki_kernel_die(regs, read_sysreg(esr_el1)))
++		return;
++
+ 	trace_android_rvh_do_undefinstr(regs, user_mode(regs));
+ 	BUG_ON(!user_mode(regs));
+ 	force_signal_inject(SIGILL, ILL_ILLOPC, regs->pc, 0);
+@@ -425,6 +434,10 @@
+ 	 * Unexpected FPAC exception or pointer authentication failure in
+ 	 * the kernel: kill the task before it does any more harm.
+ 	 */
++	/* FKI: a pointer authentication failure in a foreign kernel's code goes to its handler first */
++	if (!user_mode(regs) && fki_kernel_die(regs, esr))
++		return;
++
+ 	trace_android_rvh_do_ptrauth_fault(regs, esr, user_mode(regs));
+ 	BUG_ON(!user_mode(regs));
+ 	force_signal_inject(SIGILL, ILL_ILLOPN, regs->pc, esr);
+diff --git a/arch/arm64/mm/fault.c b/arch/arm64/mm/fault.c
+--- a/arch/arm64/mm/fault.c
++++ b/arch/arm64/mm/fault.c
+@@ -10,6 +10,7 @@
+ #include <linux/acpi.h>
+ #include <linux/bitfield.h>
+ #include <linux/extable.h>
++#include <linux/fki.h>
+ #include <linux/kfence.h>
+ #include <linux/signal.h>
+ #include <linux/mm.h>
+@@ -370,6 +371,10 @@
+ 			      struct pt_regs *regs)
+ {
+ 	const char *msg;
++
++	/* a foreign kernel hosted through FKI (drivers/fki) handles faults in its own code and window */
++	if (fki_kernel_fault(addr, esr, regs))
++		return;
+ 
+ 	/*
+ 	 * Are we prepared to handle this kernel fault?
+diff --git a/build.config.gki.aarch64 b/build.config.gki.aarch64
+--- a/build.config.gki.aarch64
++++ b/build.config.gki.aarch64
+@@ -14,6 +14,7 @@
+ android/abi_gki_aarch64_arg
+ android/abi_gki_aarch64_core
+ android/abi_gki_aarch64_db845c
++android/abi_gki_aarch64_fki
+ android/abi_gki_aarch64_exynos
+ android/abi_gki_aarch64_exynosauto
+ android/abi_gki_aarch64_fips140
+diff --git a/drivers/Kconfig b/drivers/Kconfig
+--- a/drivers/Kconfig
++++ b/drivers/Kconfig
+@@ -235,4 +235,6 @@
+ source "drivers/counter/Kconfig"
+ 
+ source "drivers/most/Kconfig"
++source "drivers/fki/Kconfig"
++
+ endmenu
+diff --git a/drivers/Makefile b/drivers/Makefile
+--- a/drivers/Makefile
++++ b/drivers/Makefile
+@@ -189,3 +189,4 @@
+ obj-$(CONFIG_INTERCONNECT)	+= interconnect/
+ obj-$(CONFIG_COUNTER)		+= counter/
+ obj-$(CONFIG_MOST)		+= most/
++obj-$(CONFIG_FKI)		+= fki/
+diff --git a/drivers/fki/Kconfig b/drivers/fki/Kconfig
+new file mode 100644
+--- /dev/null
++++ b/drivers/fki/Kconfig
+@@ -0,0 +1,17 @@
++# SPDX-License-Identifier: GPL-2.0-only
++config FKI
++	bool "Foreign kernel interface (experimental)"
++	depends on ARM64 && MODULES && ARM64_4K_PAGES && CMA
++	help
++	  A small, versioned, semantic interface for loadable foreign-kernel
++	  personalities, such as xnulinux's xnu.ko (Apple's XNU hosted as a
++	  module). It exports only the services declared in <linux/fki.h>:
++	  contiguous memory, the top foreign window, CPU threads, timers,
++	  IPIs, kernel-fault forwarding, files, a network device and host
++	  calls.
++
++	  With 39-bit kernel VAs it reserves 112 GiB of the vmalloc range
++	  at boot for the foreign window. Nothing else runs until a foreign
++	  module calls in.
++
++	  If unsure, say N.
+diff --git a/drivers/fki/Makefile b/drivers/fki/Makefile
+new file mode 100644
+--- /dev/null
++++ b/drivers/fki/Makefile
+@@ -0,0 +1,3 @@
++# SPDX-License-Identifier: GPL-2.0-only
++obj-$(CONFIG_FKI) += fki.o
++fki-y := fki_main.o fki_hostcall.o fki_carve_shm.o
+diff --git a/drivers/fki/fki_carve_shm.c b/drivers/fki/fki_carve_shm.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/fki/fki_carve_shm.c
+@@ -0,0 +1,231 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * fki carve shared memory device: 16 KiB-granular blocks out of the top of the
++ * carve-out, the RAM outside the host kernel's memory that the hosted kernel's
++ * DRAM comes from.
++ *
++ * The hosted kernel's Venus shared memory (command and reply rings, CS pools)
++ * is plain CPU memory shared between the host renderer and the guest: it needs
++ * no struct page, no GPU import and no physical contiguity, only 16 KiB
++ * granularity so the guest can map it with its own page size.  Allocating it
++ * here keeps it out of the host's CMA pools and out of Linux's memory entirely.
++ *
++ * /dev/fki-carve, one allocation per open file:
++ *   ioctl(FKI_SHM_ALLOC, struct fki_shm_alloc *)  allocate, get its physical address
++ *   mmap()                                        the whole allocation, PFNMAP
++ * The hostcall XLATE (follow_pfnmap) resolves the mmapped pages to physical
++ * addresses without a struct page.
++ */
++#include <linux/fs.h>
++#include <linux/ioctl.h>
++#include <linux/miscdevice.h>
++#include <linux/mm.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/slab.h>
++#include <linux/uaccess.h>
++
++#include "fki_internal.h"
++
++#define FKI_SHM_ALIGN		16384UL
++#define FKI_SHM_SHIFT		14
++#define FKI_SHM_DEFAULT_MB	384
++#define FKI_SHM_MAX_MB		2048
++
++/* MiB reserved out of the top of the carve-out for this device (0: no
++ * device).  fki.carve_shm_mb= on the kernel command line; the value read here
++ * is clamped to [0, FKI_SHM_MAX_MB] and must leave room for the guest below.
++ */
++static unsigned long carve_shm_mb = FKI_SHM_DEFAULT_MB;
++module_param(carve_shm_mb, ulong, 0444);
++MODULE_PARM_DESC(carve_shm_mb, "MiB at the top of the carve-out for /dev/fki-carve (default 384, max 2048; 0 disables)");
++
++struct fki_shm_alloc {
++	__u64 size;
++	__u64 pa;
++	__u64 size_out;
++};
++
++#define FKI_SHM_ALLOC		_IOWR('X', 2, struct fki_shm_alloc)
++
++struct fki_shm_file {
++	unsigned long first;	/* first block */
++	unsigned long blocks;
++};
++
++static unsigned long fki_shm_base;
++static unsigned long fki_shm_mb;
++static unsigned long fki_shm_nblocks;
++static unsigned long *fki_shm_bits;
++static DEFINE_MUTEX(fki_shm_lock);
++
++/* MB reserved out of the top of the carve for this device (0: no device).
++ * fki_contig_alloc keeps the guest's DRAM below it.
++ */
++unsigned long fki_carve_shm_mb(void)
++{
++	return READ_ONCE(fki_shm_mb);
++}
++
++static unsigned long fki_shm_find_run(unsigned long n)
++{
++	unsigned long i, run = 0;
++
++	for (i = 0; i < fki_shm_nblocks; i++) {
++		if (test_bit(i, fki_shm_bits)) {
++			run = 0;
++			continue;
++		}
++		if (++run == n)
++			return i - n + 1;
++	}
++	return ULONG_MAX;
++}
++
++static int fki_shm_open(struct inode *inode, struct file *file)
++{
++	/* misc_open() stores the miscdevice in private_data before calling
++	 * this open; clear it so ioctl/release start with no allocation. */
++	file->private_data = NULL;
++	return 0;
++}
++
++static int fki_shm_release(struct inode *inode, struct file *file)
++{
++	struct fki_shm_file *c = file->private_data;
++	unsigned long i;
++
++	if (!c)
++		return 0;
++	mutex_lock(&fki_shm_lock);
++	for (i = 0; i < c->blocks; i++)
++		clear_bit(c->first + i, fki_shm_bits);
++	mutex_unlock(&fki_shm_lock);
++	kfree(c);
++	file->private_data = NULL;
++	return 0;
++}
++
++static long fki_shm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
++{
++	struct fki_shm_alloc a;
++	struct fki_shm_file *c;
++	unsigned long n, first;
++
++	if (cmd != FKI_SHM_ALLOC)
++		return -ENOTTY;
++	if (file->private_data)
++		return -EBUSY;
++	if (copy_from_user(&a, (void __user *)arg, sizeof(a)))
++		return -EFAULT;
++	if (!a.size || a.size > (fki_shm_mb << 20))
++		return -EINVAL;
++	n = DIV_ROUND_UP(a.size, FKI_SHM_ALIGN);
++
++	mutex_lock(&fki_shm_lock);
++	first = fki_shm_find_run(n);
++	if (first != ULONG_MAX)
++		for (n = 0; n < DIV_ROUND_UP(a.size, FKI_SHM_ALIGN); n++)
++			set_bit(first + n, fki_shm_bits);
++	mutex_unlock(&fki_shm_lock);
++	if (first == ULONG_MAX)
++		return -ENOMEM;
++
++	c = kzalloc(sizeof(*c), GFP_KERNEL);
++	if (!c) {
++		mutex_lock(&fki_shm_lock);
++		for (n = 0; n < DIV_ROUND_UP(a.size, FKI_SHM_ALIGN); n++)
++			clear_bit(first + n, fki_shm_bits);
++		mutex_unlock(&fki_shm_lock);
++		return -ENOMEM;
++	}
++	c->first = first;
++	c->blocks = DIV_ROUND_UP(a.size, FKI_SHM_ALIGN);
++	file->private_data = c;
++
++	a.pa = fki_shm_base + (first << FKI_SHM_SHIFT);
++	a.size_out = c->blocks << FKI_SHM_SHIFT;
++	if (copy_to_user((void __user *)arg, &a, sizeof(a))) {
++		fki_shm_release(NULL, file);
++		return -EFAULT;
++	}
++	return 0;
++}
++
++static int fki_shm_mmap(struct file *file, struct vm_area_struct *vma)
++{
++	struct fki_shm_file *c = file->private_data;
++	unsigned long len = vma->vm_end - vma->vm_start;
++	unsigned long pa;
++
++	if (!c)
++		return -EINVAL;
++	if (vma->vm_pgoff)
++		return -EINVAL;
++	if (len > (c->blocks << FKI_SHM_SHIFT))
++		return -EINVAL;
++	pa = fki_shm_base + (c->first << FKI_SHM_SHIFT);
++	/* Normal cacheable memory: the guest maps the same physical pages with
++	 * its own (cached) attributes and both sides write them.
++	 */
++	vma->vm_page_prot = PAGE_SHARED;
++	return remap_pfn_range(vma, vma->vm_start, pa >> PAGE_SHIFT, len,
++			       vma->vm_page_prot);
++}
++
++static const struct file_operations fki_shm_fops = {
++	.owner = THIS_MODULE,
++	.open = fki_shm_open,
++	.release = fki_shm_release,
++	.unlocked_ioctl = fki_shm_ioctl,
++	.mmap = fki_shm_mmap,
++	.llseek = noop_llseek,
++};
++
++static struct miscdevice fki_shm_dev = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "fki-carve",
++	.fops = &fki_shm_fops,
++	.mode = 0666,
++};
++
++int __init fki_carve_shm_init(void)
++{
++	unsigned long base, mb;
++	unsigned long shm_mb = carve_shm_mb;
++
++	if (!fki_carve_params(&base, &mb))
++		return 0;
++	if (shm_mb > FKI_SHM_MAX_MB) {
++		pr_warn("fki: carve shm: %lu MiB exceeds the %d MiB maximum, clamped\n",
++			shm_mb, FKI_SHM_MAX_MB);
++		shm_mb = FKI_SHM_MAX_MB;
++	}
++	if (!shm_mb)
++		return 0;
++	if (shm_mb >= mb) {
++		pr_warn("fki: carve shm: %lu MiB does not fit in the %lu MiB carve-out, no /dev/fki-carve\n",
++			shm_mb, mb);
++		return 0;
++	}
++	if (fki_carve_validate(base + ((mb - shm_mb) << 20), shm_mb << 20)) {
++		pr_warn("fki: carve shm: tail %lu MiB not all RAM, no /dev/fki-carve\n",
++			shm_mb);
++		return 0;
++	}
++	fki_shm_base = base + ((mb - shm_mb) << 20);
++	fki_shm_nblocks = (shm_mb << 20) >> FKI_SHM_SHIFT;
++	fki_shm_bits = kcalloc(BITS_TO_LONGS(fki_shm_nblocks), sizeof(long),
++			       GFP_KERNEL);
++	if (!fki_shm_bits)
++		return -ENOMEM;
++	WRITE_ONCE(fki_shm_mb, shm_mb);
++	if (misc_register(&fki_shm_dev)) {
++		pr_warn("fki: carve shm: no /dev/fki-carve\n");
++		WRITE_ONCE(fki_shm_mb, 0);
++		return 0;
++	}
++	pr_info("fki: carve shm: %lu MiB at %#lx for /dev/fki-carve (guest DRAM limited to %lu MiB)\n",
++		shm_mb, fki_shm_base, mb - shm_mb);
++	return 0;
++}
+diff --git a/drivers/fki/fki_hostcall.c b/drivers/fki/fki_hostcall.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/fki/fki_hostcall.c
+@@ -0,0 +1,265 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Host calls: a message channel from the foreign kernel to a Linux user process (a host service such as the DRM bridge,
++ * gpu/xnu-drm/xnudrmd). The foreign kernel calls fki_hostcall() with a request; the service reads it from
++ * /dev/xnu-hostcall, does the work with ordinary system calls and writes the reply back. fki only moves bytes: the
++ * message format belongs to the two ends.
++ *
++ * One call at a time. The calling foreign CPU is blocked in the call and deaf to the other foreign CPUs' interrupts, so
++ * a call with no service to answer it fails at once (-ENODEV), not after HC_TIMEOUT: the other CPUs would time out
++ * waiting on that one (an XNU panic). The service also asks fki to translate its own mappings into physical addresses
++ * (XNU_HOSTCALL_XLATE), so the foreign kernel can map the same pages.
++ */
++#include <linux/fki.h>
++#include "fki_internal.h"
++#include <linux/fs.h>
++#include <linux/miscdevice.h>
++#include <linux/mm.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/sched.h>
++#include <linux/slab.h>
++#include <linux/uaccess.h>
++#include <linux/vmalloc.h>
++#include <linux/wait.h>
++
++#define HC_MAX (8UL << 20)		/* largest request or reply */
++#define HC_TIMEOUT (120 * HZ)		/* a service that does not answer: the call fails */
++
++struct xnu_hostcall_xlate {
++	__u64 va, len;			/* a range of the caller's address space, 4 KiB aligned */
++	__u64 out;			/* user pointer: one __u64 physical address per 4 KiB page */
++	__u64 max;			/* entries at out */
++};
++#define XNU_HOSTCALL_XLATE _IOWR('X', 1, struct xnu_hostcall_xlate)
++
++static DECLARE_WAIT_QUEUE_HEAD(hc_req_wait);
++static DECLARE_WAIT_QUEUE_HEAD(hc_done_wait);
++static DEFINE_SPINLOCK(hc_lock);
++static void *hc_buf;			/* request, then reply */
++static unsigned long hc_len;
++static u64 hc_seq;			/* the call in flight (0: none) */
++static int hc_state;			/* 0 idle, 1 request waiting, 2 read by the service, 3 replied */
++static long hc_result;
++static int hc_open;			/* the service's opens of /dev/xnu-hostcall (0: no service, calls fail at once) */
++
++struct hc_call { const void *req; unsigned long len; void *reply; unsigned long max; long result; };
++static DEFINE_MUTEX(hc_mutex);		/* one call at a time through the single slot (several CPUs may call) */
++
++static void hc_call_body(void *p)
++{
++	struct hc_call *c = p;
++	static u64 seq;
++	long r;
++
++	local_irq_enable();
++	preempt_enable();
++	mutex_lock(&hc_mutex);
++	if (!hc_buf)
++		hc_buf = kvmalloc(HC_MAX, GFP_KERNEL);
++	if (!hc_buf || c->len > HC_MAX) {
++		r = hc_buf ? -EMSGSIZE : -ENOMEM;
++		goto out;
++	}
++	preempt_disable(); local_irq_disable();
++	memcpy(hc_buf, c->req, c->len);		/* the foreign kernel's memory: read with interrupts off */
++	local_irq_enable(); preempt_enable();
++	spin_lock(&hc_lock);
++	if (!hc_open) {
++		spin_unlock(&hc_lock);
++		r = -ENODEV;
++		goto out;
++	}
++	hc_len = c->len;
++	hc_seq = ++seq;
++	hc_state = 1;
++	spin_unlock(&hc_lock);
++	wake_up_interruptible(&hc_req_wait);
++	/* until the reply, or the service closing its device with the call unanswered */
++	wait_event_timeout(hc_done_wait, READ_ONCE(hc_state) == 3 || !READ_ONCE(hc_open), HC_TIMEOUT);
++	spin_lock(&hc_lock);
++	if (hc_state != 3) {
++		r = hc_open ? -ETIMEDOUT : -ENODEV;
++		hc_state = 0; hc_seq = 0;
++		spin_unlock(&hc_lock);
++		goto out;
++	}
++	spin_unlock(&hc_lock);
++	r = hc_result;
++	if (r >= 0) {
++		unsigned long n = min_t(unsigned long, hc_len, c->max);
++		preempt_disable(); local_irq_disable();
++		memcpy(c->reply, hc_buf, n);
++		local_irq_enable(); preempt_enable();
++		r = hc_len > c->max ? -EMSGSIZE : (long)n;
++	}
++	spin_lock(&hc_lock);
++	hc_state = 0; hc_seq = 0;
++	spin_unlock(&hc_lock);
++out:
++	mutex_unlock(&hc_mutex);
++	preempt_disable();
++	local_irq_disable();
++	c->result = r;
++}
++
++/*
++ * From inside fki_enter(): send len bytes at req to the service and wait for its reply (at most max bytes into reply).
++ * Returns the reply's length, -EMSGSIZE when it does not fit, -ETIMEDOUT when no service answered in time.
++ */
++long fki_hostcall(const void *req, unsigned long len, void *reply, unsigned long max)
++{
++	struct hc_call c = { req, len, reply, max, -EIO };
++
++	fki_linux_runs_ext(hc_call_body, &c);
++	return c.result;
++}
++EXPORT_SYMBOL(fki_hostcall);
++
++/* The service: read() the next request, prefixed with its 8-byte sequence number. */
++static ssize_t hc_read(struct file *f, char __user *buf, size_t n, loff_t *off)
++{
++	u64 seq;
++	int err;
++
++	err = wait_event_interruptible(hc_req_wait, READ_ONCE(hc_state) == 1);
++	if (err)
++		return err;
++	spin_lock(&hc_lock);
++	if (hc_state != 1) {
++		spin_unlock(&hc_lock);
++		return -EAGAIN;
++	}
++	hc_state = 2;
++	seq = hc_seq;
++	spin_unlock(&hc_lock);
++	if (n < 8 + hc_len)
++		return -EMSGSIZE;
++	if (copy_to_user(buf, &seq, 8) || copy_to_user(buf + 8, hc_buf, hc_len))
++		return -EFAULT;
++	return 8 + hc_len;
++}
++
++/* The service: write() the reply, prefixed with the request's sequence number. */
++static ssize_t hc_write(struct file *f, const char __user *buf, size_t n, loff_t *off)
++{
++	u64 seq;
++
++	if (n < 8 || n - 8 > HC_MAX)
++		return -EINVAL;
++	if (copy_from_user(&seq, buf, 8))
++		return -EFAULT;
++	spin_lock(&hc_lock);
++	if (hc_state != 2 || seq != hc_seq) {
++		spin_unlock(&hc_lock);
++		return -ESTALE;		/* the call timed out meanwhile */
++	}
++	spin_unlock(&hc_lock);
++	if (copy_from_user(hc_buf, buf + 8, n - 8))
++		return -EFAULT;
++	hc_len = n - 8;
++	hc_result = 0;
++	WRITE_ONCE(hc_state, 3);
++	wake_up(&hc_done_wait);
++	return n;
++}
++
++static long hc_xlate_one(struct mm_struct *mm, unsigned long va, u64 *pa)
++{
++	struct vm_area_struct *vma = find_vma(mm, va);	/* 5.10: no vma_lookup() */
++	struct page *pg;
++
++	if (!vma || va < vma->vm_start)
++		return -EFAULT;
++	if (vma->vm_flags & (VM_IO | VM_PFNMAP)) {
++		unsigned long pfn;	/* 5.10: follow_pfn(), not follow_pfnmap_start/end() */
++		int err = follow_pfn(vma, va, &pfn);
++		if (err)
++			return err;
++		*pa = (u64)pfn << PAGE_SHIFT;
++		return 0;
++	}
++	if (get_user_pages_remote(mm, va, 1, FOLL_WRITE, &pg, NULL, NULL) != 1)
++		return -EFAULT;
++	*pa = page_to_phys(pg);
++	put_page(pg);		/* the mapping's owner (a GEM object) keeps the page */
++	return 0;
++}
++
++static long hc_xlate(struct xnu_hostcall_xlate __user *ua)
++{
++	struct xnu_hostcall_xlate a;
++	struct mm_struct *mm = current->mm;
++	unsigned long i, n;
++	long err = 0;
++
++	if (copy_from_user(&a, ua, sizeof(a)))
++		return -EFAULT;
++	if ((a.va | a.len) & (PAGE_SIZE - 1))
++		return -EINVAL;
++	n = a.len >> PAGE_SHIFT;
++	if (n > a.max)
++		return -E2BIG;
++	mmap_read_lock(mm);
++	for (i = 0; i < n && !err; i++) {
++		u64 pa;
++		err = hc_xlate_one(mm, a.va + (i << PAGE_SHIFT), &pa);
++		if (!err && put_user(pa, (u64 __user *)a.out + i))
++			err = -EFAULT;
++	}
++	mmap_read_unlock(mm);
++	return err;
++}
++
++static long hc_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
++{
++	if (cmd == XNU_HOSTCALL_XLATE)
++		return hc_xlate((struct xnu_hostcall_xlate __user *)arg);
++	return -ENOTTY;
++}
++
++static int hc_dev_open(struct inode *i, struct file *f)
++{
++	spin_lock(&hc_lock);
++	hc_open++;
++	spin_unlock(&hc_lock);
++	return 0;
++}
++
++static int hc_dev_release(struct inode *i, struct file *f)
++{
++	spin_lock(&hc_lock);
++	hc_open--;
++	spin_unlock(&hc_lock);
++	wake_up(&hc_done_wait);		/* a call waiting on this service fails now */
++	return 0;
++}
++
++static const struct file_operations hc_fops = {
++	.owner = THIS_MODULE,
++	.open = hc_dev_open,
++	.release = hc_dev_release,
++	.read = hc_read,
++	.write = hc_write,
++	.unlocked_ioctl = hc_ioctl,
++	.llseek = noop_llseek,
++};
++
++static struct miscdevice hc_dev = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "xnu-hostcall",
++	.fops = &hc_fops,
++	.mode = 0600,
++};
++
++int fki_hostcall_init(void)
++{
++	return misc_register(&hc_dev);
++}
++
++void fki_hostcall_exit(void)
++{
++	misc_deregister(&hc_dev);
++	kvfree(hc_buf);
++	hc_buf = NULL;
++}
+diff --git a/drivers/fki/fki_internal.h b/drivers/fki/fki_internal.h
+new file mode 100644
+--- /dev/null
++++ b/drivers/fki/fki_internal.h
+@@ -0,0 +1,14 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Shared between fki's own files (not part of the interface in fki.h). */
++#ifndef FKI_INTERNAL_H
++#define FKI_INTERNAL_H
++/* Run fn(arg) where Linux may run it (a Linux-compliant stack), keeping the caller's exception mask. */
++void fki_linux_runs_ext(void (*fn)(void *), void *arg);
++int fki_carve_shm_init(void);
++unsigned long fki_carve_shm_mb(void);
++int fki_carve_params(unsigned long *base, unsigned long *mb);
++int fki_carve_validate(unsigned long base, unsigned long len);
++
++int fki_hostcall_init(void);
++void fki_hostcall_exit(void);
++#endif
+diff --git a/drivers/fki/fki_main.c b/drivers/fki/fki_main.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/fki/fki_main.c
+@@ -0,0 +1,1267 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Foreign kernel interface, version 0: see include/linux/fki.h.
++ *
++ * In-tree form for the android12-5.10 GKI kernel (Xiaomi Pad 6 Max, yudi),
++ * ported from xnulinux's out-of-tree fki-ko/fki_mod.c:
++ *  - kernel symbols are referenced directly instead of through kallsyms and a
++ *    kprobe, so every indirect call goes through a Clang CFI jump table entry
++ *    of the right type (CONFIG_CFI_CLANG);
++ *  - the kernel-fault and die() hooks are called from arch/arm64 instead of
++ *    kprobes on __do_kernel_fault and die (fki_kernel_fault, fki_kernel_die);
++ *  - the top foreign window also works with 39-bit, 3-level kernel page tables
++ *    (VA_BITS=39): TTBR1's root table is the L1 table, and the window is kept
++ *    out of vmalloc from boot (fki_window_reserve);
++ *  - 5.10 signatures: cma_alloc/cma_release, free_contig_range, no INIT_CSD.
++ *
++ * Exports are plain EXPORT_SYMBOL on purpose: this file defines a narrow,
++ * stable, semantic interface of its own, and nothing behind it is
++ * re-exported.
++ */
++#include <linux/fki.h>
++#include <linux/fki-boot.h>
++#include <linux/memblock.h>
++#include "fki_internal.h"
++#include <linux/firmware.h>
++#include <linux/gfp.h>
++#include <linux/irqflags.h>
++#include <linux/mm.h>
++#include <linux/io.h>
++#include <linux/efi.h>
++#include <linux/ioport.h>
++#include <linux/module.h>
++#include <linux/preempt.h>
++#include <linux/printk.h>
++#include <linux/random.h>
++#include <linux/slab.h>
++#include <linux/timekeeping.h>
++#include <linux/sched.h>
++#include <linux/cpumask.h>
++#include <linux/vmalloc.h>
++#include <asm/arch_timer.h>
++#include <asm/fixmap.h>
++#include <asm/memory.h>
++#include <asm/neon.h>
++#include <asm/pgtable.h>
++#include <asm/sysreg.h>
++#include <asm/tlbflush.h>
++#include <asm/barrier.h>
++#include <linux/cma.h>
++#include <linux/dma-map-ops.h>
++#include <asm/sections.h>
++#include <asm/memory.h>
++#include <asm/pgtable.h>
++#include <asm/cpufeature.h>
++#include <asm/set_memory.h>
++#include <linux/hrtimer.h>
++#include <linux/kthread.h>
++#include <linux/smp.h>
++#include <linux/delay.h>
++#include <linux/err.h>
++#include <linux/sched.h>
++#include <linux/fs.h>
++#include <asm/stacktrace.h>
++#include <linux/netdevice.h>
++#include <linux/etherdevice.h>
++#include <linux/skbuff.h>
++
++int fki_version(void)
++{
++	return FKI_VERSION;
++}
++EXPORT_SYMBOL(fki_version);
++
++void fki_log(const char *s, unsigned long len)
++{
++	pr_info("fki: %.*s\n", (int)len, s);
++}
++EXPORT_SYMBOL(fki_log);
++/* what an operator must see even with the console quiet (an XNU panic, a CPU gone silent): KERN_ALERT */
++void fki_log_alert(const char *s, unsigned long len)
++{
++	pr_alert("fki: %.*s\n", (int)len, s);
++}
++EXPORT_SYMBOL(fki_log_alert);
++
++
++/*
++ * In-tree: the kernel's own functions and variables, referenced directly. The pointers stay so the code below reads as
++ * upstream's; their types match the 5.10 prototypes exactly, because Clang CFI checks the type of every indirect call.
++ */
++typedef int (*set_memory_fn)(unsigned long addr, int numpages);
++typedef struct page *(*alloc_contig_fn)(unsigned long nr_pages, gfp_t gfp, int nid, nodemask_t *nodemask);
++typedef void (*free_contig_fn)(unsigned long pfn, unsigned int nr_pages);
++static alloc_contig_fn p_alloc_contig;
++static free_contig_fn p_free_contig;
++static struct cma **p_cma_area;	/* the default CMA area (cma= on the command line), if any */
++static struct page *(*p_cma_alloc)(struct cma *, size_t, unsigned int, gfp_t);
++static bool (*p_cma_release)(struct cma *, const struct page *, unsigned int);
++static set_memory_fn p_set_memory_x, p_set_memory_nx;
++static unsigned long p_stext, p_end;
++static u64 *p_kimage_voffset;
++static int (*p_efi_mem_type)(unsigned long);	/* the firmware's memory map: is the carve-out RAM at all */
++
++static int fki_resolve(void)
++{
++	if (p_set_memory_x)
++		return 0;
++	p_alloc_contig = alloc_contig_pages;
++	p_free_contig = free_contig_range;
++#ifdef CONFIG_DMA_CMA
++	p_cma_area = &dma_contiguous_default_area;
++#endif
++#ifdef CONFIG_CMA
++	p_cma_alloc = cma_alloc;
++	p_cma_release = cma_release;
++#endif
++	p_set_memory_nx = set_memory_nx;
++	p_stext = (unsigned long)_stext;
++	p_end = (unsigned long)_end;
++	p_kimage_voffset = &kimage_voffset;
++#ifdef CONFIG_EFI
++	p_efi_mem_type = efi_mem_type;
++#endif
++	p_set_memory_x = set_memory_x;
++	return 0;
++}
++
++int fki_region_alloc(unsigned long size, struct fki_region *r)
++{
++	unsigned long n = PAGE_ALIGN(size) >> PAGE_SHIFT;
++	void *va;
++	int err;
++
++	/* vmap() memory is never executable on current kernels; vmalloc + set_memory_x is (out-of-tree form). */
++	err = fki_resolve();
++	if (err)
++		return err;
++	va = vzalloc(n << PAGE_SHIFT);
++	if (!va)
++		return -ENOMEM;
++	err = p_set_memory_x((unsigned long)va, n);
++	if (err) {
++		vfree(va);
++		return err;
++	}
++	r->va = va;
++	r->pa = page_to_phys(vmalloc_to_page(va));
++	r->size = n << PAGE_SHIFT;
++	r->handle = NULL;
++	return 0;
++}
++EXPORT_SYMBOL(fki_region_alloc);
++
++void fki_region_free(struct fki_region *r)
++{
++	p_set_memory_nx((unsigned long)r->va, r->size >> PAGE_SHIFT);
++	vfree(r->va);
++}
++EXPORT_SYMBOL(fki_region_free);
++
++int fki_blob_get(const char *name, const void **data, unsigned long *size, void **handle)
++{
++	const struct firmware *fw;
++	int err = request_firmware(&fw, name, NULL);
++
++	if (err)
++		return err;
++	*data = fw->data;
++	*size = fw->size;
++	*handle = (void *)fw;
++	return 0;
++}
++EXPORT_SYMBOL(fki_blob_get);
++
++void fki_blob_put(void *handle)
++{
++	release_firmware(handle);
++}
++EXPORT_SYMBOL(fki_blob_put);
++
++#define FKI_SCTLR_EN (SCTLR_ELx_ENIA | SCTLR_ELx_ENIB | SCTLR_ELx_ENDA | SCTLR_ELx_ENDB)
++
++
++static __always_inline void keys_read(struct fki_pac_keys *k)
++{
++	k->ia[0] = read_sysreg_s(SYS_APIAKEYLO_EL1); k->ia[1] = read_sysreg_s(SYS_APIAKEYHI_EL1);
++	k->ib[0] = read_sysreg_s(SYS_APIBKEYLO_EL1); k->ib[1] = read_sysreg_s(SYS_APIBKEYHI_EL1);
++	k->da[0] = read_sysreg_s(SYS_APDAKEYLO_EL1); k->da[1] = read_sysreg_s(SYS_APDAKEYHI_EL1);
++	k->db[0] = read_sysreg_s(SYS_APDBKEYLO_EL1); k->db[1] = read_sysreg_s(SYS_APDBKEYHI_EL1);
++	k->ga[0] = read_sysreg_s(SYS_APGAKEYLO_EL1); k->ga[1] = read_sysreg_s(SYS_APGAKEYHI_EL1);
++	k->sctlr_en = read_sysreg(sctlr_el1) & FKI_SCTLR_EN;
++}
++
++static __always_inline void keys_write(const struct fki_pac_keys *k)
++{
++	write_sysreg_s(k->ia[0], SYS_APIAKEYLO_EL1); write_sysreg_s(k->ia[1], SYS_APIAKEYHI_EL1);
++	write_sysreg_s(k->ib[0], SYS_APIBKEYLO_EL1); write_sysreg_s(k->ib[1], SYS_APIBKEYHI_EL1);
++	write_sysreg_s(k->da[0], SYS_APDAKEYLO_EL1); write_sysreg_s(k->da[1], SYS_APDAKEYHI_EL1);
++	write_sysreg_s(k->db[0], SYS_APDBKEYLO_EL1); write_sysreg_s(k->db[1], SYS_APDBKEYHI_EL1);
++	write_sysreg_s(k->ga[0], SYS_APGAKEYLO_EL1); write_sysreg_s(k->ga[1], SYS_APGAKEYHI_EL1);
++	sysreg_clear_set(sctlr_el1, FKI_SCTLR_EN, k->sctlr_en & FKI_SCTLR_EN);
++	isb();
++}
++
++/*
++ * The foreign kernel uses the FP/SIMD registers (its user threads' state, its own SIMD code) without Linux knowing.
++ * Linux skips reloading a task's FP/SIMD state when it believes this CPU's registers still hold it, so a task that ran
++ * here before would come back with the foreign kernel's register contents (random user-space crashes on the hosted
++ * kernel's CPU). Before the foreign kernel runs (on entry, and each time it resumes after Linux ran), save the current
++ * task's state and make Linux forget whose state the registers hold: an empty kernel-mode NEON section does both.
++ * Nothing of the foreign kernel's needs keeping across that: its kernel code does not keep FP/SIMD values across calls
++ * into the host, and it saves its user threads' registers on each exception.
++ */
++static void fki_fpsimd_forget(void)
++{
++	/* 5.10: kernel_neon_begin() takes no state; it saves the task's state and flushes this CPU's ownership the same */
++	kernel_neon_begin();
++	kernel_neon_end();
++}
++
++__attribute__((target("branch-protection=none"))) unsigned long fki_enter(const struct fki_pac_keys *foreign, struct fki_pac_keys *saved)
++{
++	unsigned long flags;
++
++	fki_fpsimd_forget();
++	preempt_disable();
++	local_irq_save(flags);
++	keys_read(saved);
++	keys_write(foreign);
++	return flags;
++}
++EXPORT_SYMBOL(fki_enter);
++
++__attribute__((target("branch-protection=none"))) void fki_leave(unsigned long cookie, const struct fki_pac_keys *saved)
++{
++	keys_write(saved);
++	local_irq_restore(cookie);
++	preempt_enable();
++}
++EXPORT_SYMBOL(fki_leave);
++
++__attribute__((target("branch-protection=none"))) void fki_pac_swap(const struct fki_pac_keys *load, struct fki_pac_keys *save)
++{
++	keys_read(save);
++	keys_write(load);
++}
++EXPORT_SYMBOL(fki_pac_swap);
++
++fki_u64 fki_counter_frequency(void)
++{
++	return arch_timer_get_cntfrq();
++}
++EXPORT_SYMBOL(fki_counter_frequency);
++
++fki_u64 fki_counter(void)
++{
++	return __arch_counter_get_cntvct();
++}
++EXPORT_SYMBOL(fki_counter);
++
++void fki_random(void *buf, unsigned long len)
++{
++	get_random_bytes(buf, len);
++}
++EXPORT_SYMBOL(fki_random);
++
++int fki_bind_cpu(int cpu)
++{
++	if (cpu < 0 || cpu >= nr_cpu_ids || !cpu_online(cpu))
++		return -EINVAL;
++	return set_cpus_allowed_ptr(current, cpumask_of(cpu));
++}
++EXPORT_SYMBOL(fki_bind_cpu);
++
++void *fki_thread_start(int (*fn)(void *), void *arg, int cpu, const char *name)
++{
++	struct task_struct *t;
++
++	if (cpu < 0 || cpu >= nr_cpu_ids || !cpu_online(cpu))
++		return NULL;
++	t = kthread_create(fn, arg, "%s", name);
++	if (IS_ERR(t))
++		return NULL;
++	kthread_bind(t, cpu);
++	get_task_struct(t);
++	wake_up_process(t);
++	return t;
++}
++EXPORT_SYMBOL(fki_thread_start);
++
++void fki_thread_stop(void *thread)
++{
++	if (thread) {
++		kthread_stop(thread);
++		put_task_struct(thread);
++	}
++}
++EXPORT_SYMBOL(fki_thread_stop);
++
++int fki_thread_should_stop(void)
++{
++	return kthread_should_stop();
++}
++EXPORT_SYMBOL(fki_thread_should_stop);
++
++void fki_thread_wait(const volatile unsigned long *flag)
++{
++	for (;;) {
++		set_current_state(TASK_INTERRUPTIBLE);
++		if (READ_ONCE(*flag) || kthread_should_stop())
++			break;
++		schedule();
++	}
++	__set_current_state(TASK_RUNNING);
++}
++EXPORT_SYMBOL(fki_thread_wait);
++
++void fki_thread_wake(void *thread)
++{
++	if (thread)
++		wake_up_process(thread);
++}
++EXPORT_SYMBOL(fki_thread_wake);
++
++void fki_msleep(unsigned int ms)
++{
++	msleep(ms);
++}
++EXPORT_SYMBOL(fki_msleep);
++
++/*
++ * Foreign kernel faults. arch/arm64/mm/fault.c calls fki_kernel_fault() first thing in __do_kernel_fault(addr, esr,
++ * regs), where Linux's abort path goes for a kernel address it has no mapping for. When the handler resolves the
++ * fault, __do_kernel_fault returns at once, and the exception returns to retry the access (or to wherever the handler
++ * pointed regs->pc). Same contract as upstream's kprobe on __do_kernel_fault, without the probe.
++ */
++static unsigned long fki_fault_lo, fki_fault_hi;
++static int (*fki_fault_handler)(unsigned long far, unsigned long esr, void *regs);
++
++bool fki_kernel_fault(unsigned long far, unsigned int esr, struct pt_regs *regs)
++{
++	int (*h)(unsigned long, unsigned long, void *) = READ_ONCE(fki_fault_handler);
++
++	if (!h || user_mode(regs))
++		return false;
++	if ((far < fki_fault_lo || far >= fki_fault_hi) &&
++	    (instruction_pointer(regs) < fki_fault_lo || instruction_pointer(regs) >= fki_fault_hi))
++		return false;
++	return h(far, esr, regs) == 0;
++}
++
++/*
++ * Other kernel-mode exceptions the foreign kernel takes (an FPAC authentication failure, an undefined instruction, a
++ * BTI fault) end in die(str, regs, err): arch/arm64/kernel/traps.c offers them to the same handler (far 0, the ESR in
++ * err) before Linux oopses.
++ */
++bool fki_kernel_die(struct pt_regs *regs, int err)
++{
++	int (*h)(unsigned long, unsigned long, void *) = READ_ONCE(fki_fault_handler);
++
++	if (!h || !regs || user_mode(regs))
++		return false;
++	if (instruction_pointer(regs) < fki_fault_lo || instruction_pointer(regs) >= fki_fault_hi)
++		return false;
++	return h(0, (unsigned int)err, regs) == 0;
++}
++
++unsigned long fki_regs_pc(void *regs) { return instruction_pointer((struct pt_regs *)regs); }
++EXPORT_SYMBOL(fki_regs_pc);
++unsigned long fki_regs_lr(void *regs) { return ((struct pt_regs *)regs)->regs[30]; }
++EXPORT_SYMBOL(fki_regs_lr);
++unsigned long fki_regs_pstate(void *regs) { return ((struct pt_regs *)regs)->pstate; }
++EXPORT_SYMBOL(fki_regs_pstate);
++void fki_regs_set_pc(void *regs, unsigned long pc) { instruction_pointer_set((struct pt_regs *)regs, pc); }
++EXPORT_SYMBOL(fki_regs_set_pc);
++void fki_regs_set_reg(void *regs, unsigned int n, unsigned long v) { if (n < 31) ((struct pt_regs *)regs)->regs[n] = v; }
++EXPORT_SYMBOL(fki_regs_set_reg);
++unsigned long fki_regs_reg(void *regs, unsigned int n) { return n < 31 ? ((struct pt_regs *)regs)->regs[n] : 0; }
++EXPORT_SYMBOL(fki_regs_reg);
++
++int fki_fault_register(unsigned long lo, unsigned long hi, int (*handler)(unsigned long far, unsigned long esr, void *regs))
++{
++	if (READ_ONCE(fki_fault_handler))
++		return -EBUSY;
++	fki_fault_lo = lo;
++	fki_fault_hi = hi;
++	smp_wmb();	/* the range before the handler that makes it live */
++	WRITE_ONCE(fki_fault_handler, handler);
++	return 0;
++}
++EXPORT_SYMBOL(fki_fault_register);
++
++void fki_fault_unregister(void)
++{
++	WRITE_ONCE(fki_fault_handler, NULL);
++	synchronize_rcu();	/* a fault or die() hook still running the old handler has returned */
++}
++EXPORT_SYMBOL(fki_fault_unregister);
++
++fki_u64 fki_phys_peek(fki_u64 pa)
++{
++	if (!pfn_valid(PHYS_PFN(pa)))
++		return ~0ULL;
++	return READ_ONCE(*(u64 *)phys_to_virt(pa & ~7ULL));
++}
++EXPORT_SYMBOL(fki_phys_peek);
++
++/* ---- contiguous memory and the top foreign window ---- */
++
++/*
++ * The foreign kernel's DRAM, one physically contiguous block of GBs, from the first that works of:
++ *  - carve_base/carve_mb: RAM the host kernel does not manage at all (its command line limits it with mem=, the rest is
++ *    left for us), mapped here with memremap. Nothing of Linux's ever lands in it: the block is always there.
++ *  - reserve_mb: taken from the CMA area when fki loads early in the host's boot. A single page pinned in the area
++ *    (a file system's buffer-head page of the block device, allocated movable during the boot) can already be there
++ *    and split the area, so this is best effort.
++ *  - a CMA or alloc_contig_pages allocation at the time of the call.
++ */
++static unsigned long carve_base, carve_mb, reserve_mb;
++module_param(carve_base, ulong, 0444);
++module_param(carve_mb, ulong, 0444);
++module_param(reserve_mb, ulong, 0444);
++static struct page *resv_pg;
++static unsigned long resv_cnt;
++static bool resv_used, carve_used;
++
++/*
++ * An optional carve-out inside the firmware's RAM map. Keep it mapped so
++ * Linux builds struct pages, and reserve it before the buddy allocator or CMA
++ * can allocate from it. A request must survive the memory cap and fit wholly
++ * in one mapped RAM region, with no prior firmware or kernel reservation.
++ */
++static phys_addr_t mapped_carve_base __ro_after_init;
++static unsigned long mapped_carve_size __ro_after_init;
++module_param(mapped_carve_size, ulong, 0444);
++static phys_addr_t requested_carve_base __initdata;
++static phys_addr_t requested_carve_size __initdata;
++
++static int __init fki_parse_mapped_carve(char *value)
++{
++	char *end;
++	u64 size, base;
++
++	if (!value)
++		return -EINVAL;
++	size = memparse(value, &end);
++	if (end == value || *end != '@')
++		return -EINVAL;
++	value = end + 1;
++	base = memparse(value, &end);
++	if (end == value || *end || !size || !IS_ALIGNED(base | size, SZ_2M) ||
++	    size > PHYS_ADDR_MAX - base)
++		return -EINVAL;
++
++	requested_carve_base = base;
++	requested_carve_size = size;
++	return 0;
++}
++early_param("fki_mapped_carve", fki_parse_mapped_carve);
++
++void __init fki_reserve_mapped_carve(void)
++{
++	phys_addr_t base = requested_carve_base, size = requested_carve_size;
++
++	if (!size)
++		return;
++	if (!memblock_is_region_memory(base, size) ||
++	    !memblock_is_map_memory(base) ||
++	    memblock_is_region_reserved(base, size) ||
++	    memblock_reserve(base, size)) {
++		pr_err("fki: cannot reserve mapped carve at %pa size %pa\n", &base, &size);
++		return;
++	}
++	mapped_carve_base = base;
++	mapped_carve_size = size;
++	pr_info("fki: reserved mapped carve at %pa size %pa\n", &base, &size);
++}
++
++static void fki_reserve(void)
++{
++	unsigned long cnt = ALIGN(reserve_mb << 20, SZ_2M) >> PAGE_SHIFT;
++
++	if (carve_mb)
++		pr_info("fki: %lu MiB at %#lx for the foreign kernel's DRAM (%s)\n",
++			carve_mb, carve_base, mapped_carve_size ? "reserved mapped RAM" : "outside the host's memory");
++	if (!reserve_mb || fki_resolve() || !p_cma_area || !*p_cma_area || !p_cma_alloc)
++		return;
++	resv_pg = p_cma_alloc(*p_cma_area, cnt, get_order(SZ_2M), GFP_KERNEL | __GFP_NOWARN);
++	if (resv_pg)
++		resv_cnt = cnt;
++	pr_info("fki: %lu MiB for the foreign kernel's DRAM %s\n", reserve_mb, resv_pg ? "reserved" : "NOT reserved (CMA)");
++}
++
++static int fki_carve_check(unsigned long base, unsigned long len)
++{
++	unsigned long end = base + len;
++
++	if (end < base) {
++		pr_err("fki: carve-out [%#lx, %#lx) overflows physical address space\n", base, end);
++		return -EINVAL;
++	}
++	/* RAM in the firmware's map, every 2 MiB of it: a carve-out past the end of the VM's memory (carve_base from a
++	 * bigger VM) would map addresses with nothing behind them */
++	if (p_efi_mem_type && p_efi_mem_type(base) >= 0) {	/* < 0: no EFI memory map (not an EFI boot) */
++		unsigned long a;
++
++		for (a = base; a < end; a += SZ_2M) {
++			int t = p_efi_mem_type(a);
++
++			/* free RAM once Linux runs: loader and boot-services code and data, conventional memory */
++			if (t != EFI_LOADER_CODE && t != EFI_LOADER_DATA && t != EFI_BOOT_SERVICES_CODE &&
++			    t != EFI_BOOT_SERVICES_DATA && t != EFI_CONVENTIONAL_MEMORY) {
++				pr_err("fki: carve-out [%#lx, %#lx) is not all RAM (EFI type %d at %#lx); refusing to map (check carve_base, carve_mb and the VM's memory size)\n",
++				       base, end, t, a);
++				return -EINVAL;
++			}
++		}
++	}
++	if (p_stext && p_end && p_kimage_voffset) {
++		unsigned long k_start = p_stext - *p_kimage_voffset;
++		unsigned long k_end = p_end - *p_kimage_voffset;
++
++		if (base < k_end && k_start < end) {
++			pr_err("fki: carve-out [%#lx, %#lx) overlaps Linux kernel image [%#lx, %#lx); refusing to map (boot with nokaslr or adjust carve_base)\n",
++			       base, end, k_start, k_end);
++			return -EBUSY;
++		}
++	}
++	if (mapped_carve_size && mapped_carve_base == carve_base &&
++	    (mapped_carve_size >> 20) == carve_mb && len && base >= mapped_carve_base &&
++	    base - mapped_carve_base < mapped_carve_size &&
++	    len <= mapped_carve_size - (base - mapped_carve_base))
++		return 0;
++
++	if (region_intersects(base, len, IORESOURCE_SYSTEM_RAM, IORES_DESC_NONE) != REGION_DISJOINT) {
++		pr_err("fki: carve-out [%#lx, %#lx) overlaps IORESOURCE_SYSTEM_RAM; refusing to map (check mem= and carve_base)\n",
++		       base, end);
++		return -EBUSY;
++	}
++	if (region_intersects(base, len, IORESOURCE_MEM, IORES_DESC_NONE) != REGION_DISJOINT) {
++		pr_err("fki: carve-out [%#lx, %#lx) overlaps busy/reserved IORESOURCE_MEM; refusing to map (check /proc/iomem and carve_base)\n",
++		       base, end);
++		return -EBUSY;
++	}
++	return 0;
++}
++
++int fki_carve_params(unsigned long *base, unsigned long *mb)
++{
++	if (!carve_mb)
++		return 0;
++	*base = carve_base;
++	*mb = carve_mb;
++	return 1;
++}
++
++int fki_carve_validate(unsigned long base, unsigned long len)
++{
++	return fki_carve_check(base, len);
++}
++
++int fki_contig_alloc(unsigned long size, struct fki_region *r)
++{
++	unsigned long n = 1;
++	unsigned long carve_avail = carve_mb > fki_carve_shm_mb() ?
++				    (carve_mb - fki_carve_shm_mb()) << 20 : 0;
++	struct page *pg;
++	int err = fki_resolve();
++
++	if (err)
++		return err;
++	if (carve_mb && !carve_used && ALIGN(size, SZ_2M) <= carve_avail && !(carve_base & (SZ_2M - 1))) {
++		unsigned long clen = ALIGN(size, SZ_2M);
++		void *va;
++
++		err = fki_carve_check(carve_base, clen);
++		if (err)
++			return err;
++		va = memremap(carve_base, clen, MEMREMAP_WB);
++		if (va) {
++			carve_used = true;
++			r->va = va;
++			r->size = clen;
++			memset(r->va, 0, r->size);
++			r->pa = carve_base;
++			r->handle = (void *)4UL;	/* bit 2: the carve-out */
++			return 0;
++		}
++		pr_warn("fki: carve-out at %#lx not mappable\n", carve_base);
++	}
++	if (resv_pg && !resv_used && ALIGN(size, SZ_2M) >> PAGE_SHIFT <= resv_cnt) {
++		resv_used = true;
++		r->va = page_address(resv_pg);
++		r->size = ALIGN(size, SZ_2M);
++		memset(r->va, 0, r->size);
++		r->pa = page_to_phys(resv_pg);
++		r->handle = (void *)((unsigned long)resv_pg | 2);	/* bit 1: the reservation, kept when freed */
++		return 0;
++	}
++	/*
++	 * Large blocks (a hosted kernel's DRAM, GBs) come from the CMA area when there is one: a long-running host
++	 * fragments its memory with unmovable pages and alloc_contig_pages then fails. CMA blocks are 2 MiB aligned
++	 * and sized to 2 MiB; a CMA block's handle has bit 0 set.
++	 */
++	if (size >= (64UL << 20) && p_cma_area && *p_cma_area && p_cma_alloc && p_cma_release) {
++		unsigned long cnt = ALIGN(size, SZ_2M) >> PAGE_SHIFT;
++		pg = p_cma_alloc(*p_cma_area, cnt, get_order(SZ_2M), GFP_KERNEL | __GFP_NOWARN);
++		if (pg) {
++			r->va = page_address(pg);
++			memset(r->va, 0, cnt << PAGE_SHIFT);
++			r->pa = page_to_phys(pg);
++			r->size = cnt << PAGE_SHIFT;
++			r->handle = (void *)((unsigned long)pg | 1);
++			return 0;
++		}
++	}
++	if (!p_alloc_contig)
++		return -ENOENT;
++	while ((n << PAGE_SHIFT) < size)
++		n <<= 1;
++	pg = p_alloc_contig(n, GFP_KERNEL | __GFP_NOWARN, numa_node_id(), NULL);
++	if (!pg)
++		return -ENOMEM;
++	r->va = page_address(pg);
++	memset(r->va, 0, n << PAGE_SHIFT);
++	r->pa = page_to_phys(pg);
++	r->size = n << PAGE_SHIFT;
++	r->handle = pg;
++	return 0;
++}
++EXPORT_SYMBOL(fki_contig_alloc);
++
++void fki_contig_free(struct fki_region *r)
++{
++	if ((unsigned long)r->handle == 4) {
++		memunmap(r->va);
++		carve_used = false;
++		return;
++	}
++	if ((unsigned long)r->handle & 2) {
++		resv_used = false;	/* back to the reservation, for the next run */
++		return;
++	}
++	if ((unsigned long)r->handle & 1) {
++		p_cma_release(*p_cma_area, (struct page *)((unsigned long)r->handle & ~1UL), r->size >> PAGE_SHIFT);
++		return;
++	}
++	if (p_free_contig)
++		p_free_contig(page_to_pfn((struct page *)r->handle), r->size >> PAGE_SHIFT);
++}
++EXPORT_SYMBOL(fki_contig_free);
++
++#if CONFIG_PGTABLE_LEVELS == 3
++/*
++ * With 39-bit kernel VAs the foreign window [FKI_WINDOW_LO, FKI_WINDOW_HI) (L1 entries 384-495, XNU's
++ * VM_MIN/MAX_KERNEL_ADDRESS) lies inside Linux's vmalloc range. Reserve it while the range is still empty, so no vmalloc,
++ * vmap or ioremap ever installs an L1 entry there that the foreign kernel would overwrite.
++ */
++static struct vm_struct *fki_window_area;
++static bool fki_window_reserved;
++static bool fki_window_early_reserved;
++
++/*
++ * This must outlive init memory: vmap_init_free_space() keeps va->vm pointing
++ * at it for the lifetime of the kernel. Do not mark it __initdata.
++ */
++static struct vm_struct fki_window_vm;
++
++/*
++ * Called from setup_arch(), before vmalloc_init(). Registering the window in
++ * vmlist here keeps vmap_init_free_space() from ever putting a free vmap area
++ * inside it; otherwise an early vmap allocation can fragment the 112 GiB range
++ * and fki_window_reserve() fails at core_initcall.
++ */
++void __init fki_window_reserve_early(void)
++{
++	if (fki_window_early_reserved)
++		return;
++	fki_window_vm.addr = (void *)FKI_WINDOW_LO;
++	fki_window_vm.size = FKI_WINDOW_HI - FKI_WINDOW_LO;
++	fki_window_vm.flags = VM_NO_GUARD;
++	vm_area_add_early(&fki_window_vm);
++	fki_window_early_reserved = true;
++}
++
++static int __init fki_window_reserve(void)
++{
++	u64 *l1 = (u64 *)phys_to_virt(read_sysreg(ttbr1_el1) & GENMASK_ULL(47, 12));
++	unsigned long i;
++
++	if (arm64_kernel_unmapped_at_el0()) {
++		pr_err("fki: kernel page table isolation is on; the foreign window is not supported\n");
++		return 0;
++	}
++	if (fki_window_early_reserved) {
++		fki_window_area = &fki_window_vm;
++	} else {
++		fki_window_area = __get_vm_area_caller(FKI_WINDOW_HI - FKI_WINDOW_LO, VM_NO_GUARD, FKI_WINDOW_LO, FKI_WINDOW_HI,
++						       __builtin_return_address(0));
++		if (!fki_window_area || (unsigned long)fki_window_area->addr != FKI_WINDOW_LO) {
++			pr_err("fki: could not reserve the foreign window [%#lx, %#lx)\n", FKI_WINDOW_LO, FKI_WINDOW_HI);
++			return 0;
++		}
++	}
++	for (i = (FKI_WINDOW_LO >> 30) & 511; i <= (((FKI_WINDOW_HI - 1) >> 30) & 511); i++) {
++		if (READ_ONCE(l1[i])) {
++			pr_err("fki: L1 entry %lu of the foreign window is already in use\n", i);
++			return 0;
++		}
++	}
++	fki_window_reserved = true;
++	pr_info("fki: foreign window [%#lx, %#lx) reserved (39-bit VA, %s)\n", FKI_WINDOW_LO, FKI_WINDOW_HI,
++		fki_window_early_reserved ? "early" : "vmalloc");
++	return 0;
++}
++core_initcall(fki_window_reserve);
++#else
++void __init fki_window_reserve_early(void)
++{
++}
++#endif
++
++int fki_window_l1(unsigned long va, unsigned long long **l1_va, fki_u64 *l1_pa)
++{
++	u64 ttbr1 = read_sysreg(ttbr1_el1) & GENMASK_ULL(47, 1);
++#if CONFIG_PGTABLE_LEVELS == 3
++	/*
++	 * 39-bit VA, 4 KiB pages: TTBR1 walks start at level 1, so its root table is the L1 table of the top 512 GiB,
++	 * the same table L0[511] points at in a 48-bit layout (the window's entries keep their indices). The window must
++	 * not be Linux's: fki_window_reserve() kept vmalloc out of it since boot.
++	 */
++	if (!fki_window_reserved || va < FKI_WINDOW_LO || va >= FKI_WINDOW_HI)
++		return -ENOENT;
++	*l1_pa = ttbr1 & ~0xfffULL;
++	/*
++	 * The active TTBR1 root is swapper_pg_dir. Its linear alias is
++	 * read-only, and so is its image mapping: mark_rodata_ro() covers
++	 * everything from __start_rodata up to __init_begin, which includes
++	 * swapper_pg_dir. The kernel edits its own page tables through a
++	 * fixmap; use FKI's own slot so the pointer returned to
++	 * fki_window_set() stays writable.
++	 */
++	*l1_va = (unsigned long long *)set_fixmap_offset(FIX_FKI_L1, *l1_pa);
++	return 0;
++#else
++	u64 *l0 = phys_to_virt(ttbr1 & ~0xfffULL);
++	u64 e = READ_ONCE(l0[(va >> 39) & 511]);
++
++	if ((e & 3) != 3)
++		return -ENOENT;
++	*l1_pa = e & GENMASK_ULL(47, 12);
++	*l1_va = (unsigned long long *)set_fixmap_offset(FIX_FKI_L1, *l1_pa);
++	return 0;
++#endif
++}
++EXPORT_SYMBOL(fki_window_l1);
++
++void fki_window_set(unsigned long long *slot, fki_u64 desc)
++{
++	WRITE_ONCE(*slot, desc);
++	dsb(ishst);
++	__tlbi(vmalle1is);
++	dsb(ish);
++	isb();
++}
++EXPORT_SYMBOL(fki_window_set);
++
++/*
++ * Letting Linux run (IRQs on, maybe a reschedule) from inside fki_enter() happens on whatever stack the foreign kernel
++ * is on. Linux's exception entry takes a stack whose bit THREAD_SHIFT is set at sp for an overflow and panics, so
++ * from a stack that is not this task's, the work runs on a stack of our own laid out like Linux's (the lower half of a
++ * 2 * THREAD_SIZE aligned block, which the linear map gives an order-aligned page block).
++ */
++static void *fki_alt_stack[NR_CPUS];	/* allocated at load: an order-3 atomic allocation can fail once memory is fragmented */
++#define FKI_ALT_STACK_ORDER get_order(2 * THREAD_SIZE)
++
++asm(
++"	.pushsection .text\n"
++"	.type	fki_run_on_stack, %function\n"
++"fki_run_on_stack:\n"
++"	hint	#34\n"
++"	stp	x29, x30, [sp, #-16]!\n"
++"	mov	x29, sp\n"
++"	mov	x9, sp\n"
++"	mov	sp, x2\n"
++"	stp	x9, xzr, [sp, #-16]!\n"
++"	mov	x9, x0\n"
++"	mov	x0, x1\n"
++"	blr	x9\n"
++"	ldp	x9, xzr, [sp], #16\n"
++"	mov	sp, x9\n"
++"	ldp	x29, x30, [sp], #16\n"
++"	ret\n"
++"	.size	fki_run_on_stack, . - fki_run_on_stack\n"
++"	.popsection\n");
++void fki_run_on_stack(void (*fn)(void *), void *arg, void *top);	/* x0 = fn, x1 = arg, x2 = stack top */
++
++static void fki_linux_runs_body(void (*fn)(void *), void *arg);
++
++/*
++ * Linux runs with SError (PSTATE.A) unmasked; the foreign kernel keeps D, A, I and F masked and asserts so in its
++ * idle loop. Give it back exactly the exception mask it called with.
++ */
++struct fki_runs {
++	void (*fn)(void *);
++	void *arg;
++};
++
++/* fn runs with interrupts on and turns them off again; then, before the foreign kernel resumes, fki_fpsimd_forget */
++static void fki_runs_then_forget(void *p)
++{
++	struct fki_runs *r = p;
++
++	r->fn(r->arg);
++	local_irq_enable();
++	fki_fpsimd_forget();
++	local_irq_disable();
++}
++
++static void fki_linux_runs(void (*fn)(void *), void *arg)
++{
++	unsigned long daif = read_sysreg(daif);
++	struct fki_runs r = { fn, arg };
++
++	fki_linux_runs_body(fki_runs_then_forget, &r);
++	write_sysreg(daif, daif);
++}
++
++void fki_linux_runs_ext(void (*fn)(void *), void *arg)
++{
++	fki_linux_runs(fn, arg);
++}
++
++static void fki_linux_runs_body(void (*fn)(void *), void *arg)
++{
++	unsigned long sp = current_stack_pointer;
++	int cpu = smp_processor_id();
++
++	if (on_task_stack(current, sp, NULL)) {	/* 5.10: (tsk, sp, info), not (tsk, sp, size) */
++		fn(arg);
++		return;
++	}
++	fki_run_on_stack(fn, arg, (char *)fki_alt_stack[cpu] + THREAD_SIZE);
++}
++
++struct fki_idle_args { fki_u64 ns; const volatile unsigned int *wake; };
++
++static struct task_struct *fki_idle_task[NR_CPUS];	/* the task sleeping in fki_idle_until on each CPU, for wakeups */
++
++static void fki_idle_body(void *p)
++{
++	struct fki_idle_args *a = p;
++	ktime_t t = ns_to_ktime(a->ns);
++
++	local_irq_enable();
++	preempt_enable();
++	set_current_state(TASK_UNINTERRUPTIBLE);
++	WRITE_ONCE(fki_idle_task[smp_processor_id()], current);
++	smp_mb();	/* pairs with fki_kick_cpu: it sees this task, or this sees the word it set first */
++	if (!a->wake || !READ_ONCE(*a->wake))
++		schedule_hrtimeout_range(&t, 50000, HRTIMER_MODE_REL);
++	__set_current_state(TASK_RUNNING);
++	WRITE_ONCE(fki_idle_task[smp_processor_id()], NULL);
++	preempt_disable();
++	local_irq_disable();
++}
++
++static void fki_yield_body(void *p)
++{
++	local_irq_enable();
++	preempt_enable();
++	cond_resched();
++	preempt_disable();
++	local_irq_disable();
++}
++
++void fki_idle_until(fki_u64 counter_deadline, fki_u64 max_ns, const volatile unsigned int *wake)
++{
++	u64 now = __arch_counter_get_cntvct(), freq = arch_timer_get_cntfrq(), ns;
++	struct fki_idle_args a;
++
++	if (counter_deadline <= now) {
++		/* already due: still let Linux take its interrupts and reschedule (an idle loop that never sleeps starves it) */
++		fki_linux_runs(fki_yield_body, NULL);
++		return;
++	}
++	ns = div64_u64((counter_deadline - now) * 1000000ULL, freq) * 1000ULL;
++	if (ns > max_ns)
++		ns = max_ns;
++	a.ns = ns;
++	a.wake = wake;
++	fki_linux_runs(fki_idle_body, &a);
++}
++EXPORT_SYMBOL(fki_idle_until);
++
++void fki_yield(void)
++{
++	fki_linux_runs(fki_yield_body, NULL);
++}
++EXPORT_SYMBOL(fki_yield);
++
++/*
++ * Make the foreign kernel on a CPU look at what another CPU left for it: wake it if it sleeps in fki_idle_until,
++ * otherwise interrupt that CPU (its user code runs with interrupts on; its kernel looks where it enables its own).
++ * Callable with interrupts off.
++ */
++/*
++ * One csd per target CPU, shared by every sender: smp_call_function_single_async's -EBUSY check is not atomic, so two
++ * CPUs kicking the same one at once would both queue the same csd, and the doubly linked llist entry loops the target
++ * forever in its IPI handler with interrupts off (three or more hosted CPUs: two can kick a third). A sender claims the
++ * target's csd first; the target's handler releases it (an async csd is unlocked before its function runs).
++ */
++static atomic_t fki_kick_claimed[NR_CPUS];
++static void fki_kick_fn(void *unused) { atomic_set_release(&fki_kick_claimed[smp_processor_id()], 0); }
++static DEFINE_PER_CPU(call_single_data_t, fki_kick_csd);
++
++void fki_kick_cpu(int cpu)
++{
++	struct task_struct *t;
++
++	if (cpu < 0 || cpu >= nr_cpu_ids)
++		return;
++	smp_mb();	/* the caller's pending word before the idle task: pairs with fki_idle_body */
++	t = READ_ONCE(fki_idle_task[cpu]);
++	if (t)
++		wake_up_process(t);
++	else if (cpu != smp_processor_id() && atomic_cmpxchg_acquire(&fki_kick_claimed[cpu], 0, 1) == 0) {
++		/* irq_work_queue_on is not exported; an IPI already on its way (claimed) is just as good */
++		if (smp_call_function_single_async(cpu, per_cpu_ptr(&fki_kick_csd, cpu)))
++			atomic_set_release(&fki_kick_claimed[cpu], 0);
++	}
++}
++EXPORT_SYMBOL(fki_kick_cpu);
++
++static void fki_read_mpidr(void *p) { *(u64 *)p = read_cpuid_mpidr(); }
++
++int fki_cpu_mpidr(int cpu, fki_u64 *mpidr)
++{
++	u64 v = 0;
++	int err;
++
++	if (cpu < 0 || cpu >= nr_cpu_ids || !cpu_online(cpu))
++		return -EINVAL;
++	err = smp_call_function_single(cpu, fki_read_mpidr, &v, 1);
++	*mpidr = v;
++	return err;
++}
++EXPORT_SYMBOL(fki_cpu_mpidr);
++
++int fki_num_cpus(void)
++{
++	return num_online_cpus();
++}
++EXPORT_SYMBOL(fki_num_cpus);
++
++void fki_realtime(fki_u64 *sec, fki_u64 *nsec)
++{
++	struct timespec64 ts;
++
++	ktime_get_real_ts64(&ts);
++	*sec = ts.tv_sec;
++	*nsec = ts.tv_nsec;
++}
++EXPORT_SYMBOL(fki_realtime);
++
++/*
++ * A virtual Ethernet link to the foreign kernel: the Linux netdev "xnu0". What Linux transmits on xnu0 is queued for
++ * the foreign kernel (fki_net_recv); what the foreign kernel sends (fki_net_send) arrives on xnu0 as received frames.
++ */
++#define FKI_NET_QLEN 1024
++static struct net_device *fki_netdev;
++static struct sk_buff_head fki_net_rxq;	/* Linux -> foreign */
++
++static netdev_tx_t fki_net_xmit(struct sk_buff *skb, struct net_device *dev)
++{
++	struct task_struct *t;
++
++	if (skb_queue_len(&fki_net_rxq) >= FKI_NET_QLEN) {
++		dev->stats.tx_dropped++;
++		dev_kfree_skb_any(skb);
++		return NETDEV_TX_OK;
++	}
++	dev->stats.tx_packets++;
++	dev->stats.tx_bytes += skb->len;
++	skb_queue_tail(&fki_net_rxq, skb);
++	t = READ_ONCE(fki_idle_task[0]);
++	if (t)
++		wake_up_process(t);	/* the foreign kernel's first CPU is idle: let it see the frame now */
++	return NETDEV_TX_OK;
++}
++
++static int fki_net_up(struct net_device *dev) { netif_start_queue(dev); return 0; }
++static int fki_net_down(struct net_device *dev) { netif_stop_queue(dev); return 0; }
++
++static const struct net_device_ops fki_net_ops = {
++	.ndo_open = fki_net_up,
++	.ndo_stop = fki_net_down,
++	.ndo_start_xmit = fki_net_xmit,
++	.ndo_set_mac_address = eth_mac_addr,
++	.ndo_validate_addr = eth_validate_addr,
++};
++
++struct fki_net_io { const void *in; void *out; unsigned long len; long result; };
++
++static void fki_net_send_body(void *p)
++{
++	struct fki_net_io *io = p;
++	struct sk_buff *skb;
++
++	io->result = -ENODEV;
++	if (!fki_netdev || io->len < ETH_HLEN || io->len > ETH_FRAME_LEN + 4)
++		return;
++	skb = netdev_alloc_skb(fki_netdev, io->len + NET_IP_ALIGN);
++	if (!skb) {
++		fki_netdev->stats.rx_dropped++;
++		io->result = -ENOMEM;
++		return;
++	}
++	skb_reserve(skb, NET_IP_ALIGN);
++	skb_put_data(skb, io->in, io->len);
++	skb->protocol = eth_type_trans(skb, fki_netdev);
++	fki_netdev->stats.rx_packets++;
++	fki_netdev->stats.rx_bytes += io->len;
++	local_irq_enable();	/* netif_rx re-enables bottom halves, which must not happen with interrupts off */
++	netif_rx(skb);
++	local_irq_disable();
++	io->result = io->len;
++}
++
++/* The foreign kernel sends one Ethernet frame (header included, no FCS) out of its link: it arrives on xnu0. */
++long fki_net_send(const void *frame, unsigned long len)
++{
++	struct fki_net_io io = { .in = frame, .len = len };
++
++	fki_linux_runs(fki_net_send_body, &io);
++	return io.result;
++}
++EXPORT_SYMBOL(fki_net_send);
++
++static void fki_net_recv_body(void *p)
++{
++	struct fki_net_io *io = p;
++	struct sk_buff *skb = skb_dequeue(&fki_net_rxq);
++
++	io->result = 0;
++	if (!skb)
++		return;
++	if (skb->len > io->len) {
++		io->result = -EMSGSIZE;
++	} else if (skb_copy_bits(skb, 0, io->out, skb->len) == 0) {
++		io->result = skb->len;
++	} else {
++		io->result = -EIO;
++	}
++	dev_consume_skb_any(skb);
++}
++
++/* The next frame Linux sent on xnu0 into buf (at most len bytes): its length, 0 when none is waiting. */
++long fki_net_recv(void *buf, unsigned long len)
++{
++	struct fki_net_io io = { .out = buf, .len = len };
++
++	fki_linux_runs(fki_net_recv_body, &io);
++	return io.result;
++}
++EXPORT_SYMBOL(fki_net_recv);
++
++/* Frames waiting for the foreign kernel. */
++long fki_net_pending(void)
++{
++	return skb_queue_len(&fki_net_rxq);
++}
++EXPORT_SYMBOL(fki_net_pending);
++
++static void fki_free_alt_stacks(void)
++{
++	int cpu;
++
++	for_each_possible_cpu(cpu) {
++		if (fki_alt_stack[cpu])
++			free_pages((unsigned long)fki_alt_stack[cpu], FKI_ALT_STACK_ORDER);
++		fki_alt_stack[cpu] = NULL;
++	}
++}
++
++static int __init fki_init(void)
++{
++	struct net_device *dev;
++	int err, cpu;
++
++	for_each_possible_cpu(cpu) {
++		struct page *pg = alloc_pages(GFP_KERNEL, FKI_ALT_STACK_ORDER);
++
++		if (!pg) {
++			fki_free_alt_stacks();
++			return -ENOMEM;
++		}
++		fki_alt_stack[cpu] = page_address(pg);
++		per_cpu_ptr(&fki_kick_csd, cpu)->func = fki_kick_fn;	/* 5.10: no INIT_CSD */
++		per_cpu_ptr(&fki_kick_csd, cpu)->info = NULL;
++	}
++	skb_queue_head_init(&fki_net_rxq);
++	fki_reserve();
++	err = fki_carve_shm_init();
++	if (err)
++		pr_warn("fki: carve shm init failed (%d)\n", err);
++	err = fki_hostcall_init();
++	if (err)
++		pr_warn("fki: no /dev/xnu-hostcall (%d)\n", err);
++	dev = alloc_etherdev(0);
++	if (!dev)
++		return 0;	/* no link; the rest of fki still works */
++	strscpy(dev->name, "xnu0", IFNAMSIZ);
++	dev->netdev_ops = &fki_net_ops;
++	eth_hw_addr_random(dev);
++	dev->min_mtu = 68;
++	dev->max_mtu = ETH_DATA_LEN;
++	err = register_netdev(dev);
++	if (err) {
++		free_netdev(dev);
++		pr_warn("fki: no xnu0 link (%d)\n", err);
++		return 0;
++	}
++	fki_netdev = dev;
++	return 0;
++}
++
++static void __exit fki_exit(void)
++{
++	fki_hostcall_exit();
++	if (resv_pg && !resv_used)
++		p_cma_release(*p_cma_area, resv_pg, resv_cnt);
++	if (fki_netdev) {
++		unregister_netdev(fki_netdev);
++		free_netdev(fki_netdev);
++		fki_netdev = NULL;
++	}
++	skb_queue_purge(&fki_net_rxq);
++	fki_free_alt_stacks();
++}
++module_init(fki_init);
++module_exit(fki_exit);
++
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("Foreign kernel interface v0 (in-tree form, android12-5.10)");
++
++void *fki_file_open(const char *path, int writable, fki_u64 *size)
++{
++	struct file *f = filp_open(path, (writable ? O_RDWR : O_RDONLY) | O_LARGEFILE, 0);
++
++	if (IS_ERR(f))
++		return NULL;
++	if (size)	/* the mapping's host: a block device's own size (a device node's inode says 0) */
++		*size = i_size_read(f->f_mapping->host);
++	return f;
++}
++EXPORT_SYMBOL(fki_file_open);
++
++#define FKI_FILE_CHUNK (256UL << 10)
++
++static long fki_file_rw_body(void *file, int write, void *buf, unsigned long len, fki_u64 off);
++struct fki_file_args { void *file; int write; void *buf; unsigned long len; fki_u64 off; long ret; };
++static void fki_file_rw_thunk(void *p)
++{
++	struct fki_file_args *a = p;
++	a->ret = fki_file_rw_body(a->file, a->write, a->buf, a->len, a->off);
++}
++
++long fki_file_rw(void *file, int write, void *buf, unsigned long len, fki_u64 off)
++{
++	struct fki_file_args a = { file, write, buf, len, off, -EIO };
++
++	if (!file)
++		return -EBADF;
++	fki_linux_runs(fki_file_rw_thunk, &a);
++	return a.ret;
++}
++EXPORT_SYMBOL(fki_file_rw);
++
++static long fki_file_rw_body(void *file, int write, void *buf, unsigned long len, fki_u64 off)
++{
++	struct file *f = file;
++	unsigned long done = 0;
++	long ret = 0;
++	void *bounce;
++
++	local_irq_enable();
++	preempt_enable();
++	bounce = kvmalloc(min(len, FKI_FILE_CHUNK), GFP_KERNEL);
++	if (!bounce)
++		ret = -ENOMEM;
++	while (bounce && done < len) {
++		unsigned long n = min(len - done, FKI_FILE_CHUNK);
++		loff_t pos = off + done;
++		ssize_t r;
++
++		if (write) {
++			preempt_disable(); local_irq_disable();
++			memcpy(bounce, (char *)buf + done, n);
++			local_irq_enable(); preempt_enable();
++			r = kernel_write(f, bounce, n, &pos);
++		} else {
++			r = kernel_read(f, bounce, n, &pos);
++			if (r > 0) {
++				preempt_disable(); local_irq_disable();
++				memcpy((char *)buf + done, bounce, r);
++				local_irq_enable(); preempt_enable();
++			}
++		}
++		if (r < 0) {
++			ret = r;
++			break;
++		}
++		done += r;
++		if ((unsigned long)r < n)
++			break;
++	}
++	kvfree(bounce);
++	preempt_disable();
++	local_irq_disable();
++	return ret < 0 && !done ? ret : (long)done;
++}
++
++
++
++/* Copy arguments off the foreign stack before allowing Linux to schedule. */
++static void fki_file_sync_thunk(void *p)
++{
++	struct fki_file_args *a = p;
++	struct file *file = a->file;
++	long result;
++
++	local_irq_enable();
++	preempt_enable();
++	result = vfs_fsync(file, 0);
++	preempt_disable();
++	local_irq_disable();
++	a->ret = result;
++}
++
++long fki_file_sync(void *file)
++{
++	struct fki_file_args args = { .file = file, .ret = -EIO };
++
++	if (!file)
++		return -EBADF;
++	fki_linux_runs(fki_file_sync_thunk, &args);
++	return args.ret;
++}
++EXPORT_SYMBOL(fki_file_sync);
++
++long fki_file_pwrite(void *file, const void *buf, unsigned long len, fki_u64 off)
++{
++	loff_t pos = off;
++
++	if (!file)
++		return -EBADF;
++	return kernel_write(file, buf, len, &pos);
++}
++EXPORT_SYMBOL(fki_file_pwrite);
++
++void fki_file_close(void *file)
++{
++	if (file)
++		filp_close(file, NULL);
++}
++EXPORT_SYMBOL(fki_file_close);
+diff --git a/drivers/of/fdt.c b/drivers/of/fdt.c
+--- a/drivers/of/fdt.c
++++ b/drivers/of/fdt.c
+@@ -12,6 +12,7 @@
+ #include <linux/kernel.h>
+ #include <linux/initrd.h>
+ #include <linux/memblock.h>
++#include <linux/fki-boot.h>
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/of_fdt.h>
+@@ -599,6 +600,7 @@
+ 	}
+ 
+ 	of_scan_flat_dt(__fdt_scan_reserved_mem, NULL);
++	fki_reserve_mapped_carve();
+ 	fdt_init_reserved_mem();
+ }
+ 
+diff --git a/include/linux/fki-boot.h b/include/linux/fki-boot.h
+new file mode 100644
+--- /dev/null
++++ b/include/linux/fki-boot.h
+@@ -0,0 +1,13 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _LINUX_FKI_BOOT_H
++#define _LINUX_FKI_BOOT_H
++
++#include <linux/init.h>
++
++#ifdef CONFIG_FKI
++void __init fki_reserve_mapped_carve(void);
++#else
++static inline void fki_reserve_mapped_carve(void) { }
++#endif
++
++#endif
+diff --git a/include/linux/fki.h b/include/linux/fki.h
+new file mode 100644
+--- /dev/null
++++ b/include/linux/fki.h
+@@ -0,0 +1,161 @@
++/* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
++/*
++ * Foreign kernel interface (FKI), version 0.
++ *
++ * The only interface between Linux and a foreign-kernel module. It is
++ * semantic and shaped like a hypervisor interface: plain integer types and
++ * opaque handles, no Linux structure crosses it. A foreign module includes
++ * this header only.
++ */
++#ifndef _LINUX_FKI_H
++#define _LINUX_FKI_H
++
++#define FKI_VERSION 0
++
++#ifndef __KERNEL__
++#include <stdint.h>
++typedef uint64_t fki_u64;
++#else
++#include <linux/types.h>
++typedef u64 fki_u64;
++#endif
++
++/* Physically contiguous memory, mapped contiguously and executable. */
++struct fki_region {
++	void *va;
++	fki_u64 pa;
++	fki_u64 size;
++	void *handle;
++};
++
++/* Pointer authentication keys (each 128 bits: lo, hi). */
++struct fki_pac_keys {
++	fki_u64 ia[2], ib[2], da[2], db[2], ga[2];
++	fki_u64 sctlr_en;	/* SCTLR_EL1 EnIA|EnIB|EnDA|EnDB bits */
++};
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++int fki_version(void);
++void fki_log(const char *s, unsigned long len);
++void fki_log_alert(const char *s, unsigned long len);	/* KERN_ALERT: on the console even when it is quiet */
++int fki_region_alloc(unsigned long size, struct fki_region *r);
++void fki_region_free(struct fki_region *r);
++/* A named blob from the firmware search path. */
++int fki_blob_get(const char *name, const void **data, unsigned long *size, void **handle);
++void fki_blob_put(void *handle);
++/* Enter and leave a foreign context on this CPU: no preemption, no interrupts, foreign PAC keys; the FP/SIMD registers are
++ * the foreign kernel's to use (the current task's state saved first). */
++unsigned long fki_enter(const struct fki_pac_keys *foreign, struct fki_pac_keys *saved);
++void fki_leave(unsigned long cookie, const struct fki_pac_keys *saved);
++/* Swap PAC keys only (caller already in a foreign context): save current into *save, load *load. */
++void fki_pac_swap(const struct fki_pac_keys *load, struct fki_pac_keys *save);
++fki_u64 fki_counter_frequency(void);
++fki_u64 fki_counter(void);
++void fki_random(void *buf, unsigned long len);
++/*
++ * Physically contiguous memory with real physical addresses (for a foreign kernel whose own page tables
++ * the hardware walks). va is a kernel linear-map address (RW, not executable). size rounds up to a power of two.
++ */
++int fki_contig_alloc(unsigned long size, struct fki_region *r);
++void fki_contig_free(struct fki_region *r);
++/*
++ * The top foreign window: the L1 table that Linux's TTBR1 L0 entry for va points to. A foreign kernel may
++ * own L1 entries Linux leaves empty in that table; fki_window_set installs one (then a full TLB flush).
++ */
++int fki_window_l1(unsigned long va, unsigned long long **l1_va, fki_u64 *l1_pa);
++void fki_window_set(unsigned long long *slot, fki_u64 desc);
++/*
++ * Called from inside fki_enter() (preemption and IRQs off): let Linux run (IRQs and preemption on)
++ * until the counter reaches deadline or max_ns pass, or fki_kick_cpu() is called for this CPU, then return with them off
++ * again. Not at all if *wake (when given) is already nonzero: the kicker sets it before kicking.
++ */
++void fki_idle_until(fki_u64 counter_deadline, fki_u64 max_ns, const volatile unsigned int *wake);
++/*
++ * Called from inside fki_enter() while the hosted kernel is busy: let Linux take its pending interrupts and
++ * reschedule if it must (RCU, other tasks on this CPU), then return with IRQs and preemption off again.
++ */
++void fki_yield(void);
++/* The host's wall clock (UTC): seconds and nanoseconds since 1970. */
++void fki_realtime(fki_u64 *sec, fki_u64 *nsec);
++/*
++ * A virtual Ethernet link to Linux (the netdev "xnu0"): send one frame (header included, no FCS); receive the next
++ * frame Linux sent (its length, 0 when none waits); how many frames wait.
++ */
++long fki_net_send(const void *frame, unsigned long len);
++long fki_net_recv(void *buf, unsigned long len);
++long fki_net_pending(void);
++/* Keep the calling task on one CPU (the hosted kernel sees that CPU's MPIDR). */
++int fki_bind_cpu(int cpu);
++/* CPUs: how many are online, and a CPU's MPIDR (from ordinary Linux context) */
++int fki_num_cpus(void);
++int fki_cpu_mpidr(int cpu, fki_u64 *mpidr);
++/* Make the foreign kernel on a CPU look at its pending work: wake its idle call, or interrupt it (interrupts may be off) */
++void fki_kick_cpu(int cpu);
++/*
++ * A helper kernel thread bound to one CPU: fn(arg) runs until it returns or fki_thread_stop() is called;
++ * fn should loop on !fki_thread_should_stop() and sleep with fki_msleep().
++ */
++void *fki_thread_start(int (*fn)(void *), void *arg, int cpu, const char *name);
++void fki_thread_stop(void *thread);
++int fki_thread_should_stop(void);
++/* In a helper thread: sleep until *flag is non-zero or the thread is told to stop; fki_thread_wake() wakes it (callable
++ * with interrupts off, after setting the flag) */
++void fki_thread_wait(const volatile unsigned long *flag);
++void fki_thread_wake(void *thread);
++void fki_msleep(unsigned int ms);
++/*
++ * Foreign kernel faults: a kernel-mode data or instruction abort whose address or faulting pc is in [lo, hi) is offered
++ * to handler (far, esr, the faulting registers) before Linux's own handling; handler returns 0 when the exception should
++ * return (the faulting instruction runs again, or wherever fki_regs_set_pc points it), nonzero to let Linux handle it as
++ * usual. One registration at a time.
++ */
++unsigned long fki_regs_pc(void *regs);
++unsigned long fki_regs_lr(void *regs);
++unsigned long fki_regs_pstate(void *regs);	/* the interrupted PSTATE (SPSR) */
++void fki_regs_set_pc(void *regs, unsigned long pc);
++void fki_regs_set_reg(void *regs, unsigned int n, unsigned long v);	/* x0..x30 */
++unsigned long fki_regs_reg(void *regs, unsigned int n);			/* x0..x30 */
++int fki_fault_register(unsigned long lo, unsigned long hi, int (*handler)(unsigned long far, unsigned long esr, void *regs));
++void fki_fault_unregister(void);
++/* Read 8 bytes of RAM by physical address (debugging: walking a foreign page table). */
++fki_u64 fki_phys_peek(fki_u64 pa);
++/*
++ * A host file as backing store (a foreign block device's image). fki_file_open is called from ordinary Linux context
++ * and returns an opaque handle (NULL on failure) and the file's size. fki_file_rw is called from inside fki_enter():
++ * it lets Linux run (IRQs and preemption on) for the I/O, copies through a Linux bounce buffer to or from buf
++ * (with IRQs off again), and returns the bytes moved or a negative errno.
++ */
++void *fki_file_open(const char *path, int writable, fki_u64 *size);
++long fki_file_rw(void *file, int write, void *buf, unsigned long len, fki_u64 off);
++/* Flush a hosted file to stable storage, or return a negative Linux errno. */
++long fki_file_sync(void *file);
++void fki_file_close(void *file);
++/* Write to a host file from ordinary Linux context (a host thread, not inside fki_enter()); bytes written or -errno. */
++long fki_file_pwrite(void *file, const void *buf, unsigned long len, fki_u64 off);
++/*
++ * A host call (from inside fki_enter()): len bytes at req to the Linux service reading /dev/xnu-hostcall, its reply into
++ * reply (at most max bytes). Returns the reply's length or a negative errno (-ETIMEDOUT: no service answered).
++ */
++long fki_hostcall(const void *req, unsigned long len, void *reply, unsigned long max);
++#ifdef __cplusplus
++}
++#endif
++
++/* The top foreign window (L1 entries 384-495 of TTBR1's top 512 GiB): XNU's VM_MIN/MAX_KERNEL_ADDRESS. */
++#define FKI_WINDOW_LO 0xffffffe000000000UL
++#define FKI_WINDOW_HI 0xfffffffc00000000UL
++
++#if defined(__KERNEL__) && !defined(__ASSEMBLY__)
++struct pt_regs;
++#ifdef CONFIG_FKI
++/* Called by arch/arm64: true when the foreign kernel's handler took the exception. */
++bool fki_kernel_fault(unsigned long far, unsigned int esr, struct pt_regs *regs);
++bool fki_kernel_die(struct pt_regs *regs, int err);
++#else
++static inline bool fki_kernel_fault(unsigned long far, unsigned int esr, struct pt_regs *regs) { return false; }
++static inline bool fki_kernel_die(struct pt_regs *regs, int err) { return false; }
++#endif
++#endif
++#endif
