@@ -80,7 +80,7 @@
 
 ### 内核补丁及远端核对
 
-已补发 [Android FKI 5.10.272 补丁](../source/android-kernel/yudi-fki-gki-5.10.272.patch)。基座锁定为公开 yudi GKI 的 `7737c7f646063a874016b6fc04828d89befff904`。源码回放校验的 20 个文件与留存 FKI 构建树一致。板级镜像与基线实机的完整重建仍待验证。 [构建和安装入口](KERNEL.md)
+Android FKI 补丁已发布到 [独立内核仓库的预发布](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases/tag/yudi-fki-5.10.272-pre.1)。以公开 yudi GKI 的 `7737c7f646063a874016b6fc04828d89befff904` 为基座，20 个改动文件已逐字节核对。板级镜像与基线实机的完整重建仍待验证。 [内核入口](KERNEL.md)
 
 分别记录 FKI 基座、板级配置、XNU 宿主模块、`yudi_dma16` 和厂商 KGSL 的来源、提交或源码清单、配置摘要、构建标识及有序补丁。远端默认分支、已有本地远端跟踪引用和当时构建的实际工作树是三项独立证据。发布前用对应的公开基座比对源码与配置，再重建同架构产物，保存差异摘要。当前可确认现役内核版本和上述已归档的模块 Build ID。内核维护工作树的 `pad6max` 提交和当时的远端引用均为 `7737c7f646063a874016b6fc04828d89befff904`，本地有工具脚本改动。Droidspaces 编排 `main` 本地和远端同为 `65f28534fe2c672ad41d1a7261f84d9c560be1df`，本地有镜像配置改动。实际 FKI 内核源码、嵌套配置及外部模块是独立输入，需各自对应到编译产物。
 
