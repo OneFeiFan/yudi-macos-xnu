@@ -92,6 +92,10 @@ adb shell sha256sum /data/local/tmp/yudi-macos-preview/yudi-work-disk.raw
 3. 按 [Magisk 接入步骤](MAGISK.md) 将匹配启动器放进版本目录、生成 `active.conf` 并核对摘要。
 4. 打开 Anland，使显示界面和 Surface 就绪，再到 Magisk 的 `Yudi macOS Launcher` 卡片点「操作」。首启时核对 Anland 是否出现 macOS 登录界面，以及 Android 侧 `/sys/module/xnu` 是否存在。Action 的实机端到端接入尚待验收，项目基线使用已配好的设备启动器。
 
+### 首次登录和解锁
+
+用本教程的 Tart macOS 基础盘新建访客时，默认用户名和锁屏密码都是 `admin`。如果从已有工作盘或备份恢复，使用该账户在盘上保存的密码。 [Tart 27.2 基础镜像配置](https://github.com/cirruslabs/macos-image-templates/blob/main/templates/vanilla-golden-gate.pkr.hcl)
+
 ## 升级与恢复
 
 先从 macOS 正常关机，再备份工作盘和对应的启动包、Android 内核、配置与 SHA-256。更新组件时用新的版本目录和独立工作盘，保留旧目录。回退时让 `active.conf` 指回旧启动器，并使用与旧运行包配套的盘。Magisk 模块的安装与启动动作本身不刷写分区。 [验证记录](VALIDATION.md) · [已知缺陷](RELEASE-NOTES.md)
