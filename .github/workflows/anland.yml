@@ -2,7 +2,7 @@ name: Build patched Anland Android app
 
 on:
   push:
-    branches: [codex/source-preview]
+    branches: [main]
     paths:
       - 'source/anland/**'
       - '.github/workflows/anland.yml'

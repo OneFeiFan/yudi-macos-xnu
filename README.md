@@ -4,7 +4,7 @@
 
 ## 构建
 
-[电脑生成基础盘](docs/BUILD-IMAGE.md) · [平板安装](docs/INSTALL.md) · [yudi FKI 内核](docs/KERNEL.md) · [源码目录](source/README.md) · [上游与致谢](docs/UPSTREAMS.md)
+[下载镜像并生成基础盘](docs/BUILD-IMAGE.md) · [平板安装](docs/INSTALL.md) · [yudi FKI 内核](docs/KERNEL.md) · [源码目录](source/README.md) · [上游与致谢](docs/UPSTREAMS.md)
 
 - GitHub Actions 的 **Build public components** 在 Linux 上交叉编译 Arm64 Anland 守护进程，生成 Magisk 手动启动模块。它们是本仓当前可从源码构建的产物。Anland Android App 有单独的源码构建流程。设备内核、宿主渲染器、显示桥和访客渲染库的完整干净构建仍在整理。
 - 在 Linux 或 WSL2 上手动运行镜像脚本，它会从公开的 Tart OCI 来源下载并校验锁定的层。`--inputs` 是本机缓存目录。出厂 Android 还需要安装与固件匹配的 yudi FKI 内核，并为基础盘配好启动包和访客组件。

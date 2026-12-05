@@ -1,6 +1,6 @@
 # 在电脑上生成 macOS 27.2 基础盘
 
-构建脚本按仓库锁定的摘要从公开的 Tart OCI 仓库下载 66 个镜像层，然后解包和校验 GPT、APFS。只需指定缓存位置和输出位置。构建机可以用 Ubuntu 或 WSL2，不需要事先下载一整张 macOS 镜像。
+原始镜像是 Cirrus Labs 发布的公开 Tart 镜像 `ghcr.io/cirruslabs/macos-golden-gate-vanilla:27.2`，对应 macOS 构建号 `26B123`。它在上游以 OCI 镜像层提供。Linux 或 WSL2 可直接按下面的步骤下载固定的 66 层，再把它们转换成 `disk.raw`。 [上游镜像下载页](https://github.com/cirruslabs/macos-image-templates/pkgs/container/macos-golden-gate-vanilla)
 
 ## 1. 准备构建环境
 
@@ -18,27 +18,36 @@ python3 -m pip install dissect.hypervisor
 
 从 ORAS 官方发行页安装 Linux 版本，按电脑架构选择 `amd64` 或 `arm64`，让 `oras version` 在同一个终端可用。 [ORAS 安装说明](https://oras.land/docs/installation/)
 
-## 2. 执行仓库里的构建脚本
+## 2. 下载原始镜像
+
+在上一节的仓库根目录执行。这个命令只下载和校验，下载中断后可用同一条命令继续。
 
 ```sh
 build_dir="$HOME/yudi-build"
 mkdir -p "$build_dir"
-python3 tools/build.py image --download \
+python3 tools/build.py image --download --check-only \
   --inputs "$build_dir/cache" \
   --output "$build_dir/base-26B123"
 ```
 
-`--inputs` 是下载缓存目录。脚本会创建它，复用已有且校验通过的层。`--output` 必须是一个尚不存在的目录，它的父目录必须已存在。下载中断后可以继续用原缓存和新输出目录。如果某一个缓存层校验失败，移开报错指明的那个文件，再执行同一命令。
+镜像层保存在 `$HOME/yudi-build/cache/layers/`，合计约 29.93 GB。`--check-only` 不生成输出盘，但工具仍会预检后续装配所需的空间。下载成功时会显示 `Input check passed: 66 layers matched size and SHA-256`。脚本使用已锁定的每层摘要，避免镜像标签更新改变这次的输入。 [固定镜像来源](../vendor/macos27/NOTICE)
 
-构建成功时会打印 `Verified GPT/APFS base disk`，输出为 `$HOME/yudi-build/base-26B123/disk.raw`，逻辑大小为 50 GB。可以在电脑上记下摘要，供复制后核对。
+## 3. 从下载缓存生成基础盘
+
+下载完成后，在相同终端运行：
 
 ```sh
-sha256sum "$HOME/yudi-build/base-26B123/disk.raw"
+python3 tools/build.py image \
+  --inputs "$build_dir/cache" \
+  --output "$build_dir/base-26B123"
+sha256sum "$build_dir/base-26B123/disk.raw"
 ```
 
-已有全部 66 层并且只想核对缓存时，使用 `python3 tools/build.py image --check-only --inputs "$build_dir/cache" --output "$build_dir/check-26B123"`。缓存的下载摘要和大小由仓库锁定。 [固定镜像来源](../vendor/macos27/NOTICE)
+`--inputs` 指向上一节的缓存。`--output` 是新目录，父目录必须已存在。如果想一步完成下载和转换，把 `--download` 加到本节的构建命令。脚本会复用已有且校验通过的层。某一缓存层校验失败时，先移开报错指定的文件，再运行下载命令。
 
-## 3. 接到平板启动流程
+看到 `Verified GPT/APFS base disk` 后，就可以在 `$HOME/yudi-build/base-26B123/disk.raw` 找到约 50 GB 的基础盘。项目目前没有可直接下载的 yudi `disk.raw`，上游提供的是 Tart 镜像。
+
+## 4. 接到平板启动流程
 
 `disk.raw` 是基础盘。接下来按安装手册把对应的访客组件装到一份工作盘，再和 yudi 专用 Android FKI 内核及启动包一起准备。 [平板安装手册](INSTALL.md)
 
