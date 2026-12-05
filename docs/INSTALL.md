@@ -25,15 +25,15 @@
    ```
 
 2. 备份 Android 用户数据，并保留与当前固件和槽位匹配的原厂 `boot.img` 及恢复途径。锁定设备需要按小米的设备解锁流程办理。解锁 bootloader 会清除用户数据。 [AOSP 解锁行为](https://source.android.com/docs/core/architecture/bootloader/locking_unlocking)
-3. 用项目的 FKI 补丁构建内核，或从维护者取得已确认与自己的 Android 固件匹配、带有 SHA-256 的 yudi FKI boot 镜像。普通 Pad 6 Max GKI 内核还需应用 FKI 补丁。用下面链接的构建手册准备，并在写入前核对镜像版本与机型。此预览没有可供所有固件直接刷入的 boot 镜像。 [FKI 源码与构建](KERNEL.md)
-4. 使用匹配镜像的设备安装流程。已确认固件支持临时启动时，可用下面方式先验证镜像，随后回到 Android 检查 FKI。永久刷入前须有该固件与槽位的明确配方。临时启动本身不会替你写入 boot 分区。
+3. 如果设备是 `yudi` 且固件版本为 `OS3.0.306.4.WMHCNXM`，从 [内核预发布](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases/tag/yudi-fki-5.10.272-pre.1) 下载 FKI9 `boot.img` 和 `SHA256SUMS`。在电脑上运行 `sha256sum --check SHA256SUMS`，确认返回 `OK`。镜像包含 KernelSU。其他固件组合请使用与自身固件匹配的构建。 [下载和校验命令](KERNEL.md#下载实机对应的-android-boot-镜像)
+4. 在已解锁且固件支持临时启动的设备上，先用下面的命令试启动。确认 `fastboot getvar product` 显示 `yudi`，记下 `current-slot`。临时启动不会写 boot 分区。
 
    ```sh
    adb reboot bootloader
    fastboot devices
    fastboot getvar product
    fastboot getvar current-slot
-   fastboot boot ./yudi-fki-boot.img
+   fastboot boot ./yudi-5.10.272-fki9-carve7424-shm1024-ksu-boot.img
    ```
 
 5. Android 正常启动后检查版本、root 和 FKI。`/proc/config.gz` 只在内核暴露构建配置时存在，缺失时对照该 boot 镜像的构建配置和模块 ABI。
@@ -44,6 +44,15 @@
    adb shell su -c 'zcat /proc/config.gz | grep "^CONFIG_FKI=y$"'
    adb shell cat /proc/cmdline
    ```
+
+临时启动并完成上述检查后，如需永久安装，回到 fastboot，只写已确认的活动槽。下例对应活动槽 `a`。如果实际显示 `b`，将命令里的 `a` 改为 `b`。在开始前要已有同固件、同槽位的原厂 boot 备份。
+
+```sh
+adb reboot bootloader
+fastboot getvar current-slot
+fastboot --slot=a flash boot ./yudi-5.10.272-fki9-carve7424-shm1024-ksu-boot.img
+fastboot reboot
+```
 
 如果 Android 无法启动，回到 fastboot，并用之前保存的匹配镜像和槽位恢复。归档中的早期 `6400 MiB` 配方对应另一轮实验，请按当前启动包记录配对。
 

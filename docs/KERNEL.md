@@ -2,9 +2,27 @@
 
 早期组合验收使用小米 Pad 6 Max `yudi`、Android 16 和 Linux 5.10.272。Android 内核需要内置 `CONFIG_FKI=y`，并为 XNU 访客划出专用内存。`xnu.ko`、`yudi_dma16.ko` 和原厂 KGSL 必须与 Android 内核 ABI 匹配。
 
+## 下载实机对应的 Android boot 镜像
+
+预发布提供实机当前启动槽逐字节核对过的 FKI9 boot 镜像。核对的环境为小米 Pad 6 Max 14、设备代号 `yudi`、HyperOS `OS3.0.306.4.WMHCNXM`、Linux `5.10.272`。这份镜像包含 KernelSU ramdisk。它的命令行使用 `mem=8G`、`fki.carve_mb=7424` 与 `fki.carve_shm_mb=1024`。
+
+[预发布](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases/tag/yudi-fki-5.10.272-pre.1) · [下载 Android boot 镜像](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases/download/yudi-fki-5.10.272-pre.1/yudi-5.10.272-fki9-carve7424-shm1024-ksu-boot.img) · [下载 SHA256SUMS](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases/download/yudi-fki-5.10.272-pre.1/SHA256SUMS)
+
+也可在电脑上用命令下载和校验：
+
+```sh
+mkdir -p yudi-fki9-download
+cd yudi-fki9-download
+curl --fail --location --remote-name 'https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases/download/yudi-fki-5.10.272-pre.1/yudi-5.10.272-fki9-carve7424-shm1024-ksu-boot.img'
+curl --fail --location --remote-name 'https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases/download/yudi-fki-5.10.272-pre.1/SHA256SUMS'
+sha256sum --check SHA256SUMS
+```
+
+请先确认自己的机型和固件一致，再按 [平板安装与恢复](INSTALL.md#1-安装-yudi-专用-android-内核) 做备份、试启动和安装。
+
 ## 下载并应用 FKI 补丁
 
-[内核预发布](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases/tag/yudi-fki-5.10.272-pre.1)与[补丁下载](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases/download/yudi-fki-5.10.272-pre.1/yudi-fki-gki-5.10.272.patch)均在独立的 yudi 内核仓库。标签建立在公开内核基座 `7737c7f646063a874016b6fc04828d89befff904` 上，只增加补丁文件。下载标签后执行：
+[内核补丁](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/blob/yudi-fki-5.10.272-pre.1/patches/yudi-fki-gki-5.10.272.patch)在独立 yudi 内核仓库。标签建立在公开内核基座 `7737c7f646063a874016b6fc04828d89befff904` 上，只增加补丁文件。下载标签后执行：
 
 ```sh
 git clone --branch yudi-fki-5.10.272-pre.1 \
@@ -18,4 +36,4 @@ git apply --directory=source patches/yudi-fki-gki-5.10.272.patch
 
 将应用补丁后的 `source/` 放入匹配的 ACK 构建环境，作为 `common/`。复用基座的 `build/`、`prebuilts/` 和 KMI 配方，再按内核仓库的说明执行构建。预发布补丁应用后的 20 个文件已逐字节与留存 FKI 构建树核对。 [固定基座的编译说明](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/blob/7737c7f646063a874016b6fc04828d89befff904/docs/building.md)
 
-刷入平板前仍要得到与自己的 Android 固件、ramdisk、槽位和外部模块配套的 boot 镜像。预发布下载的是补丁。 [平板安装与回滚](INSTALL.md) · [项目基线清单](SOURCE-MANIFEST.md)
+自行构建时，boot 镜像仍须与自己的 Android 固件、ramdisk、槽位和外部模块配对。公开补丁与上面的实机归档镜像之间的逐字节重建仍待验证。 [平板安装与回滚](INSTALL.md) · [项目基线清单](SOURCE-MANIFEST.md)
