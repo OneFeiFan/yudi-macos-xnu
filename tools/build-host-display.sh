@@ -25,5 +25,13 @@ bridge="$root/source/graphics/display-bridge"
 cc -O2 -pthread -I"$bridge" -I"$work/anland/libdisplay_producer" -I"$work/anland/common" \
     "$bridge/mac-anland-fixed-shared.c" "$bridge/display_gpu.c" -L"$work/producer" \
     -ldisplay_producer -lvulkan -lm -o "$work/display-bridge"
+# Use the virtgpu UAPI shipped with this renderer. Distro libdrm may predate context-init.
+mkdir -p "$work/include/virgl" "$work/include/drm"
+cp src/virglrenderer.h "$work/include/virgl/"
+cp src/drm/drm-uapi/{drm.h,drm_mode.h,virtgpu_drm.h} "$work/include/drm/"
+cc -O2 -pthread -I"$work/include" -I"$(pkg-config --variable=includedir libdrm)/libdrm" \
+    -I"$host" -I"$bridge" "$host/vgpu_daemon.c" "$bridge/display_gpu.c" \
+    -L"$work/renderer/src" -lvirglrenderer -lvulkan -o "$work/vgpu-daemon-m2v-fence"
+install -m755 "$work/vgpu-daemon-m2v-fence" "$out/"
 install -m755 "$work/display-bridge" "$work/producer/libdisplay_producer.so" "$out/"
 install -m755 "$work/renderer/src/libvirglrenderer.so.1.7.7" "$out/libvirglrenderer.so.1"

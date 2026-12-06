@@ -28,10 +28,14 @@ git clone https://github.com/Droid-VM/virglrenderer.git out/upstream/virglrender
 bash tools/build-host-display.sh out/upstream/anland out/upstream/virglrenderer out/display
 ```
 
-脚本按提交号导出固定版本，叠加本仓库的 KGSL 和显示桥源码。产物为 `display-bridge`、`libdisplay_producer.so` 和 `libvirglrenderer.so.1`。
+脚本按提交号导出固定版本，叠加本仓库的 KGSL 和显示桥源码。产物为 `display-bridge`、`libdisplay_producer.so`、`libvirglrenderer.so.1` 和 `vgpu-daemon-m2v-fence`。这四个文件应配套部署。[宿主构建脚本](../tools/build-host-display.sh)
 
-## 当前安装缺口
+## 已恢复的宿主接口
 
-`vgpu_daemon.c` 编译后的对象需要链接 `gpu_display_import_render_source`、`gpu_display_render_source` 和 `gpu_display_drop_render_source`。宿主头文件声明了这三个函数，公开的显示桥实现缺少对应定义。早期实机交付记录显示链接时复用了 `display_gpu.o`。现有头文件位于 [host/display_gpu.h](../source/graphics/host/display_gpu.h)，已公开的实现位于 [display-bridge/display_gpu.c](../source/graphics/display-bridge/display_gpu.c)。要从源码重建同一守护进程，需要补齐这个对象对应的源码，并核对导入、同步和释放行为。
+守护进程现在直接编译 [display_gpu.c](../source/graphics/display-bridge/display_gpu.c)。实机 Adreno 725 用一块独立 DMA-BUF 写入四种颜色，10,240 个像素全部匹配，完成栅栏已触发，导入的图像已释放。此测试只覆盖宿主端。
+
+可选的写入诊断接受当前客户端已登记的资源句柄（32 位），通过资源导出的 DMA-BUF 写入。旧版诊断发送页列表会收到参数错误。普通桌面呈现沿用共享帧路径。
+
+## 访客启动条件
 
 工作盘只提供磁盘内容。设备启动器还需要版本配对的内核集合（`kc.bin`）、`trustcache.bin`、卷标识和访客图形组件。12 月 7 日从备份恢复了 50,000,000,000 字节的工作盘，候选 Android 内核进入系统，DMA16 与 scanout 模块加载成功。macOS 桌面的验收仍待完成。[安装与配套文件](INSTALL.md)

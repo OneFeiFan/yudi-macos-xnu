@@ -1,6 +1,6 @@
 # Yudi macOS 开发预览
 
-在小米 Pad 6 Max 14（`yudi`）上运行 macOS 27.2。已配置好的实机曾完成 Safari、多窗口、4K 视频和锁屏解锁组合测试。**从干净检出安装到桌面，目前卡在宿主图形守护进程的链接阶段。** 开始安装前，请确认手头有与工作盘配对的启动包。[实机验证记录](docs/VERIFIED-GRAPHICS-20261206.md) · [干净构建记录](docs/BUILD-RUNTIME.md)
+在小米 Pad 6 Max 14（`yudi`）上运行 macOS 27.2。已配置好的实机曾完成 Safari、多窗口、4K 视频和锁屏解锁组合测试。宿主图形守护进程已可从源码构建。恢复盘启动后的桌面验收仍待完成。 开始安装前，请确认手头有与工作盘配对的启动包。[实机验证记录](docs/VERIFIED-GRAPHICS-20261206.md) · [干净构建记录](docs/BUILD-RUNTIME.md)
 
 ## 从哪里开始
 
@@ -19,8 +19,8 @@
 | Anland 守护进程、Magisk 启动模块 | WSL2 本地构建成功 |
 | Anland Android APK | GitHub Actions 构建成功，产物需要签名 |
 | DMA16、scanout、XNU 宿主模块 | 三个 `.ko` 构建成功，前两个已在临时启动的 FKI 内核上加载 |
-| ARM64 Linux 宿主显示组件 | 显示桥、producer 库和 KGSL 渲染库编译成功 |
-| 宿主图形守护进程、访客启动包 | 守护进程链接缺少三个函数，工作盘还需配套 KC、trust cache 和访客组件 |
+| ARM64 Linux 宿主显示组件 | 显示桥、producer 库、KGSL 渲染库和图形守护进程编译成功 |
+| 访客启动包 | 工作盘需要配套 KC、trust cache 和访客组件。当前复现已运行至 WindowServer，仍待确认可用桌面 |
 
 在 Linux 或 WSL2 的仓库根目录执行以下命令，会生成 `out/anland-daemon-linux-arm64.tar.gz` 和 `out/yudi-macos-magisk.zip`。需要 Python 3、POSIX shell 和 `aarch64-linux-gnu-gcc`。
 
