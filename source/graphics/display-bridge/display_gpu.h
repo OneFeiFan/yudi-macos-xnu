@@ -24,3 +24,7 @@ int gpu_display_present_shared(struct gpu_display *, unsigned, unsigned);
 bool gpu_display_release_direct(struct gpu_display *, unsigned);
 bool gpu_display_import_direct(struct gpu_display *, unsigned, const anland_device_fb_t *);
 int gpu_display_present_direct(struct gpu_display *, unsigned, unsigned);
+
+bool gpu_display_import_render_source(struct gpu_display *, unsigned, const anland_device_fb_t *);
+int gpu_display_render_source(struct gpu_display *, unsigned, const uint8_t rgb[4][3]);
+bool gpu_display_drop_render_source(struct gpu_display *, unsigned);

@@ -11,25 +11,30 @@ static int probe_surface(const struct xnudrm_hdr *request, const uint8_t *payloa
     if (!getenv("YUDI_IOSURFACE_PROBE") || socket_mode)
         return -ENOTTY;
     if (!request->client || request->client >= MAX_CLIENTS || !clients[request->client].used ||
-        request->arg0 >= 16 || request->payload_len != YUDI_SURFACE_GROUPS * sizeof(uint64_t))
+        request->arg0 >= 16 || request->payload_len != sizeof(uint32_t))
+        return -EINVAL;
+
+    /* Accept only a live resource registered to this client. A page list cannot
+     * establish ownership of the pixels that the diagnostic is about to write. */
+    uint32_t handle;
+    memcpy(&handle, payload, sizeof(handle));
+    const struct res *resource = res_of(handle);
+    if (!resource || resource->client != request->client ||
+        resource->size < YUDI_SURFACE_BYTES || resource->size > 4U * 1024U * 1024U)
         return -EINVAL;
 
     if (!probe_gpu)
         probe_gpu = gpu_display_create(YUDI_SURFACE_WIDTH, YUDI_SURFACE_HEIGHT, true);
     if (!probe_gpu)
         return -ENODEV;
-
-    int fb = open("/dev/xnufb", O_RDONLY | O_CLOEXEC);
-    if (fb < 0)
-        return -errno;
-    const struct yudi_surface_export export = {
-        .positions = (uintptr_t)payload, .count = YUDI_SURFACE_GROUPS,
-    };
-    int owned = ioctl(fb, YUDI_SURFACE_EXPORT, &export);
-    const int export_error = errno;
-    close(fb);
-    if (owned < 0)
-        return -export_error;
+    uint32_t type = 0;
+    int owned = -1;
+    if (virgl_renderer_resource_export_blob(handle, &type, &owned) ||
+        type != VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF || owned < 0) {
+        if (owned >= 0)
+            close(owned);
+        return -EINVAL;
+    }
 
     const anland_device_fb_t pixels = {
         .fd = owned, .width = YUDI_SURFACE_WIDTH, .height = YUDI_SURFACE_HEIGHT,

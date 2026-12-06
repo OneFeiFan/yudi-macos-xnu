@@ -19,6 +19,7 @@ struct image {
     VkImage handle;
     VkDeviceMemory memory;
     VkExtent3D size;
+    VkImageUsageFlags usage;
 };
 
 struct gpu_display {
@@ -303,6 +304,7 @@ static bool import_image(struct gpu_display *gpu, struct image *target,
         fb->height > supported.imageFormatProperties.maxExtent.height)
         return false;
 
+    target->usage = usage;
     target->size = (VkExtent3D){fb->width, fb->height, 1};
     const VkSubresourceLayout plane = {.offset = fb->offset, .rowPitch = fb->stride};
     const VkImageDrmFormatModifierExplicitCreateInfoEXT modifier = {
@@ -384,20 +386,33 @@ static void image_barrier(struct gpu_display *gpu, const struct image *image,
     vkCmdPipelineBarrier(gpu->cmd, begin, end, 0, 0, NULL, 0, NULL, 1, &barrier);
 }
 
-static int present(struct gpu_display *gpu, unsigned index, const uint8_t *source,
-                   const struct image *shared, bool clear_only)
+static int present_to(struct gpu_display *gpu, const struct image *target, const uint8_t *source,
+                      const struct image *shared, bool clear_only, const uint8_t rgb[4][3])
 {
-    if (index >= ANLAND_DEVICE_MAX_BUFS || !gpu->dest[index].handle ||
-        (!clear_only && !shared && !source && !gpu->have_source) || !gpu_display_wait(gpu))
+    const bool upload = source || rgb;
+    if (!target->handle || (!clear_only && !shared && !upload && !gpu->have_source) ||
+        !gpu_display_wait(gpu))
         return -1;
-    const struct image *target = &gpu->dest[index];
     const struct image *input = shared ? shared : &gpu->source;
     const VkExtent3D from = input->size;
     const VkExtent3D to = target->size;
     const struct display_viewport viewport = clear_only ? (struct display_viewport){0} :
         display_viewport(from.width, from.height, to.width, to.height);
-    if (source) {
-        memcpy(gpu->mapped, source, (size_t)from.width * from.height * 4);
+    if (upload) {
+        if (rgb) {
+            uint8_t *pixel = gpu->mapped;
+            for (uint32_t y = 0; y < from.height; ++y) {
+                for (uint32_t x = 0; x < from.width; ++x) {
+                    unsigned quadrant = (y >= from.height / 2) * 2 + (x >= from.width / 2);
+                    *pixel++ = rgb[quadrant][2];
+                    *pixel++ = rgb[quadrant][1];
+                    *pixel++ = rgb[quadrant][0];
+                    *pixel++ = 255;
+                }
+            }
+        } else {
+            memcpy(gpu->mapped, source, (size_t)from.width * from.height * 4);
+        }
         const VkMappedMemoryRange range = {
             .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory = gpu->upload_memory,
             .size = VK_WHOLE_SIZE,
@@ -421,7 +436,7 @@ static int present(struct gpu_display *gpu, unsigned index, const uint8_t *sourc
     const VkImageLayout src_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     const VkImageLayout dst_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     const VkImageSubresourceLayers color = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1};
-    if (source) {
+    if (upload) {
         image_barrier(gpu, &gpu->source, gpu->have_source ? src_layout : VK_IMAGE_LAYOUT_UNDEFINED,
                       dst_layout, ignored, ignored, gpu->have_source ? read : 0, write,
                       gpu->have_source ? transfer : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, transfer);
@@ -489,6 +504,47 @@ static int present(struct gpu_display *gpu, unsigned index, const uint8_t *sourc
     return fd;
 }
 
+static int present(struct gpu_display *gpu, unsigned output, const uint8_t *source,
+                   const struct image *shared, bool clear_only)
+{
+    if (output >= ANLAND_DEVICE_MAX_BUFS)
+        return -1;
+    return present_to(gpu, &gpu->dest[output], source, shared, clear_only, NULL);
+}
+
+bool gpu_display_drop_render_source(struct gpu_display *gpu, unsigned index)
+{
+    if (!gpu || index >= YUDI_SCANOUT_SLOTS || !gpu_display_wait(gpu))
+        return false;
+    release_image(gpu, &gpu->shared[index]);
+    return true;
+}
+
+bool gpu_display_import_render_source(struct gpu_display *gpu, unsigned index,
+                                      const anland_device_fb_t *fb)
+{
+    if (!gpu || !fb || fb->width != gpu->source.size.width ||
+        fb->height != gpu->source.size.height || !gpu_display_drop_render_source(gpu, index))
+        return false;
+    struct image *target = &gpu->shared[index];
+    if (import_image(gpu, target, index, fb, VK_IMAGE_USAGE_TRANSFER_DST_BIT))
+        return true;
+    release_image(gpu, target);
+    return false;
+}
+
+int gpu_display_render_source(struct gpu_display *gpu, unsigned index, const uint8_t rgb[4][3])
+{
+    if (!gpu || !rgb || index >= YUDI_SCANOUT_SLOTS ||
+        !(gpu->shared[index].usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT))
+        return -1;
+    if (!gpu->source.handle && !build_source(gpu, gpu->source.size.width, gpu->source.size.height))
+        return -1;
+    if (!gpu->mapped)
+        return -1;
+    return present_to(gpu, &gpu->shared[index], NULL, NULL, false, rgb);
+}
+
 int gpu_display_clear_target(struct gpu_display *gpu, unsigned output)
 {
     return present(gpu, output, NULL, NULL, true);
@@ -503,7 +559,8 @@ int gpu_display_present(struct gpu_display *gpu, unsigned output, const uint8_t 
 
 int gpu_display_present_shared(struct gpu_display *gpu, unsigned output, unsigned source)
 {
-    if (source >= YUDI_SCANOUT_SLOTS || !gpu->shared[source].handle)
+    if (source >= YUDI_SCANOUT_SLOTS || !(gpu->shared[source].usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ||
+        !gpu->shared[source].handle)
         return -1;
     return present(gpu, output, NULL, &gpu->shared[source], false);
 }
