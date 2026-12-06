@@ -10,6 +10,8 @@
 
 实测内核的启动参数包含 `mem=8G`、`fki.carve_mb=7424`。其中 7,424 MiB 是 FKI 预留区，Android 实报总 RAM 约 7.54 GiB。这些是已验收配置，最低内存要求仍待测。 [小米官方规格](https://www.mi.com/xiaomi-pad-6-max/specs)
 
+电脑同时连着多台 Android 设备时，先运行 `adb devices -l`。把当前终端的 `ANDROID_SERIAL` 设为 yudi 的实际序列号，用 `adb shell getprop ro.product.device` 确认输出为 `yudi`。Linux / WSL 使用 `export ANDROID_SERIAL=实际序列号`，PowerShell 使用 `$env:ANDROID_SERIAL="实际序列号"`。
+
 ## 1. 安装 yudi 专用 Android 内核
 
 **原厂 Android 内核无法直接启动这套 macOS。** 需要启用内置 `CONFIG_FKI=y` 的 yudi 5.10.272 构建，以及和该内核 ABI 匹配的 `xnu.ko`、`yudi_dma16.ko` 与原厂 `msm_kgsl.ko`。
@@ -58,7 +60,29 @@ fastboot reboot
 
 ## 2. 生成基础盘，准备设备启动包
 
-在电脑上按[镜像下载与基础盘教程](BUILD-IMAGE.md)从公开 Tart 仓库下载原始镜像，并生成 `disk.raw`。保留这张基础盘，再复制一份作为可写工作盘。只复制到设备上还不能启动 macOS，启动前要准备好以下同一版本的文件。
+### 从已有冷备份恢复工作盘
+
+已有停止访客后保存的工作盘和 SHA-256 清单时，可直接从备份恢复。以下命令适用于 gzip 格式，在存放备份的机器上用 shell 执行。先进入备份目录，将两个文件名替换成实际名称。本项目实机备份解压后需要 50,000,000,000 字节，请在可写且空间足够的卷上创建工作目录。
+
+```sh
+(
+  set -eu
+  umask 077
+  archive=work-disk.img.gz
+  checksum=work-disk.img.gz.sha256
+  sha256sum -c "$checksum"
+  workdir=$(mktemp -d ./yudi-work.XXXXXX)
+  gzip -dc "$archive" > "$workdir/disk.img.partial"
+  mv "$workdir/disk.img.partial" "$workdir/disk.img"
+  wc -c "$workdir/disk.img"
+)
+```
+
+校验清单中的文件名应与归档相同，校验值取自制作备份时的记录。解压中断会留下 `.partial`。如果归档已在平板上，可以在设备 shell 内原地恢复。保留压缩归档，使用解出的工作盘启动，并继续核对下面的配套文件。
+
+### 首次生成基础盘和准备配套文件
+
+首次安装时，在电脑上按[镜像下载与基础盘教程](BUILD-IMAGE.md)从公开 Tart 仓库下载原始镜像，并生成 `disk.raw`。保留这张基础盘，再复制一份作为可写工作盘。只复制到设备上还不能启动 macOS，启动前要准备好以下同一版本的文件。
 
 | 组件 | 用途 |
 | --- | --- |

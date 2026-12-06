@@ -1,0 +1,59 @@
+diff --git a/config.h.meson b/config.h.meson
+index b25a86b2..cf047d84 100644
+--- a/config.h.meson
++++ b/config.h.meson
+@@ -37,6 +37,7 @@
+ #mesondefine ENABLE_VENUS_VALIDATE
+ #mesondefine ENABLE_DRM
+ #mesondefine ENABLE_DRM_MSM
++#mesondefine ENABLE_DRM_KGSL
+ #mesondefine ENABLE_RENDER_SERVER
+ #mesondefine ENABLE_RENDER_SERVER_WORKER_PROCESS
+ #mesondefine ENABLE_RENDER_SERVER_WORKER_THREAD
+diff --git a/meson.build b/meson.build
+index e75d84ed..2d1eb7bc 100644
+--- a/meson.build
++++ b/meson.build
+@@ -248,7 +248,12 @@ if with_drm_msm
+   conf_data.set('ENABLE_DRM', 1)
+   conf_data.set('ENABLE_DRM_MSM', 1)
+ endif
+-with_drm = with_drm_msm
++with_drm_kgsl = get_option('drm-kgsl')
++if with_drm_kgsl
++  conf_data.set('ENABLE_DRM', 1)
++  conf_data.set('ENABLE_DRM_KGSL', 1)
++endif
++with_drm = with_drm_msm or with_drm_kgsl
+
+ with_check_gl_errors = get_option('check-gl-errors')
+ if with_check_gl_errors
+diff --git a/meson_options.txt b/meson_options.txt
+index cb774064..3a0cc783 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -62,6 +62,8 @@ option(
+ # NOTE: expecting some slight fencing changes between host and guest
+ # once ring_idx is plumbed through crosvm (ie. synchronizing between
+ # host CPU and guest CPU will be a separate fence timeline)
++option('drm-kgsl', type : 'boolean', value : false, description : 'enable the Qualcomm KGSL native context')
++
+ option(
+   'drm-msm-experimental',
+   type : 'boolean',
+diff --git a/src/meson.build b/src/meson.build
+index 2888d22a..9da55573 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -204,6 +204,11 @@ if with_drm
+    virgl_sources += drm_sources
+ endif
+
++if with_drm_kgsl
++   virgl_sources += ['drm/kgsl/kgsl_renderer.c', 'drm/drm_context.c', 'virgl_fence.c']
++   virgl_depends += [dependency('gbm')]
++endif
++
+ if with_drm_msm
+    virgl_sources += drm_msm_sources
+ endif

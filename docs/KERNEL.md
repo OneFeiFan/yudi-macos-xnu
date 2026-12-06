@@ -20,6 +20,16 @@ sha256sum --check SHA256SUMS
 
 请先确认自己的机型和固件一致，再按 [平板安装与恢复](INSTALL.md#1-安装-yudi-专用-android-内核) 做备份、试启动和安装。
 
+## 直接取得完整 FKI 源码
+
+```sh
+git clone --branch codex/yudi-fki-5.10.272 https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max.git yudi-gki
+cd yudi-gki
+git checkout --detach 82bdfaa2874b02ff07b61e857a7db7f73cc58c2d
+```
+
+此提交的 `source/` 已包含 FKI 改动。71,063 个源码树条目已与保留的 `fki-root/common` 逐项比对，一致。使用这条路径可以直接进入构建步骤。下一节供需要在旧基座上重放补丁的构建者使用。
+
 ## 下载并应用 FKI 补丁
 
 [内核补丁](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/blob/yudi-fki-5.10.272-pre.1/patches/yudi-fki-gki-5.10.272.patch)在独立 yudi 内核仓库。标签建立在公开内核基座 `7737c7f646063a874016b6fc04828d89befff904` 上，只增加补丁文件。下载标签后执行：
