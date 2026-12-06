@@ -20,7 +20,7 @@
 | Anland Android APK | GitHub Actions 构建成功，产物需要签名 |
 | DMA16、scanout、XNU 宿主模块 | 三个 `.ko` 构建成功，前两个已在临时启动的 FKI 内核上加载 |
 | ARM64 Linux 宿主显示组件 | 显示桥、producer 库、KGSL 渲染库和图形守护进程编译成功 |
-| macOS 访客 Metal 插件 | 已发布源码和双架构打包脚本。顶层 Actions 尚未构建完整 yudi 插件包。[构建范围与架构检查](docs/BUILD-RUNTIME.md#macos-访客的-metal-插件) |
+| macOS 访客 Metal 插件 | WindowServer 候选只构建 arm64e。完整硬件包尚缺 yudi Turnip 传输层实现。[构建范围与架构检查](docs/BUILD-RUNTIME.md#macos-访客的-metal-插件) |
 | 访客启动包 | 工作盘需要配套 KC、trust cache 和访客组件。恢复盘内的插件缺少 arm64e，上游发布包在本次启动配置下未通过 WindowServer 的库加载验证 |
 
 在 Linux 或 WSL2 的仓库根目录执行以下命令，会生成 `out/anland-daemon-linux-arm64.tar.gz` 和 `out/yudi-macos-magisk.zip`。需要 Python 3、POSIX shell 和 `aarch64-linux-gnu-gcc`。

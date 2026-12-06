@@ -51,4 +51,4 @@ sha256sum "$build_dir/base-26B123/disk.raw"
 
 `disk.raw` 是基础盘。接下来按安装手册把对应的访客组件装到一份工作盘，再和 yudi 专用 Android FKI 内核及启动包一起准备。 [平板安装手册](INSTALL.md)
 
-公开仓库的标准 GitHub Actions 构建 Anland APK 和公开组件。标准托管 runner 的磁盘小于这张基础盘。已有专用 Linux 自托管 runner 时，可以在配置该 runner 的私有仓库副本手动执行 `Build macOS base disk on a self-hosted runner`，填入该机器上的缓存和输出绝对路径。成品留在该机器。 [GitHub runner 规格](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+公开仓库的自动构建面向组件。标准托管 runner 的磁盘小于这张基础盘。已有专用 Linux 自托管 runner 时，可以在配置该 runner 的私有仓库副本手动执行 `Build macOS base disk on a self-hosted runner`，填入该机器上的缓存和输出绝对路径。成品留在该机器。 [GitHub runner 规格](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)

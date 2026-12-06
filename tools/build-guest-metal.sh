@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# Build the yudi hardware bundle for an arm64e macOS process on an Apple Silicon Mac.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+mode=${1:?usage: build-guest-metal.sh components|bundle OUTPUT_DIRECTORY}
+output=${2:?missing output directory}
+case "$mode" in
+    components) mkdir "$output" ;;
+    bundle) test -f "$output/guest-metal-components.tar.gz" ;;
+    *) echo "Expected components or bundle" >&2; exit 2 ;;
+esac
+output=$(cd "$output" && pwd)
+driver="$root/source/graphics/turnip"
+if [[ $mode == bundle && ! -f "$driver/tu_knl_darwin_virtgpu.cc" ]]; then
+    echo "Missing yudi Turnip transport source: $driver/tu_knl_darwin_virtgpu.cc" >&2
+    exit 1
+fi
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+
+# Fetch immutable source trees into a disposable directory. The build never edits the checkout.
+fetch_source() {
+    local repo=$1 revision=$2 dest=$3
+    mkdir "$dest"
+    curl --fail --silent --show-error --location --retry 3 \
+        "https://codeload.github.com/$repo/tar.gz/$revision" |
+        tar -xz -C "$dest" --strip-components=1
+}
+
+SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
+export SDKROOT
+export MACOSX_DEPLOYMENT_TARGET=14.0
+src="$root/source/xnulinux/gpu/xnu-cpu-metal/src"
+thin="$root/source/graphics/metal2vulkan"
+bundle="$work/XnuCpuMetal.bundle"
+contents="$bundle/Contents"
+libs="$contents/Frameworks"
+if [[ $mode == components ]]; then
+    mkdir -p "$contents/MacOS" "$contents/Resources/vulkan/icd.d" "$libs"
+    cp "$src/xnu-cpu-metal-bundle/Info.plist" "$contents/"
+
+    fetch_source steelbrain/metal2vulkan d9236a8a11d3b90a1aa27b54e2d74d3891c4d2e5 m2v-vendor-local
+    cp -R "$src/m2v-vendor-local/." m2v-vendor-local/
+    cp -R "$src/xnu-m2v-bridge" .
+    cargo +nightly-2026-11-24 rustc --crate-type staticlib --locked --release -Zbuild-std=std,panic_unwind \
+        --manifest-path xnu-m2v-bridge/Cargo.toml --target arm64e-apple-darwin
+    archive="$work/xnu-m2v-bridge/target/arm64e-apple-darwin/release/libxnu_m2v.a"
+    xcrun clang -arch arm64e -dynamiclib -Wl,-force_load,"$archive" -liconv -lSystem \
+        -install_name @rpath/libxnu_m2v.dylib -o "$libs/libxnu_m2v.dylib"
+    lipo -verify_arch arm64e "$libs/libxnu_m2v.dylib"
+
+    xcrun clang++ -arch arm64e -bundle -O2 -std=c++20 -fobjc-arc -isysroot "$SDKROOT" \
+        -F"$SDKROOT/System/Library/PrivateFrameworks" -I"$thin" "$thin/XnuCpuMetalPlugin.mm" \
+        -L"$libs" -lxnu_m2v -Wl,-rpath,@loader_path/../Frameworks \
+        -framework Foundation -framework Metal -framework IOKit -framework IOSurface -framework IOGPU \
+        -o "$contents/MacOS/XnuCpuMetal"
+
+    fetch_source KhronosGroup/Vulkan-Headers 6802bb4733b63ed5efd3adb308a6c885ef180ea1 headers
+    fetch_source KhronosGroup/Vulkan-Loader fa218055ff4948b159f31d43f800c808a13d51df loader
+    cmake -S headers -B headers-build -G Ninja -DCMAKE_INSTALL_PREFIX="$work/vulkan-prefix"
+    cmake --install headers-build
+    cmake -S loader -B loader-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_OSX_ARCHITECTURES=arm64e -DCMAKE_PREFIX_PATH="$work/vulkan-prefix" \
+        -DVULKAN_HEADERS_INSTALL_DIR="$work/vulkan-prefix" -DBUILD_TESTS=OFF \
+        -DSYSCONFDIR=/Library/GPUBundles/XnuCpuMetal.bundle/Contents/Resources \
+        -DCMAKE_INSTALL_PREFIX="$work/vulkan-prefix"
+    cmake --build loader-build
+    cmake --install loader-build
+    cp -L vulkan-prefix/lib/libvulkan.1.dylib "$libs/"
+    install_name_tool -id @rpath/libvulkan.1.dylib "$libs/libvulkan.1.dylib"
+
+    for binary in "$contents/MacOS/XnuCpuMetal" "$libs"/*.dylib; do
+        [[ $(lipo -archs "$binary") == arm64e ]] || { echo "Unexpected architecture in $binary" >&2; exit 1; }
+    done
+    tar -czf "$output/guest-metal-components.tar.gz" XnuCpuMetal.bundle
+    exit 0
+fi
+
+tar -xzf "$output/guest-metal-components.tar.gz" -C "$work"
+fetch_source Droid-VM/UniXNU 527b8b7a31192df14b96d10a70c339845ed2cd12 droid-refs
+inputs=droid-refs/scripts/data/adreno-compiler-inputs.json
+mesa_rev=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["mesa"]["commit"])' "$inputs")
+fetch_source Droid-VM/mesa "$mesa_rev" mesa
+python3 -c 'import json,sys; print(*json.load(open(sys.argv[1]))["patches"], sep="\n")' "$inputs" > patch-list
+while IFS= read -r patch; do
+    git -C mesa apply "$work/droid-refs/$patch"
+done < patch-list
+cp "$driver"/tu_*.{cc,h} "$driver"/tu_*.inc mesa/src/freedreno/vulkan/
+cat > darwin.ini <<'CROSS'
+[binaries]
+c = ['xcrun', 'clang', '-arch', 'arm64e']
+cpp = ['xcrun', 'clang++', '-arch', 'arm64e']
+objc = ['xcrun', 'clang', '-arch', 'arm64e']
+objcpp = ['xcrun', 'clang++', '-arch', 'arm64e']
+ar = 'ar'
+strip = 'strip'
+[host_machine]
+system = 'darwin'
+cpu_family = 'aarch64'
+cpu = 'arm64e'
+endian = 'little'
+CROSS
+meson setup mesa-build mesa --cross-file darwin.ini --buildtype=release \
+    -Dvulkan-drivers=freedreno -Dfreedreno-kmds=darwin -Dtu-darwin-abi-dir="$driver" \
+    -Dgallium-drivers= -Dplatforms=macos -Dglx=disabled -Degl=disabled -Dgbm=disabled \
+    -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dllvm=disabled -Dxmlconfig=disabled \
+    -Dtools= -Dbuild-tests=false -Dvideo-codecs= -Dvulkan-layers= -Dlibunwind=disabled -Dlmsensors=disabled
+ninja -C mesa-build src/freedreno/vulkan/libvulkan_freedreno.dylib
+cp mesa-build/src/freedreno/vulkan/libvulkan_freedreno.dylib "$libs/libvulkan_virtio.dylib"
+install_name_tool -id @rpath/libvulkan_virtio.dylib "$libs/libvulkan_virtio.dylib"
+for path in ../Frameworks ../../../Frameworks; do
+    manifest="$contents/Resources/virtio_icd.aarch64.json"
+    if [[ $path == ../../../Frameworks ]]; then manifest="$contents/Resources/vulkan/icd.d/virtio_icd.aarch64.json"; fi
+    printf '{"file_format_version":"1.0.1","ICD":{"library_path":"%s/libvulkan_virtio.dylib","api_version":"1.4.363","library_arch":"64"}}\n' "$path" > "$manifest"
+done
+
+for binary in "$contents/MacOS/XnuCpuMetal" "$libs"/*.dylib; do
+    [[ $(lipo -archs "$binary") == arm64e ]] || { echo "Unexpected architecture in $binary" >&2; exit 1; }
+    codesign --force --sign - "$binary"
+done
+codesign --force --sign - "$bundle"
+codesign --verify --deep --strict "$bundle"
+tar -czf "$output/XnuCpuMetal-arm64e.bundle.tar.gz" XnuCpuMetal.bundle
+(cd "$output" && shasum -a 256 XnuCpuMetal-arm64e.bundle.tar.gz > SHA256SUMS)

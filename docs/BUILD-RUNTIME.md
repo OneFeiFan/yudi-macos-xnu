@@ -38,14 +38,20 @@ bash tools/build-host-display.sh out/upstream/anland out/upstream/virglrenderer 
 
 ## macOS 访客的 Metal 插件
 
-本仓库的顶层 Actions 目前只有三项。公共组件工作流用 Linux AArch64 交叉编译器打包 Anland 守护进程和 Magisk 模块；Android 工作流安装 SDK/NDK 构建 APK；私有仓库可手动触发自托管工作流装配基础盘。三项均未调用访客插件构建脚本，也不产出 `XnuCpuMetal.bundle`。[工作流源码](../.github/workflows)
+本项目按运行进程选择架构。WindowServer 的加载记录明确要求 `arm64e`。新工作流为这一场景只编一个切片；普通 `arm64` 应用在自身进程加载 Metal 驱动时，兼容性需单独评估。上游的通用打包脚本为两类客户端保留了各自的切片。[单架构工作流](../.github/workflows/guest-metal.yml) · [上游通用打包脚本](../source/xnulinux/gpu/xnu-cpu-metal/scripts/build-bundle-universal.sh)
 
-访客插件使用 Apple SDK，输出 Mach-O。在本次 macOS 27.2 恢复盘上，WindowServer 要求插件和所用动态库包含 `arm64e`。仓库内有两个打包入口：
+| 工作流 | 运行条件 | 产物与覆盖范围 |
+| --- | --- | --- |
+| Build public components | PR、匹配路径的推送或手动运行 | Linux Anland 守护进程和 Magisk 模块；盘装配测试使用合成输入 |
+| Build patched Anland Android app | 匹配路径的 main 推送或手动运行 | 未签名的 Android APK |
+| Build macOS base disk on a self-hosted runner | 私有仓库默认分支上手动运行，需专用 Linux runner | 在该机器上下载、校验和装配基础盘；公开仓库用户按[本地教程](BUILD-IMAGE.md)操作 |
+| Build yudi Metal guest bundle (arm64e) | 匹配路径的 main 推送或手动运行 | 先上传插件前端、Rust 桥及 Vulkan loader 的中间产物；配套 Turnip 编译成功且单架构校验通过后才上传完整 bundle |
 
-- [build-bundle.sh](../source/xnulinux/gpu/xnu-cpu-metal/scripts/build-bundle.sh) 只编译 Darwin `arm64` 插件。
-- [build-bundle-universal.sh](../source/xnulinux/gpu/xnu-cpu-metal/scripts/build-bundle-universal.sh) 使用 Xcode 编译 `arm64` 和 `arm64e` 两个版本，并合并已准备好的依赖库。硬件路径所用的 `libvulkan_virtio.dylib` 由 `VENUS_DYLIB` 指定；文件不存在时脚本会跳过它。因此，仅看到脚本输出 bundle 不能确认 yudi 所需后端已打包。Rust 桥还需要按[已验证源码的说明](VERIFIED-GRAPHICS-20261206.md#rust-依赖与构建)准备本项目修改过的依赖。
+项目另有宿主显示栈和 Android 内核模块的本地配方，见上文。顶层工作流没有把这些产物、配套 KC 和基础盘装成可启动的 yudi 工作盘。
 
-现有交叉编译记录已生成 yudi 插件主源文件的 `arm64e` Mach-O 目标文件。完整 yudi 插件和配套动态库尚无从干净 Actions runner 构建成功的记录。拿到候选包后，可在有 Xcode 命令行工具的 macOS 上逐项检查 WindowServer 所需切片（从包含该 bundle 的目录执行）：
+在 Apple Silicon Mac 上，使用工作流列出的 Xcode、Rust 和构建依赖，也可在仓库根目录依次运行 `bash tools/build-guest-metal.sh components out-arm64e` 和 `bash tools/build-guest-metal.sh bundle out-arm64e`。第一次调用使用新目录，第二次复用已生成的组件。流程对四个 Mach-O 逐一要求仅含 `arm64e`；归档及 SHA-256 文件供构建复核使用。平台加载和画面呈现须另行验收。
+
+已在 Linux 上用 Apple SDK 交叉编出插件主源文件及 Rust 桥的 `arm64e` 目标代码。此配方在 macOS 上使用 Xcode 链接器生成最终 Mach-O。Turnip 使用 Droid-VM 锁定的 Mesa 提交和 Darwin 补丁序列，再覆盖此仓库的 yudi 源码和 ABI 头。公开源码中现有 yudi 的 `tu_knl_darwin_virtgpu.h`，仍缺配套的 `tu_knl_darwin_virtgpu.cc`。Droid-VM 上游实现未提供该头声明的 `dwv_publish_command_bytes` 等接口。候选流程在这一边界报告缺失文件，中间产物不能直接安装。完整 bundle 尚无干净 runner 构建成功的记录。拿到候选包后，可在有 Xcode 命令行工具的 macOS 上逐项检查 WindowServer 所需切片（从包含该 bundle 的目录执行）：
 
 ```sh
 (

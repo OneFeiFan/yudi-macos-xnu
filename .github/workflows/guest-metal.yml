@@ -1,0 +1,43 @@
+name: Build yudi Metal guest bundle (arm64e)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/guest-metal.yml'
+      - 'tools/build-guest-metal.sh'
+      - 'source/graphics/metal2vulkan/**'
+      - 'source/graphics/turnip/**'
+      - 'source/xnulinux/gpu/xnu-cpu-metal/src/**'
+permissions:
+  contents: read
+jobs:
+  guest-metal:
+    runs-on: macos-26
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install compiler dependencies
+        run: |
+          brew install bison glslang meson ninja cmake pkgconf
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          python3 -m venv "$RUNNER_TEMP/meson-python"
+          "$RUNNER_TEMP/meson-python/bin/pip" install meson mako pyyaml packaging
+          echo "$RUNNER_TEMP/meson-python/bin" >> "$GITHUB_PATH"
+          rustup toolchain install nightly-2026-11-24 --profile minimal --component rust-src
+      - name: Build arm64e Metal frontend, Rust bridge and Vulkan loader
+        run: bash tools/build-guest-metal.sh components "$RUNNER_TEMP/guest-dist"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yudi-metal-components-arm64e
+          path: ${{ runner.temp }}/guest-dist/guest-metal-components.tar.gz
+          if-no-files-found: error
+      - name: Build matching Turnip transport and verify complete bundle
+        run: bash tools/build-guest-metal.sh bundle "$RUNNER_TEMP/guest-dist"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yudi-guest-metal-arm64e
+          path: |
+            ${{ runner.temp }}/guest-dist/XnuCpuMetal-arm64e.bundle.tar.gz
+            ${{ runner.temp }}/guest-dist/SHA256SUMS
+          if-no-files-found: error
