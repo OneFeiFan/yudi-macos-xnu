@@ -21,6 +21,7 @@
 #include "tu_buffer.h"
 #include "tu_clear_blit.h"
 #include "tu_cs.h"
+#include "tu_cmd_draw_state.h"
 #include "tu_event.h"
 #include "tu_image.h"
 #include "tu_knl.h"
@@ -38,6 +39,149 @@ enum tu_cmd_buffer_status {
    TU_CMD_BUFFER_STATUS_IDLE = 0,
    TU_CMD_BUFFER_STATUS_ACTIVE = 1,
 };
+
+#ifdef TU_HAS_DARWIN
+/* GPU execution still comes from CP_SET_DRAW_STATE. CPU-produced,
+ * immutable draw-state packets can live in the skipped payload of a NOP
+ * in the command buffer's existing private GROW stream.
+ */
+static VkResult
+tu_begin_private_graphics_state(struct tu_cmd_buffer *cmd,
+                                unsigned capacity, struct tu_cs *state,
+                                bool *private_state)
+{
+   struct tu_cs *draw_cs = &cmd->draw_cs;
+   *private_state = false;
+   /* CP_NOP has a 14-bit DWORD count. Preserve the substream path for an
+    * otherwise valid draw state whose reservation exceeds that packet.
+    */
+   if (capacity > 0x3fff || draw_cs->writeable ||
+       !tu_darwin_private_commands_enabled())
+      return VK_SUCCESS;
+
+   assert(draw_cs->mode == TU_CS_MODE_GROW && !draw_cs->pkt);
+   VkResult result = tu_cs_reserve_space(draw_cs, capacity + 1);
+   if (result != VK_SUCCESS)
+      return result;
+
+   const auto &bos = draw_cs->read_only;
+   assert(bos.bo_count);
+   if (bos.bos[bos.bo_count - 1]->darwin_gpu_access !=
+       tu_darwin_gpu_access::private_grow)
+      return VK_SUCCESS;
+
+   uint32_t *payload = draw_cs->cur + 1;
+   tu_cs_init_external(state, cmd->device, payload, payload + capacity,
+                       tu_cs_get_cur_iova(draw_cs) + sizeof(uint32_t), false);
+   result = tu_cs_reserve_space(state, capacity);
+   if (result == VK_SUCCESS)
+      *private_state = true;
+
+   return result;
+}
+
+static VkResult
+tu_end_private_graphics_state(struct tu_cmd_buffer *cmd, struct tu_cs *state,
+                              bool require_full, struct tu_draw_state *result)
+{
+   const VkResult status = tu_cs_get_status(state);
+   if (status != VK_SUCCESS)
+      return status;
+   if (state->cur < state->start || state->cur > state->end ||
+       (require_full && state->cur != state->end))
+      return VK_ERROR_UNKNOWN;
+
+   *result = {};
+   const unsigned dwords = state->cur - state->start;
+   if (!dwords)
+      return VK_SUCCESS;
+
+   struct tu_cs *draw_cs = &cmd->draw_cs;
+   assert(state->start == draw_cs->cur + 1 &&
+          state->cur <= draw_cs->reserved_end);
+
+   /* Commit the actual payload only after encoding. The parent BO owns
+    * both these packets and their inline data for the draw's lifetime.
+    */
+   *draw_cs->cur = pm4_pkt7_hdr(CP_NOP, dwords);
+   draw_cs->cur = state->cur;
+   *result = {
+      .iova = state->external_iova,
+      .size = static_cast<uint16_t>(dwords),
+      .writeable = false,
+   };
+   return VK_SUCCESS;
+}
+#endif
+
+/* Immutable CPU draw states share the command buffer's private GROW BO.
+ * GPU-patched states retain the writable substream allocation. */
+VkResult
+tu_cmd_begin_draw_state(struct tu_cmd_buffer *cmd, unsigned capacity,
+                        struct tu_cs *state, bool *private_state)
+{
+   *private_state = false;
+   VkResult result = VK_SUCCESS;
+#ifdef TU_HAS_DARWIN
+   if (capacity && !cmd->sub_cs.writeable)
+      result = tu_begin_private_graphics_state(cmd, capacity, state, private_state);
+#endif
+   if (result == VK_SUCCESS && !*private_state)
+      result = tu_cs_begin_sub_stream(&cmd->sub_cs, capacity, state);
+   if (result != VK_SUCCESS)
+      vk_command_buffer_set_error(&cmd->vk, result);
+   return result;
+}
+
+struct tu_draw_state
+tu_cmd_end_draw_state(struct tu_cmd_buffer *cmd, struct tu_cs *state,
+                      bool private_state)
+{
+   struct tu_draw_state result = {};
+   VkResult status = tu_cs_get_status(state);
+#ifdef TU_HAS_DARWIN
+   if (status == VK_SUCCESS && private_state)
+      status = tu_end_private_graphics_state(cmd, state, false, &result);
+   else
+#endif
+   if (status == VK_SUCCESS)
+      result = tu_cs_end_draw_state(&cmd->sub_cs, state);
+   if (status != VK_SUCCESS)
+      vk_command_buffer_set_error(&cmd->vk, status);
+   return result;
+}
+
+struct tu_draw_state
+tu_cmd_draw_state(struct tu_cmd_buffer *cmd, struct tu_cs *state,
+                  unsigned size)
+{
+#ifdef TU_HAS_DARWIN
+   bool private_state = false;
+   VkResult status = VK_SUCCESS;
+   if (size && !cmd->sub_cs.writeable)
+      status = tu_begin_private_graphics_state(cmd, size, state, &private_state);
+   if (status == VK_SUCCESS && private_state) {
+      /* Fixed-size allocation owns its whole span before the caller emits,
+       * just like tu_cs_draw_state. Later parent GROW rollover cannot move it. */
+      struct tu_cs full = *state;
+      full.cur = full.end;
+      struct tu_draw_state result = {};
+      status = tu_end_private_graphics_state(cmd, &full, true, &result);
+      if (status == VK_SUCCESS)
+         return result;
+   }
+   if (status != VK_SUCCESS) {
+      memset(state, 0, sizeof(*state));
+      tu_cs_fail(state, status);
+      vk_command_buffer_set_error(&cmd->vk, status);
+      return {};
+   }
+#endif
+   struct tu_draw_state result = tu_cs_draw_state(&cmd->sub_cs, state, size);
+   if (tu_cs_get_status(state) != VK_SUCCESS)
+      vk_command_buffer_set_error(&cmd->vk, tu_cs_get_status(state));
+   return result;
+}
 
 static struct tu_bo *
 tu_cmd_buffer_setup_status_tracking(struct tu_device *device)
@@ -3004,7 +3148,7 @@ tu_emit_input_attachments(struct tu_cmd_buffer *cmd,
    }
 
    struct tu_cs cs;
-   struct tu_draw_state ds = tu_cs_draw_state(&cmd->sub_cs, &cs, 9);
+   struct tu_draw_state ds = tu_cmd_draw_state(cmd, &cs, 9);
 
    tu_cs_emit_pkt7(&cs, CP_LOAD_STATE6_FRAG, 3);
    tu_cs_emit(&cs, CP_LOAD_STATE6_0_DST_OFF(0) |
@@ -3029,11 +3173,17 @@ tu_set_input_attachments(struct tu_cmd_buffer *cmd, const struct tu_subpass *sub
 {
    struct tu_cs *cs = &cmd->draw_cs;
 
+   /* Private child states append to draw_cs, so finish them before opening
+    * the parent packet that references their addresses.
+    */
+   const struct tu_draw_state gmem_state =
+      tu_emit_input_attachments<CHIP>(cmd, subpass, true);
+   const struct tu_draw_state sysmem_state =
+      tu_emit_input_attachments<CHIP>(cmd, subpass, false);
+
    tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE, 6);
-   tu_cs_emit_draw_state(cs, TU_DRAW_STATE_INPUT_ATTACHMENTS_GMEM,
-                         tu_emit_input_attachments<CHIP>(cmd, subpass, true));
-   tu_cs_emit_draw_state(cs, TU_DRAW_STATE_INPUT_ATTACHMENTS_SYSMEM,
-                         tu_emit_input_attachments<CHIP>(cmd, subpass, false));
+   tu_cs_emit_draw_state(cs, TU_DRAW_STATE_INPUT_ATTACHMENTS_GMEM, gmem_state);
+   tu_cs_emit_draw_state(cs, TU_DRAW_STATE_INPUT_ATTACHMENTS_SYSMEM, sysmem_state);
 }
 
 static void
@@ -4591,7 +4741,7 @@ tu_cmd_dynamic_state(struct tu_cmd_buffer *cmd, uint32_t id, uint32_t size)
    struct tu_cs cs;
 
    assert(id < ARRAY_SIZE(cmd->state.dynamic_state));
-   cmd->state.dynamic_state[id] = tu_cs_draw_state(&cmd->sub_cs, &cs, size);
+   cmd->state.dynamic_state[id] = tu_cmd_draw_state(cmd, &cs, size);
 
    /* note: this also avoids emitting draw states before renderpass clears,
     * which may use the 3D clear path (for MSAA cases)
@@ -4643,8 +4793,8 @@ tu_CmdBindVertexBuffers2(VkCommandBuffer commandBuffer,
    }
 
    cmd->state.vertex_buffers.size = 4 * cmd->state.max_vbs_bound;
-   cmd->state.vertex_buffers.iova =
-      tu_cs_draw_state(&cmd->sub_cs, &cs, cmd->state.vertex_buffers.size).iova;
+   cmd->state.vertex_buffers =
+      tu_cmd_draw_state(cmd, &cs, cmd->state.vertex_buffers.size);
 
    for (uint32_t i = 0; i < bindingCount; i++) {
       if (pBuffers[i] == VK_NULL_HANDLE) {
@@ -4723,78 +4873,6 @@ TU_GENX(tu_CmdBindIndexBuffer2KHR);
 #ifdef TU_HAS_DARWIN
 static uint32_t tu_darwin_private_descriptor_logged;
 static uint32_t tu_darwin_private_graphics_const_logged;
-
-/* GPU execution still comes from CP_SET_DRAW_STATE. CPU-produced,
- * immutable draw-state packets can live in the skipped payload of a NOP
- * in the command buffer's existing private GROW stream.
- */
-static VkResult
-tu_begin_private_graphics_state(struct tu_cmd_buffer *cmd,
-                                unsigned capacity, struct tu_cs *state,
-                                bool *private_state)
-{
-   struct tu_cs *draw_cs = &cmd->draw_cs;
-   *private_state = false;
-   /* CP_NOP has a 14-bit DWORD count. Preserve the substream path for an
-    * otherwise valid draw state whose reservation exceeds that packet.
-    */
-   if (capacity > 0x3fff || draw_cs->writeable ||
-       !tu_darwin_private_commands_enabled())
-      return VK_SUCCESS;
-
-   assert(draw_cs->mode == TU_CS_MODE_GROW && !draw_cs->pkt);
-   VkResult result = tu_cs_reserve_space(draw_cs, capacity + 1);
-   if (result != VK_SUCCESS)
-      return result;
-
-   const auto &bos = draw_cs->read_only;
-   assert(bos.bo_count);
-   if (bos.bos[bos.bo_count - 1]->darwin_gpu_access !=
-       tu_darwin_gpu_access::private_grow)
-      return VK_SUCCESS;
-
-   uint32_t *payload = draw_cs->cur + 1;
-   tu_cs_init_external(state, cmd->device, payload, payload + capacity,
-                       tu_cs_get_cur_iova(draw_cs) + sizeof(uint32_t), false);
-   result = tu_cs_reserve_space(state, capacity);
-   if (result == VK_SUCCESS)
-      *private_state = true;
-
-   return result;
-}
-
-static VkResult
-tu_end_private_graphics_state(struct tu_cmd_buffer *cmd, struct tu_cs *state,
-                              bool require_full, struct tu_draw_state *result)
-{
-   const VkResult status = tu_cs_get_status(state);
-   if (status != VK_SUCCESS)
-      return status;
-   if (state->cur < state->start || state->cur > state->end ||
-       (require_full && state->cur != state->end))
-      return VK_ERROR_UNKNOWN;
-
-   *result = {};
-   const unsigned dwords = state->cur - state->start;
-   if (!dwords)
-      return VK_SUCCESS;
-
-   struct tu_cs *draw_cs = &cmd->draw_cs;
-   assert(state->start == draw_cs->cur + 1 &&
-          state->cur <= draw_cs->reserved_end);
-
-   /* Commit the actual payload only after encoding. The parent BO owns
-    * both these packets and their inline data for the draw's lifetime.
-    */
-   *draw_cs->cur = pm4_pkt7_hdr(CP_NOP, dwords);
-   draw_cs->cur = state->cur;
-   *result = {
-      .iova = state->external_iova,
-      .size = static_cast<uint16_t>(dwords),
-      .writeable = false,
-   };
-   return VK_SUCCESS;
-}
 #endif
 
 template <chip CHIP>
@@ -8486,7 +8564,8 @@ tu6_emit_fs_params(struct tu_cmd_buffer *cmd)
       tu_cs_set_writeable(&cmd->sub_cs, true);
 
    struct tu_cs cs;
-   VkResult result = tu_cs_begin_sub_stream(&cmd->sub_cs, 4 + 4 * num_units, &cs);
+   bool private_state = false;
+   VkResult result = tu_cmd_begin_draw_state(cmd, 4 + 4 * num_units, &cs, &private_state);
    if (result != VK_SUCCESS) {
       tu_cs_set_writeable(&cmd->sub_cs, false);
       vk_command_buffer_set_error(&cmd->vk, result);
@@ -8504,7 +8583,7 @@ tu6_emit_fs_params(struct tu_cmd_buffer *cmd)
 
    tu_emit_fdm_params(cmd, &cs, fs, num_units);
 
-   cmd->state.fs_params = tu_cs_end_draw_state(&cmd->sub_cs, &cs);
+   cmd->state.fs_params = tu_cmd_end_draw_state(cmd, &cs, private_state);
 
    if (fs->fs.has_fdm)
       tu_cs_set_writeable(&cmd->sub_cs, false);
@@ -8542,7 +8621,8 @@ tu7_emit_fs_params(struct tu_cmd_buffer *cmd)
    if (fs->fs.has_fdm)
       tu_cs_set_writeable(&cmd->sub_cs, false);
 
-   result = tu_cs_begin_sub_stream(&cmd->sub_cs, 6, &cs);
+   bool private_state = false;
+   result = tu_cmd_begin_draw_state(cmd, 6, &cs, &private_state);
    if (result != VK_SUCCESS) {
       vk_command_buffer_set_error(&cmd->vk, result);
       return;
@@ -8561,7 +8641,7 @@ tu7_emit_fs_params(struct tu_cmd_buffer *cmd)
                  fdm_ubo.iova |
                  (uint64_t)A6XX_UBO_1_SIZE(num_units) << 32);
 
-   cmd->state.fs_params = tu_cs_end_draw_state(&cmd->sub_cs, &cs);
+   cmd->state.fs_params = tu_cmd_end_draw_state(cmd, &cs, private_state);
 }
 
 static void
@@ -8762,7 +8842,7 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
                       (CHIP >= A7XX ? 2 : 0); // A7XX has extra packets from LRZ_CNTL2.
 
       cmd->state.lrz_and_depth_plane_state =
-         tu_cs_draw_state(&cmd->sub_cs, &cs, size);
+         tu_cmd_draw_state(cmd, &cs, size);
       tu6_update_simplified_stencil_state(cmd);
       tu6_emit_lrz<CHIP>(cmd, &cs);
       tu6_build_depth_plane_z_mode<CHIP>(cmd, &cs);
@@ -8971,7 +9051,7 @@ tu6_emit_empty_vs_params(struct tu_cmd_buffer *cmd)
 
    if (cmd->device->physical_device->info->props.load_shader_consts_via_preamble) {
       struct tu_cs cs;
-      cmd->state.vs_params = tu_cs_draw_state(&cmd->sub_cs, &cs, 2);
+      cmd->state.vs_params = tu_cmd_draw_state(cmd, &cs, 2);
 
       /* CP_LOAD_STATE6_GEOM from previous draws can override consts loaded for
        * indirect draws, causing problems like incorrect vertex index computation.
@@ -9026,7 +9106,8 @@ tu6_emit_vs_params(struct tu_cmd_buffer *cmd,
    }
 
    struct tu_cs cs;
-   VkResult result = tu_cs_begin_sub_stream(&cmd->sub_cs, 3 + (offset ? 4 : 0), &cs);
+   bool private_state = false;
+   VkResult result = tu_cmd_begin_draw_state(cmd, 3 + (offset ? 4 : 0), &cs, &private_state);
    if (result != VK_SUCCESS) {
       vk_command_buffer_set_error(&cmd->vk, result);
       return;
@@ -9056,8 +9137,7 @@ tu6_emit_vs_params(struct tu_cmd_buffer *cmd,
    cmd->state.last_vs_params.draw_id = draw_id;
    cmd->state.last_vs_params.empty = false;
 
-   struct tu_cs_entry entry = tu_cs_end_sub_stream(&cmd->sub_cs, &cs);
-   cmd->state.vs_params = (struct tu_draw_state) {entry.bo->iova + entry.offset, entry.size / 4};
+   cmd->state.vs_params = tu_cmd_end_draw_state(cmd, &cs, private_state);
 
    cmd->state.dirty |= TU_CMD_DIRTY_VS_PARAMS;
 }

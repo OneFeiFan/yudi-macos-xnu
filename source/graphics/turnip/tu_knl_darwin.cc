@@ -239,11 +239,17 @@ tu_darwin_private_commands_enabled()
 }
 
 static bool
+darwin_private_command_access(tu_darwin_gpu_access access)
+{
+   return access == tu_darwin_gpu_access::private_grow ||
+          access == tu_darwin_gpu_access::private_empty_tes ||
+          access == tu_darwin_gpu_access::private_pipeline;
+}
+
+static bool
 darwin_private_command_bo(const struct tu_bo *bo)
 {
-   return bo->darwin_gpu_access == tu_darwin_gpu_access::private_grow ||
-          bo->darwin_gpu_access == tu_darwin_gpu_access::private_empty_tes ||
-          bo->darwin_gpu_access == tu_darwin_gpu_access::private_pipeline;
+   return darwin_private_command_access(bo->darwin_gpu_access);
 }
 
 #include "tu_darwin_pipeline_commands.inc"
@@ -667,21 +673,21 @@ struct darwin_retire_state {
    uint64_t trim_due_ns, idle_trim_ns, pressure_trim_ns;
    uint64_t pressure_evicted, pressure_evicted_bytes;
    uint64_t pressure_reaped, pressure_reaped_bytes, pressure_report_ns;
-   uint32_t host_epoch_seen;
+   uint32_t host_epoch_seen; /* atomic reads; updated with lock held */
    int pressure_token;
-   bool trim_stopping, pressure_deferred, pressure_relayed;
+   bool trim_stopping, pressure_relayed;
    /* Under lock. Emit first no-match and first compatible-deferred failure. */
    bool bomap_witness_no_match, bomap_witness_match;
 };
-/* Host epochs arrive on successful BO maps. Duplicate or older replies cannot
- * extend the admission pause. Relay new epochs without calling notify from
- * allocation threads. */
+/* Publish a new host epoch once per process. Each device that observes it
+ * also schedules its own trim, without waiting for the notification relay. */
 static constexpr char darwin_pressure_notification[] = "org.xnulinux.turnip.host-pressure";
 static constexpr uint64_t darwin_pressure_hold_ns = 2000000000ull;
 static constexpr uint64_t darwin_pressure_cold_ns = 250000000ull;
 static constexpr uint64_t darwin_pressure_batch_ns = 20000000ull;
 static constexpr unsigned darwin_pressure_release_limit = 4;
 static constexpr unsigned darwin_pressure_inspect_limit = 8;
+static pthread_mutex_t darwin_host_pressure_lock = PTHREAD_MUTEX_INITIALIZER;
 static std::atomic<uint32_t> darwin_host_epoch;
 static std::atomic<uint64_t> darwin_pressure_until_ns;
 static dispatch_source_t darwin_pressure_relay;
@@ -697,17 +703,21 @@ darwin_newer_pressure_epoch(uint32_t epoch, uint32_t seen)
 static bool
 darwin_record_host_pressure(uint32_t epoch)
 {
-   uint32_t seen = darwin_host_epoch.load(std::memory_order_relaxed);
-   while (darwin_newer_pressure_epoch(epoch, seen)) {
+   if (!darwin_newer_pressure_epoch(epoch, darwin_host_epoch.load(std::memory_order_acquire)))
+      return false;
+
+   pthread_mutex_lock(&darwin_host_pressure_lock);
+   const bool publish =
+      darwin_newer_pressure_epoch(epoch, darwin_host_epoch.load(std::memory_order_relaxed));
+   if (publish) {
+      /* A device may wake on this epoch before the first observer posts the
+       * process relay. Publish the pressure window before exposing the epoch. */
       const uint64_t expiry = os_time_get_nano() + darwin_pressure_hold_ns;
-      if (darwin_host_epoch.compare_exchange_weak(seen, epoch, std::memory_order_relaxed)) {
-         uint64_t until = darwin_pressure_until_ns.load(std::memory_order_relaxed);
-         while (until < expiry && !darwin_pressure_until_ns.compare_exchange_weak(
-                                      until, expiry, std::memory_order_release, std::memory_order_relaxed)) {}
-         return true;
-      }
+      darwin_pressure_until_ns.store(expiry, std::memory_order_release);
+      darwin_host_epoch.store(epoch, std::memory_order_release);
    }
-   return false;
+   pthread_mutex_unlock(&darwin_host_pressure_lock);
+   return publish;
 }
 
 static void
@@ -737,12 +747,16 @@ darwin_start_pressure_relay(void)
 }
 
 static void
-darwin_observe_host_pressure(struct darwin_retire_state *retire, uint32_t epoch)
+darwin_observe_host_pressure(void *context, uint32_t epoch)
 {
-   if (!epoch || !retire->pressure_wake || !darwin_record_host_pressure(epoch))
+   auto *retire = static_cast<struct darwin_retire_state *>(context);
+   if (!epoch || !retire->pressure_wake)
       return;
-   dispatch_source_merge_data(retire->pressure_wake, 1);
-   if (darwin_pressure_relay)
+
+   const bool publish = darwin_record_host_pressure(epoch);
+   if (darwin_newer_pressure_epoch(epoch, p_atomic_read_relaxed(&retire->host_epoch_seen)))
+      dispatch_source_merge_data(retire->pressure_wake, 1);
+   if (publish && darwin_pressure_relay)
       dispatch_source_merge_data(darwin_pressure_relay, 1);
 }
 
@@ -786,10 +800,12 @@ tu_darwin_bo_cache_stats(uint64_t out[8])
 
 static kern_return_t
 dw_call(uint32_t method, const void *in, size_t in_size, void *out,
-        size_t out_size, uint32_t *pressure_epoch = nullptr, bool protect_native_bo = false)
+        size_t out_size, uint32_t *pressure_epoch = nullptr,
+        dwv_bo_access gpu_access = dwv_bo_access::ordinary,
+        const dwv_pressure_observer *observer = nullptr)
 {
    if (dw.virtgpu)
-      return dwv_call(method, in, in_size, out, out_size, pressure_epoch, protect_native_bo);
+      return dwv_call(method, in, in_size, out, out_size, pressure_epoch, gpu_access, observer);
    size_t out_bytes = out_size;
    if (!dw.tunnel)
       return IOConnectCallStructMethod(dw.conn, method, in, in_size, out_size ? out : NULL,
@@ -1606,7 +1622,6 @@ darwin_reap_locked(struct tu_device *dev, struct darwin_retire_state *retire,
    const uint64_t paused_until = retire->pressure_wake ?
       darwin_pressure_until_ns.load(std::memory_order_acquire) : 0;
    const bool paused = paused_until && uint64_t(os_time_get_nano()) < paused_until;
-   retire->pressure_deferred = false;
    /* Keep observations within this sweep. Some transports return wrapping
     * hardware timestamps and a previously pending fence can now be done. */
    uint64_t completed_fence = 0, pending_fence = 0;
@@ -1655,10 +1670,8 @@ darwin_reap_locked(struct tu_device *dev, struct darwin_retire_state *retire,
       const bool defer_cache = paused && bo->cacheable && !pressure_release_budget;
       if (witness && retire->failure == VK_SUCCESS)
          darwin_observe_bomap_retirement(witness, bo, ready, defer_cache);
-      if (ready && defer_cache) {
+      if (ready && defer_cache)
          ready = false;
-         retire->pressure_deferred = true;
-      }
       if (ready && (pressure_release_budget || !bo->cacheable || !darwin_cache_put(dev, retire, bo))) {
          if (pressure_release_budget)
             --*pressure_release_budget;
@@ -1689,7 +1702,7 @@ darwin_reap_locked(struct tu_device *dev, struct darwin_retire_state *retire,
 
 /* Adapted from the idle trim in UniXNU-piano (MIT). XnuDrm creates the
  * backing at BoMap, so this first step runs retirement and expiry without
- * extending BoMap's synchronous retry. The video shadow budget is separate. */
+ * extending BoMap's synchronous retry. Every cached BO has the same idle lifetime. */
 static constexpr uint64_t darwin_idle_age_ns = 2000000000ull;
 
 static void
@@ -1698,10 +1711,16 @@ darwin_arm_idle_trim(struct darwin_retire_state *retire)
    if (!retire->trim_timer || retire->trim_stopping || retire->failure != VK_SUCCESS)
       return;
 
-   if (!retire->idle_trim_ns && (retire->count || retire->cache_bytes != retire->video_shadow_bytes))
-      retire->idle_trim_ns = os_time_get_nano() + darwin_idle_age_ns;
-   if (!retire->pressure_trim_ns && retire->pressure_deferred)
-      retire->pressure_trim_ns = os_time_get_nano() + darwin_pressure_batch_ns;
+   const uint64_t now = os_time_get_nano();
+   if (!retire->idle_trim_ns && (retire->count || retire->cache_count))
+      retire->idle_trim_ns = now + darwin_idle_age_ns;
+   if (!retire->pressure_trim_ns && retire->pressure_wake && retire->count) {
+      /* A BO can enter retirement after an empty pressure sweep stopped
+       * polling. Follow its fence even if the foreground poll timed out. */
+      const uint64_t until = darwin_pressure_until_ns.load(std::memory_order_acquire);
+      if (now < until && until - now > darwin_pressure_batch_ns)
+         retire->pressure_trim_ns = now + darwin_pressure_batch_ns;
+   }
 
    const bool pressure_first = retire->pressure_trim_ns &&
       (!retire->idle_trim_ns || retire->pressure_trim_ns <= retire->idle_trim_ns);
@@ -1710,7 +1729,6 @@ darwin_arm_idle_trim(struct darwin_retire_state *retire)
       return;
 
    retire->trim_due_ns = due;
-   const uint64_t now = os_time_get_nano();
    dispatch_source_set_timer(retire->trim_timer,
                              dispatch_time(DISPATCH_TIME_NOW, due > now ? due - now : 0),
                              DISPATCH_TIME_FOREVER, pressure_first ? 1000000ull : darwin_idle_age_ns / 4);
@@ -1720,11 +1738,15 @@ static void
 darwin_schedule_host_trim(struct darwin_retire_state *retire, uint32_t epoch, bool relayed)
 {
    pthread_mutex_lock(&retire->lock);
-   if (!retire->trim_stopping && darwin_newer_pressure_epoch(epoch, retire->host_epoch_seen)) {
-      retire->host_epoch_seen = epoch;
-      retire->pressure_relayed = relayed;
-      retire->pressure_trim_ns = os_time_get_nano();
-      darwin_arm_idle_trim(retire);
+   if (!retire->trim_stopping &&
+       darwin_newer_pressure_epoch(epoch, p_atomic_read_relaxed(&retire->host_epoch_seen))) {
+      p_atomic_set(&retire->host_epoch_seen, epoch);
+      const uint64_t now = os_time_get_nano();
+      if (now < darwin_pressure_until_ns.load(std::memory_order_acquire)) {
+         retire->pressure_relayed = relayed;
+         retire->pressure_trim_ns = now;
+         darwin_arm_idle_trim(retire);
+      }
    }
    pthread_mutex_unlock(&retire->lock);
 }
@@ -1733,7 +1755,7 @@ static void
 darwin_local_pressure_wake(void *context)
 {
    darwin_schedule_host_trim(static_cast<struct darwin_retire_state *>(context),
-                             darwin_host_epoch.load(std::memory_order_relaxed), false);
+                             darwin_host_epoch.load(std::memory_order_acquire), false);
 }
 
 /* Cache entries already passed their fence. Take the oldest cold entries
@@ -1770,10 +1792,8 @@ static void
 darwin_pressure_trim(struct tu_device *dev, struct darwin_retire_state *retire, uint64_t now)
 {
    const uint64_t until = darwin_pressure_until_ns.load(std::memory_order_acquire);
-   if (now >= until) {
-      retire->pressure_deferred = false;
+   if (now >= until)
       return;
-   }
 
    const uint64_t before_cache = retire->pressure_evicted_bytes;
    const uint64_t before_reap = retire->pressure_reaped_bytes;
@@ -1787,7 +1807,7 @@ darwin_pressure_trim(struct tu_device *dev, struct darwin_retire_state *retire, 
       retire->pressure_report_ns = now + darwin_pressure_cold_ns;
       os_log(OS_LOG_DEFAULT,
              "YUDI_PRESSURE_TRIM epoch=%u source=%{public}s cached=%llu cache_bytes=%llu retired=%llu retire_bytes=%llu pending=%u",
-             retire->host_epoch_seen, retire->pressure_relayed ? "relay" : "local",
+             p_atomic_read_relaxed(&retire->host_epoch_seen), retire->pressure_relayed ? "relay" : "local",
              (unsigned long long)retire->pressure_evicted, (unsigned long long)retire->pressure_evicted_bytes,
              (unsigned long long)retire->pressure_reaped, (unsigned long long)retire->pressure_reaped_bytes,
              retire->count);
@@ -1803,8 +1823,6 @@ darwin_pressure_trim(struct tu_device *dev, struct darwin_retire_state *retire, 
    }
    if (next < until)
       retire->pressure_trim_ns = next;
-   else
-      retire->pressure_deferred = false;
 }
 
 static void
@@ -1813,8 +1831,7 @@ darwin_expire_idle_cache(struct tu_device *dev, struct darwin_retire_state *reti
 {
    for (unsigned i = retire->cache_count; i-- > 0;) {
       const auto &entry = retire->cache[i];
-      if (entry.storage_class == darwin_cache_class::video_shadow ||
-          now < entry.cached_ns || now - entry.cached_ns < darwin_idle_age_ns)
+      if (now < entry.cached_ns || now - entry.cached_ns < darwin_idle_age_ns)
          continue;
 
       VkResult result = darwin_cache_evict(dev, retire, i);
@@ -2007,8 +2024,8 @@ darwin_report_bomap_witness(struct darwin_retire_state *retire,
 }
 
 /* After BoMap's round trip, a finished buffer may still be in retirement.
- * Prefer the existing cache flush. With nothing evicted, reuse one bounded,
- * nonblocking pressure sweep before giving up on this allocation. */
+ * Reuse the bounded, nonblocking pressure sweep when the cache released
+ * less backing than this allocation requested. */
 static VkResult
 darwin_reclaim_failed_bomap(struct tu_device *dev, struct darwin_retire_state *retire,
                             uint64_t size, kern_return_t status, uint32_t pressure_epoch,
@@ -2021,7 +2038,9 @@ darwin_reclaim_failed_bomap(struct tu_device *dev, struct darwin_retire_state *r
    const unsigned evicted = cached_before - retire->cache_count;
    uint64_t reclaimed = cache_bytes_before - retire->cache_bytes;
    VkResult result = retire->failure;
-   const bool sweep_retired = result == VK_SUCCESS && !evicted && retire->count;
+   const bool cache_shortfall = reclaimed < size;
+   const bool sweep_retired = result == VK_SUCCESS && retire->count &&
+                              cache_shortfall;
    bool released_retired = false;
    if (sweep_retired) {
       const uint64_t before = retire->pressure_reaped;
@@ -2032,7 +2051,44 @@ darwin_reclaim_failed_bomap(struct tu_device *dev, struct darwin_retire_state *r
       reclaimed += retire->pressure_reaped_bytes - bytes_before;
       darwin_arm_idle_trim(retire);
    }
+   const bool wait_retired = sweep_retired && result == VK_SUCCESS &&
+                             !evicted && !released_retired;
+   uint64_t observed_cache_bytes = retire->cache_bytes;
+   uint64_t observed_retired_bytes = retire->pressure_reaped_bytes;
    pthread_mutex_unlock(&retire->lock);
+
+   /* Preserve the installed bounded wait: sleeping must not hold the retire
+    * lock, and a fence or Busy release remains owned until a later sweep.
+    * This is a sleep-count bound, not a wall-clock deadline.
+    */
+   for (unsigned poll = 0; wait_retired && poll < 8 &&
+                           result == VK_SUCCESS && !released_retired; ++poll) {
+      usleep(25000);
+      pthread_mutex_lock(&retire->lock);
+      ++retire->pressure_waits;
+      const uint64_t cache_released = observed_cache_bytes > retire->cache_bytes ?
+         observed_cache_bytes - retire->cache_bytes : 0;
+      const uint64_t retired_released = retire->pressure_reaped_bytes - observed_retired_bytes;
+      reclaimed += cache_released + retired_released;
+      released_retired = cache_released || retired_released;
+      /* A concurrent release does not make a persistent device failure safe. */
+      result = retire->failure;
+      if (result == VK_SUCCESS && !released_retired && retire->count) {
+         const uint64_t before = retire->pressure_reaped;
+         const uint64_t bytes_before = retire->pressure_reaped_bytes;
+         unsigned budget = darwin_pressure_release_limit;
+         result = darwin_reap_locked(dev, retire, &budget);
+         released_retired = retire->pressure_reaped != before;
+         reclaimed += retire->pressure_reaped_bytes - bytes_before;
+         darwin_arm_idle_trim(retire);
+      }
+      const bool pending = retire->count != 0;
+      observed_cache_bytes = retire->cache_bytes;
+      observed_retired_bytes = retire->pressure_reaped_bytes;
+      pthread_mutex_unlock(&retire->lock);
+      if (!pending)
+         break;
+   }
 
    /* Publish pressure after measuring releases made for this request. */
    darwin_observe_host_pressure(retire, pressure_epoch);
@@ -2040,6 +2096,8 @@ darwin_reclaim_failed_bomap(struct tu_device *dev, struct darwin_retire_state *r
    const char *event = "no-cache-evicted";
    if (result != VK_SUCCESS)
       event = sweep_retired ? "retired-release-failed" : "cache-release-failed";
+   else if (evicted && released_retired)
+      event = "retry-after-eviction-and-retired-release";
    else if (evicted)
       event = "retry-after-eviction";
    else if (released_retired)
@@ -2201,8 +2259,14 @@ darwin_bo_init(struct tu_device *dev, struct vk_object_base *base,
       };
       NativeAdrenoAbiBoMapReply mapped = {};
       uint32_t pressure_epoch = 0;
+      dwv_bo_access wire_access = dwv_bo_access::ordinary;
+      if (darwin_private_command_access(gpu_access))
+         wire_access = dwv_bo_access::private_commands;
+      else if (protect_native_bo)
+         wire_access = dwv_bo_access::native_read_only;
+      const dwv_pressure_observer pressure_observer = {darwin_observe_host_pressure, retire};
       kr = dw_call(NativeAdrenoMethodBoMap, &map, sizeof(map), &mapped, sizeof(mapped),
-                   &pressure_epoch, protect_native_bo);
+                   &pressure_epoch, wire_access, &pressure_observer);
       if (kr == KERN_SUCCESS)
          darwin_observe_host_pressure(retire, pressure_epoch);
       if (kr != KERN_SUCCESS) {
@@ -2793,10 +2857,9 @@ vk_darwin_sync_wait_many(struct vk_device *_device, uint32_t wait_count,
       for (;;) {
          for (uint32_t i = 0; i < wait_count; i++) {
             struct vk_darwin_sync *s = container_of(waits[i].sync, struct vk_darwin_sync, vk);
-            if (darwin_sync_wait(device, s, 0) == VK_SUCCESS ||
-                (s->state == DARWIN_SYNC_FENCE &&
-                 dw_wait_fence_locked_free(device, s->fence, 0) == VK_SUCCESS))
-               return VK_SUCCESS;
+            const VkResult result = darwin_sync_wait(device, s, 0);
+            if (result != VK_TIMEOUT)
+               return result;
          }
          if (abs_timeout_ns != UINT64_MAX && os_time_get_nano() >= abs_timeout_ns)
             return VK_TIMEOUT;
@@ -3256,7 +3319,8 @@ darwin_device_finish(struct tu_device *dev)
    if (debug_get_bool_option("TU_DARWIN_RETIRE_TRACE", false) && retire->trim_device)
       mesa_logi("darwin idle BO trim: retired=%llu evicted=%llu host_epoch=%u pressure_evicted=%llu pressure_bytes=%llu",
                 (unsigned long long)retire->idle_reaped, (unsigned long long)retire->idle_evicted,
-                retire->host_epoch_seen, (unsigned long long)retire->pressure_evicted,
+                p_atomic_read_relaxed(&retire->host_epoch_seen),
+                (unsigned long long)retire->pressure_evicted,
                 (unsigned long long)retire->pressure_evicted_bytes);
    if (retire->cache_stats.lookups)
       darwin_cache_log(retire);

@@ -1,0 +1,526 @@
+{
+  "date": "2026-12-06",
+  "device": "yudi",
+  "workload": [
+    "Safari WebGL 240s",
+    "window resize/minimize/restore",
+    "3840x2160 HEVC Main10 x420, twice",
+    "lock/idle/wake/unlock",
+    "Safari WebGL 90s after unlock"
+  ],
+  "observations": {
+    "presented_shared_single_copy": 3004,
+    "host_uploads": 0,
+    "kgsl_faults": 0,
+    "video_page_group_rejections": 47,
+    "ca_fence_timeouts": 1
+  },
+  "binary_sha256": {
+    "host_renderer": "1a46e039003d5689ce152456b9f956580faa860b116721e92c354e012c57267e",
+    "host_daemon": "1f2c5eff7ce50ac093177000eabf8faf22a1b8960543ba6037f6135fb5e7fd3c",
+    "dma16": "505e2f61a0968d0d7b4b767068134a9628279bb8fffdeaac6549ae3417e2f882",
+    "scanout_provider": "7c87d6849e1b5528d533f892b6b1894ccd58a1268f0a18c19b0247e67a38141a",
+    "writer": "b589a1b8a6a20357d253cec8a23a08d24d46518d573d67238c455afd3bf78dc5",
+    "display_bridge": "e1adbfc9bc4df1471e5c67ff4f6ca6031049bc22adf8216860700a653901d8e1",
+    "kernel_collection": "2d5815ae86862f4be7edd22ed77e6f69264e99657cb2d5acd04c41bc4f58b873",
+    "guest_metal_sealed": "cbed5a96c53a161894de139f6898762c76dea57ed48bb552d01ad2ebcc8f74e7",
+    "guest_metal_before_seal": "9d081c4d319895113d72a181f10df5db8f9fd379a7bb22c84ea8b039a7ec3194",
+    "rust_runtime": "7ff185a0c8c790f6a1702c91aa5c9f3855af15d7de553f3e8de84dcab77eeca1",
+    "turnip": "a1cb79a8c05c3082d0657df24046a160d45f0f165a45e09abaf1bd503a8529b7",
+    "vulkan_loader": "f4712c6def238d8562b9be0ed304e92b0e37f9a0d4d77beea71de7a266506e10"
+  },
+  "rust_rebuild": {
+    "sha256": "7ff185a0c8c790f6a1702c91aa5c9f3855af15d7de553f3e8de84dcab77eeca1",
+    "exact_file_match": true,
+    "bytes": 33977376,
+    "upstream": "https://github.com/steelbrain/metal2vulkan",
+    "revision": "d9236a8a11d3b90a1aa27b54e2d74d3891c4d2e5",
+    "overlay_source_files": 34
+  },
+  "sources": {
+    "source/graphics/display-bridge/anland_device.h": {
+      "component": "Anland display bridge",
+      "sha256": "d0c3a618f550199eaada22744b718bd4b63c731676ab583164003e92d534f990"
+    },
+    "source/graphics/display-bridge/bridge-idle.h": {
+      "component": "Anland display bridge",
+      "sha256": "9dfda7f3a575ca949f0aac76117057599093b4af142b9ac015964baf93a9e6c7"
+    },
+    "source/graphics/display-bridge/bridge-input.h": {
+      "component": "Anland display bridge",
+      "sha256": "7ff40b8952812355bb882db80c8451caef9de53ae6355572271f746ef485d5dc"
+    },
+    "source/graphics/display-bridge/display_gpu.c": {
+      "component": "Anland display bridge",
+      "sha256": "2823be355de4b4b965dc2088ab83727832ea0a62cf09c05e80d43296f2b19326"
+    },
+    "source/graphics/display-bridge/display_gpu.h": {
+      "component": "Anland display bridge",
+      "sha256": "afa95de38f0b4d43c9690646975397b9771c08c7fcfc631aeec11d974605eb4f"
+    },
+    "source/graphics/display-bridge/display_viewport.h": {
+      "component": "Anland display bridge",
+      "sha256": "21e59305c7888fe0e27ce36c39d826fabe121dbd7552f11f46f591c823e21756"
+    },
+    "source/graphics/display-bridge/mac-anland-fixed-shared.c": {
+      "component": "Anland display bridge",
+      "sha256": "eaaa1345efc073736d488f7850753248cf32847d6158ca57a905d3e35e151de8"
+    },
+    "source/graphics/display-bridge/scanout_order.h": {
+      "component": "Anland display bridge",
+      "sha256": "3fbd029550752de4bc328f2db29ad63e6e6db621016d1a9293c124f14f24dae7"
+    },
+    "source/graphics/display-bridge/shared_scanout.h": {
+      "component": "Anland display bridge",
+      "sha256": "d6d13d2312b645b2c6f2892e7e1a217f5a3651bdd801e3202a726d3b38d5926b"
+    },
+    "source/graphics/display-bridge/yudi_dma16_ioctl.h": {
+      "component": "Anland display bridge",
+      "sha256": "97a5f6c6a23bdb7564ea9e5e4db4e59759bdc49718c813dd31878e2cae164172"
+    },
+    "source/graphics/host/Makefile": {
+      "component": "dma16",
+      "sha256": "6951489f03f062d6b27b4c7a9f9520e770566bc184530aafa8e7ff4511470ad8"
+    },
+    "source/graphics/host/anland_device.h": {
+      "component": "daemon",
+      "sha256": "d0c3a618f550199eaada22744b718bd4b63c731676ab583164003e92d534f990"
+    },
+    "source/graphics/host/display_gpu.h": {
+      "component": "daemon",
+      "sha256": "2e5213eaa7003b41ead2b50db9d0905cf014f894443007a354e38971b8aca1a5"
+    },
+    "source/graphics/host/iosurface_import.h": {
+      "component": "daemon",
+      "sha256": "9a94581fc2adc447dc1b7d31e80706e9ed272aa58f105c3f649d0d68d474cb0b"
+    },
+    "source/graphics/host/iosurface_probe_host.h": {
+      "component": "daemon",
+      "sha256": "b6bca14d206856b60ecf7e9cd1f155dae071adb14eb7250b757af25e35e8124e"
+    },
+    "source/graphics/host/kgsl/kgsl_renderer.h": {
+      "component": "renderer",
+      "sha256": "6bccbbcb52266234f94baa10c1240ddb29eeebaf31bf6289055c18e1264cac6c"
+    },
+    "source/graphics/host/kgsl/msm_kgsl.h": {
+      "component": "renderer",
+      "sha256": "1a48935929a9cb13cef0325604f72d2268e1e608fe7d7faffd471c0bf09c0bfc"
+    },
+    "source/graphics/host/kgsl_renderer.c": {
+      "component": "renderer",
+      "sha256": "812d22199a94c22629da58313201cdbda36a6535b960a6988857faa7b57ce555"
+    },
+    "source/graphics/host/scanout_lease_io.h": {
+      "component": "daemon",
+      "sha256": "ea9bf8c5042a01a4d5e2316288cf3411d6824bccd87ad573ce92daf9de3950a2"
+    },
+    "source/graphics/host/vgpu_daemon.c": {
+      "component": "daemon",
+      "sha256": "e6da4bd0dbc94337f775570190aa1c888237bd14c999ef9a30f40a04b0451191"
+    },
+    "source/graphics/host/xnudrm_proto.h": {
+      "component": "daemon",
+      "sha256": "6b5b122eaa55e318f9880b6bf51551281cacf11048a35d0b7217e75600b66489"
+    },
+    "source/graphics/host/yudi_dma16.c": {
+      "component": "dma16",
+      "sha256": "d6dee214cf67bed05e8730d81c016893dee0b66adea66cf98124c108e9618e28"
+    },
+    "source/graphics/host/yudi_dma16_ioctl.h": {
+      "component": "daemon",
+      "sha256": "97a5f6c6a23bdb7564ea9e5e4db4e59759bdc49718c813dd31878e2cae164172"
+    },
+    "source/graphics/host/yudi_scanout_lease.h": {
+      "component": "daemon",
+      "sha256": "7c33d2c0c18b2f387d808f7dfc49caadcd84810d8734a8a12809bcb5fcf3f904"
+    },
+    "source/graphics/metal2vulkan/XnuCpuMetalPlugin.mm": {
+      "component": "Metal",
+      "sha256": "1e3ed852f412b6afc379fefaaa3298bb1e23a23969580fdd857f202e68b72e58"
+    },
+    "source/graphics/metal2vulkan/XnuCpuMetalShim.h": {
+      "component": "Metal",
+      "sha256": "76e82221ba9df0e46a48792274f0f248c46ef49b8bca1c9c6cd50d35aeb06fdd"
+    },
+    "source/graphics/metal2vulkan/composition-witness.h": {
+      "component": "Metal",
+      "sha256": "bb470302e510739432c54f413567850bc439106e0ab5d090047ce57d0eb22dc9"
+    },
+    "source/graphics/metal2vulkan/iosurface-bgra-patch.h": {
+      "component": "Metal",
+      "sha256": "de28b4d9431dac9f8174650a198d7be260304ee40181aea61df6079c57fb5798"
+    },
+    "source/graphics/metal2vulkan/iosurface-freshness.h": {
+      "component": "Metal",
+      "sha256": "062d351a7e7b05883ed95d9bcfb1c74633c853e17847c2ba4e5883a92d41ecbe"
+    },
+    "source/graphics/metal2vulkan/iosurface-writeback.h": {
+      "component": "Metal",
+      "sha256": "aebf42b8e0d48e4b2a6ccc42ec1531624b93723669dcbab75eb497df7e93bfd0"
+    },
+    "source/graphics/metal2vulkan/scanout-fingerprint.h": {
+      "component": "Metal",
+      "sha256": "efdd7ed09ecc2bb041c4edd3931d3d4e64c5dce66225df60ddf2655b20c8c366"
+    },
+    "source/graphics/metal2vulkan/xnu_m2v.h": {
+      "component": "Metal",
+      "sha256": "92cd085ac544022ee8bdf4d2eb164686a18dfa5b890e65644154ffc34c24bb39"
+    },
+    "source/graphics/scanout-provider/shared_scanout.h": {
+      "component": "scanout provider",
+      "sha256": "ec61c132cf34e50134c33f3628dcdc57f5a892309f54943d649b474d2e95f8f8"
+    },
+    "source/graphics/scanout-provider/yudi-scanout/Makefile": {
+      "component": "scanout provider",
+      "sha256": "245207e44ee304644548843dbe9091aaea91bdd54257cd70d9631a272da12c45"
+    },
+    "source/graphics/scanout-provider/yudi-scanout/yudi_scanout.c": {
+      "component": "scanout provider",
+      "sha256": "787e89ca5a40c0b32b38cc319e61ea32e51d3307d560d9149fb5f64e09dbbe12"
+    },
+    "source/graphics/turnip/NativeAdrenoABI.h": {
+      "component": "Turnip",
+      "sha256": "08b695a58b98afe5ff10ee78d13b821ce5f8b6abb791c2654b81f05ea63ede4b"
+    },
+    "source/graphics/turnip/tu_cmd_buffer.cc": {
+      "component": "Turnip",
+      "sha256": "82efc0008e8987833f34e02b976b76fd8c366efa405bb821dc286f75f502181d"
+    },
+    "source/graphics/turnip/tu_cmd_draw_state.h": {
+      "component": "Turnip",
+      "sha256": "a18c2e214424dcb06796976a53a0d63b82e96b2fb11a201ba28da1d751cf4554"
+    },
+    "source/graphics/turnip/tu_darwin_ib_book.h": {
+      "component": "Turnip",
+      "sha256": "27309bd497bfbcb05a3756b9cc352f54833db11f14f1d7ee68188b720c185ec3"
+    },
+    "source/graphics/turnip/tu_darwin_ib_lineage.h": {
+      "component": "Turnip",
+      "sha256": "964adb06cfde5c14550dba995702997f5928af315edabeda1b850131a0543703"
+    },
+    "source/graphics/turnip/tu_darwin_pipeline_commands.inc": {
+      "component": "Turnip",
+      "sha256": "769cabbe5941040c705ca6c3b5407e72f8c87937e1dd9be28e5da9e78bac9645"
+    },
+    "source/graphics/turnip/tu_darwin_private_commands.h": {
+      "component": "Turnip",
+      "sha256": "283e7ada7ef6ddee4ed7c441e2d5c58f78e3a906d148aad855e6f38e7c60a825"
+    },
+    "source/graphics/turnip/tu_knl.h": {
+      "component": "Turnip",
+      "sha256": "67a872127a172f616968d283a3554772ee8fc2c9e2bfda6576ea7dc636b70be1"
+    },
+    "source/graphics/turnip/tu_knl_darwin.cc": {
+      "component": "Turnip",
+      "sha256": "3aba3ed3d560397071ce5c0afc91052f96cadd9d80a685fb45830b4ebb1228c1"
+    },
+    "source/graphics/turnip/tu_knl_darwin_virtgpu.h": {
+      "component": "Turnip",
+      "sha256": "48e613bc22de87f07fc92bd567729fbe4ef09e0e2487144b96ca5647f4357015"
+    },
+    "source/graphics/turnip/tu_pipeline.cc": {
+      "component": "Turnip",
+      "sha256": "5d962a5b8669bd31ca71bf93b569829d8c592e280c0df51107f77412c242e11d"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/LICENSE": {
+      "component": "Metal2Vulkan license",
+      "sha256": "672ded943eeab6d5fdb81c68fd3cf4e2a10fc324dc52c23feb8dded444b9207b"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/LICENSE-GPL-2.0": {
+      "component": "Metal2Vulkan license",
+      "sha256": "edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/LICENSE-GPL-3.0": {
+      "component": "Metal2Vulkan license",
+      "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/LICENSE-LGPL-3.0": {
+      "component": "Metal2Vulkan license",
+      "sha256": "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/buffer.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "68a96c7ba65c4346d7e74bbd12b3734b2714d005d64d959ee30263328931ae50"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/buffer_descriptor.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "ec2711ffde5bb43cd1888c8244a1f65e2ce0b75c63e34e1e0cb04e51b2bbf3e1"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/command_buffer/completion.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "7991470b88aaf5322e6fbfa19d00dffcc2ae14a43ee484c6fcae08955b7ff4b4"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/command_buffer/copies_again.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "6d254306785dbccfa1a1f2374d1f95dca8ae4b0bee4736cbcf581ac2f35dbe9d"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/command_buffer/group.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "68e8f50d9621ed02668b80f35f612405efb29aa21b9887b7a7224ef2f9d52ac9"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/command_buffer/mod.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "ca426cfda558d61f9bf1923fcd7c7517ec4fceb044671900ae99c0d7f18ff1c7"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/command_buffer/stall.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "c7b8749a11a07750d0d1f7f5f9facd69916b21232a0aaeb10a2485b3cabd1b09"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/command_buffer/submit.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "04a82d96bcd450325935cabd3da074576c7ced1c81a7fd5b327d686e23111f75"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/copied.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "3d9005f18ab7fe64f2af8fd5cad0dc4170b1f3aa47078693b98efa9c1a48ed54"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/depth_copy.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "a7e20d2102f00c3105bf22a3e79139869c9aa7448ed5fd7d1567ca1c134baad6"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/device/adopt.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "81d602188e537708db68d92b6aeaa73d6c6c15ee13f1102dad9e055fa7109426"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/device/create.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "b87a3b9643774338c76436fdb272cfa8aced2092d878d1b63cd97e787ae21ab1"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/device/keeper.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "f01f70e7dfeb0fa85398dfa62d6d34d999bc4006823f54baaac168f142298cde"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/device/line.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "b856d444b6dc2d3bfb38369197253c7864c22eef9af417d5f91731c422dbd868"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/device/local_submit_loss.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "6234ac7ccf0ff08ea24a6cc73f861a063b62c9c61e9e618b1bd9b6e299b515fe"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/device/mod.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "ce94d90d5d530470c1fd7424ac37f1584f41a939098c7b9aa2a107ce73de4150"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/device/relay.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "b547689b2cdcf6a15295c9f3892e3287bf7ee2d471831f6b7ab09a23b318a486"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/device/submit.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "fe20bc388346893a238b98c00d2ea646cc07a102449510fc59c0dc2bcbadf29a"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/driver_defects.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "70c9caa285cd3a2c49b1e047e4e8050c951dafee5e8d37b8a96ad186eed87b0f"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/families/mod.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "3da474eef8ec569591ec774793242bc92282da6946bf26ecd92decbebf9203ae"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/host_memory.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "6c0e1981f84c3c0d1a352706d167f3ab760b72e98bb03b030966171ed51a63ac"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/lib.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "65cbff7da84b77b36121766c5d56106eb09c10eab9a95b65ee6bf30fe58d4aa7"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/memory.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "c7a8dd6c048380c530c8ade0c174251c12293faded3c4ead497210132e4d4303"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/pipeline/objects.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "c0366c188235de5efb343eb0f3af6b03169df5963f9027776ae4c649480dcf51"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/texture.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "3a8f8ae0566fa0291ee3a35639200d77e4972e559e468ccebfbfbd12bcd22d5a"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/texture/lazy_shadow.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "43c652f34781d2f74e45d93a8fe00598af6a149ca7c11717e29e66af64d99183"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/texture/route.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "ff00974b3923a55072de6cb960d5bef30b151496d0ac1b8091d8c0ecda4196ec"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/texture/ycbcr_image.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "f37d5dca18f85be544d206bb9a9313afa5bd57270a7821b165ba4178dd69662f"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/ycbcr.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "88da2fd6d74d9692b886eb369f268b512327e74ce0f5c29402756e9841d07667"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/yudi_diagnostics.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "45245b964034dacaa1c7afaafc91630d7173881adebaa080b63469b208a3c46e"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan/src/device/derive.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "a1f70e916a6f391ecc8523a579b1ada2cf233ff1b384fb0dae325652cc398bb9"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan/src/device/description.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "8a74d8bc29dcb519db84b9c6714318403d7973aa5d16dab7d32c302eabf8992c"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan/src/device/driver_facts.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "6feea4ff39f5ee309c5e45f25935473fa0f11947539873677ffa181ef45a2a81"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan/src/device/function_storage.rs": {
+      "component": "Metal2Vulkan vendor overlay",
+      "sha256": "6308cb5401010df5afacc0fe83e81286878b79ce813cbafa816bdeef84d3708f"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/xnu-cpu-metal-bundle/XnuCpuMetalPlugin.mm": {
+      "component": "Metal",
+      "sha256": "1e3ed852f412b6afc379fefaaa3298bb1e23a23969580fdd857f202e68b72e58"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/xnu-cpu-metal-bundle/XnuCpuMetalShim.h": {
+      "component": "Metal",
+      "sha256": "76e82221ba9df0e46a48792274f0f248c46ef49b8bca1c9c6cd50d35aeb06fdd"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/xnu-cpu-metal-bundle/composition-witness.h": {
+      "component": "Metal",
+      "sha256": "bb470302e510739432c54f413567850bc439106e0ab5d090047ce57d0eb22dc9"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/xnu-cpu-metal-bundle/iosurface-bgra-patch.h": {
+      "component": "Metal",
+      "sha256": "de28b4d9431dac9f8174650a198d7be260304ee40181aea61df6079c57fb5798"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/xnu-cpu-metal-bundle/iosurface-freshness.h": {
+      "component": "Metal",
+      "sha256": "062d351a7e7b05883ed95d9bcfb1c74633c853e17847c2ba4e5883a92d41ecbe"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/xnu-cpu-metal-bundle/iosurface-writeback.h": {
+      "component": "Metal",
+      "sha256": "aebf42b8e0d48e4b2a6ccc42ec1531624b93723669dcbab75eb497df7e93bfd0"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/xnu-cpu-metal-bundle/scanout-fingerprint.h": {
+      "component": "Metal",
+      "sha256": "efdd7ed09ecc2bb041c4edd3931d3d4e64c5dce66225df60ddf2655b20c8c366"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/xnu-m2v-bridge/Cargo.lock": {
+      "component": "Rust bridge",
+      "sha256": "89982cadf22254e2f6d70cf323e056f64c4a50c9cb4dfc01db62830b372d2dab"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/xnu-m2v-bridge/Cargo.toml": {
+      "component": "Rust bridge",
+      "sha256": "2644f281b0ca31ae8ba8b0f818dfce7ddcb8088e08dca0197e3b8966afc74c97"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/xnu-m2v-bridge/build.rs": {
+      "component": "Rust bridge",
+      "sha256": "29b869061c6b137f9f854b2ff6bbc4891aaa5f5ecfbb368d468c6f3d06c2f83c"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/xnu-m2v-bridge/include/xnu_m2v.h": {
+      "component": "Rust bridge",
+      "sha256": "92cd085ac544022ee8bdf4d2eb164686a18dfa5b890e65644154ffc34c24bb39"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/xnu-m2v-bridge/src/lib.rs": {
+      "component": "Rust bridge",
+      "sha256": "8fa0b9e0e4fdc2c5fef5a5cb8ab507baf8b46a943299b7cf5297a968d8b2f59d"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/xnu-m2v-bridge/src/xnu_scanout.rs": {
+      "component": "Rust bridge",
+      "sha256": "ad9e86a74a211345ee28ae3631f12c5e419c5bf90b88e43b8796d57129006e51"
+    },
+    "source/xnulinux/gpu/xnu-cpu-metal/src/xnu-m2v-bridge/src/yudi_m2v_os_log.c": {
+      "component": "Rust bridge",
+      "sha256": "03d2766afebb34858b2b23a5837336ace627aa0ae38cbba421c9fa7b49a4161f"
+    },
+    "source/xnulinux/iosurface_import.h": {
+      "component": "writer",
+      "sha256": "9a94581fc2adc447dc1b7d31e80706e9ed272aa58f105c3f649d0d68d474cb0b"
+    },
+    "source/xnulinux/kexts/XnuDisplay/DroidVMVirtioGpu.h": {
+      "component": "XnuDisplay",
+      "sha256": "bc3b7d08452f8b31342a8a81ad315e7dfbfbb6e74788482ac2c37e6b4df7b9d3"
+    },
+    "source/xnulinux/kexts/XnuDisplay/IOMobileFramebufferABI.h": {
+      "component": "XnuDisplay",
+      "sha256": "af27d913532a6be68ed09ea511e7e36b33e455c40261544fad9dc316433aeaf2"
+    },
+    "source/xnulinux/kexts/XnuDisplay/XnuDisplay.cpp": {
+      "component": "XnuDisplay",
+      "sha256": "9c21bfc98b1a7a075860d74eee8cb542ef683e195c844ddea1361ccc2ecdf952"
+    },
+    "source/xnulinux/kexts/XnuDisplay/shared_scanout.h": {
+      "component": "XnuDisplay",
+      "sha256": "7dca69da248448090cfa3d5db52d51b13879cbb6915d4a34bbf72fded3c4e04c"
+    },
+    "source/xnulinux/kexts/scanout-fingerprint.h": {
+      "component": "XnuDisplay",
+      "sha256": "efdd7ed09ecc2bb041c4edd3931d3d4e64c5dce66225df60ddf2655b20c8c366"
+    },
+    "source/xnulinux/shared_scanout.h": {
+      "component": "writer",
+      "sha256": "69b8b8f75b2a36b40be19323641bfd04e9448365e54e568d4876ee61f2d81ee2"
+    },
+    "source/xnulinux/xnu-ko/Makefile": {
+      "component": "writer",
+      "sha256": "5c9144881886146b7f14211b2495cd66b1c1118c47a5da6fb071c76dbf25a497"
+    },
+    "source/xnulinux/xnu-ko/adt.c": {
+      "component": "writer",
+      "sha256": "308fb73438b2ef668ed9fe0542a9c80a846b96195074ed6a6dbf9190b047c716"
+    },
+    "source/xnulinux/xnu-ko/adt.h": {
+      "component": "writer",
+      "sha256": "dc5f7781fe05d259c1e8945192e1073438709421f418ef93f7602b18eacd0ac1"
+    },
+    "source/xnulinux/xnu-ko/macho.c": {
+      "component": "writer",
+      "sha256": "6ba4758b1bcabb811d246cf23bb3acbe240268ba097b3934aa68a2c689297609"
+    },
+    "source/xnulinux/xnu-ko/macho.h": {
+      "component": "writer",
+      "sha256": "4c07dead521e3599b67ed6c5488b24c30193b906e60002678b4c0c4c553ccfe5"
+    },
+    "source/xnulinux/xnu-ko/world.S": {
+      "component": "writer",
+      "sha256": "ffa928512998c345a92e06583faf9c300d99bb09ae499c5673adbb7b199fefc5"
+    },
+    "source/xnulinux/xnu-ko/world.h": {
+      "component": "writer",
+      "sha256": "fd9db88149a0540e3696c067b9d636994ea935ea9a32714575d908a49f899ba4"
+    },
+    "source/xnulinux/xnu-ko/xnu_main.c": {
+      "component": "writer",
+      "sha256": "512b0b03af4993e5cfdb966fb6a125dfe4a587bd289930fbce92b8d64520a6aa"
+    },
+    "source/xnulinux/xnu-ko/xrt.h": {
+      "component": "writer",
+      "sha256": "b342207d59b434013a2c2e52e575004b6e932ba3785581b07009be9bddc0e6dc"
+    },
+    "source/xnulinux/xnu-patches/include/linux64.h": {
+      "component": "XNU kernel",
+      "sha256": "aadaa0eed9f98a6ec97d89100af7620ed5fffe9f7d6d832dd3a836a0491fcd51"
+    },
+    "source/xnulinux/xnu-patches/include/linux64_abi.h": {
+      "component": "writer",
+      "sha256": "e3b76cd6aba9e377183925fd76243ceb94212a770c7d92c9c6d4062109213e33"
+    },
+    "source/yudi-integration/diagnostics/arm-gpu-diagnostics.sh": {
+      "component": "diagnostics",
+      "sha256": "67d4542f4aa2722aafbf8615f300dc34389b52b800b1e04224b55177036c9d9e"
+    },
+    "source/yudi-integration/diagnostics/capture-gpu-first-fault.sh": {
+      "component": "diagnostics",
+      "sha256": "5445ce116c29a1641c12965dc093c407cd2872ae1bda20e3dffa198bd40f17ed"
+    },
+    "source/yudi-integration/diagnostics/capture-gpu-first-frame.sh": {
+      "component": "diagnostics",
+      "sha256": "e3ceb117813c2db700a42b12a511eb58af111139612020e26e6e7eb763936420"
+    },
+    "source/yudi-integration/diagnostics/collect-gpu-guest-incident.sh": {
+      "component": "diagnostics bootstrap dependency",
+      "sha256": "4f099944b2b30d749a4cf240f728ae1909f7c65242fc0554716f86f4221ef019"
+    },
+    "source/yudi-integration/diagnostics/forward-gpu-guest-log.sh": {
+      "component": "diagnostics",
+      "sha256": "4c8baa07ee90ea395237044fda73e28299960f6bc6d4319cf84fb7aafdb3dc83"
+    }
+  }
+}

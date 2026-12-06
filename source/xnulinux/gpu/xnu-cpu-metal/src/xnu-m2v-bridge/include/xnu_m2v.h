@@ -156,14 +156,42 @@ Xm2vDevice *xm2v_device_open(const char *loader_path, const char *icd_json_path,
 Xm2vDevice *xm2v_device_open_direct(const char *loader_path, void *direct_driver_pfn,
                                     const char *icd_json_path, const char *cache_dir);
 void xm2v_device_release(Xm2vDevice *dev);
+/* Metadata only. UINT64_MAX means no valid device handle. */
+uint64_t xm2v_device_recovery_generation(const Xm2vDevice *dev);
 size_t xm2v_device_name(const Xm2vDevice *dev, char *out, size_t size);
 uint64_t xm2v_device_max_buffer_length(const Xm2vDevice *dev);
+uint32_t xm2v_device_max_viewports(const Xm2vDevice *dev);
 bool xm2v_device_max_threads_per_threadgroup(const Xm2vDevice *dev, uint64_t out[3]);
 bool xm2v_device_supports_family(const Xm2vDevice *dev, int64_t family);
 
 /* Buffers */
 Xm2vBuffer *xm2v_buffer_new(Xm2vDevice *dev, uint64_t length, uint64_t resource_options, const void *bytes);
 Xm2vBuffer *xm2v_buffer_new_page_aligned(Xm2vDevice *dev, uint64_t length, uint64_t resource_options, const void *bytes);
+typedef bool (*Xm2vHostCopyAccessFn)(void *context, bool write);
+typedef void (*Xm2vHostCopyReleaseFn)(void *context);
+
+/* The bridge takes ownership of context on every call. Access callbacks must
+ * be non-reentrant. End runs once for every successful Begin. */
+Xm2vBuffer *xm2v_buffer_new_seeded_host_copy(Xm2vDevice *dev, void *ptr,
+    uint64_t length, uint64_t opts, Xm2vHostCopyAccessFn begin,
+    Xm2vHostCopyAccessFn end, Xm2vHostCopyReleaseFn release, void *context);
+/* The context owns the already live read/write mapping until release. A
+ * successful read bracket guarantees the full range is stable and readable. */
+Xm2vBuffer *xm2v_buffer_new_seeded_retained_host_copy(Xm2vDevice *dev, void *ptr,
+    uint64_t length, uint64_t opts, Xm2vHostCopyAccessFn begin,
+    Xm2vHostCopyAccessFn end, Xm2vHostCopyReleaseFn release, void *context);
+/* Revision runs under the read bracket and equal values must imply equal
+ * source bytes, including updates from producers outside the bridge. */
+typedef uint64_t (*Xm2vHostCopyRevisionFn)(void *context);
+Xm2vBuffer *xm2v_buffer_new_versioned_retained_host_copy(Xm2vDevice *dev, void *ptr,
+    uint64_t length, uint64_t opts, Xm2vHostCopyAccessFn begin,
+    Xm2vHostCopyAccessFn end, Xm2vHostCopyRevisionFn revision,
+    Xm2vHostCopyReleaseFn release, void *context);
+bool xm2v_buffer_iosurface_plane_has_policy_shadow(Xm2vBuffer *buf,
+    const Xm2vTextureDesc *desc, uint64_t offset, uint64_t pitch, bool planar);
+Xm2vTexture *xm2v_buffer_new_iosurface_plane(Xm2vBuffer *buf,
+    const Xm2vTextureDesc *desc, uint64_t offset, uint64_t pitch, bool planar);
+
 Xm2vBuffer *xm2v_buffer_new_no_copy(Xm2vDevice *dev, void *ptr, uint64_t length, uint64_t resource_options);
 Xm2vBuffer *xm2v_buffer_new_no_copy_dealloc(Xm2vDevice *dev, void *ptr, uint64_t length, uint64_t resource_options,
                                             Xm2vDeallocatorFn dealloc_fn, void *dealloc_ctx);
@@ -194,6 +222,13 @@ Xm2vTexture *xm2v_texture_new(Xm2vDevice *dev, const Xm2vTextureDesc *desc);
 Xm2vTexture *xm2v_texture_new_view(Xm2vTexture *tex, uint64_t pixel_format, uint64_t texture_type,
                                    uint64_t level_start, uint64_t level_len,
                                    uint64_t slice_start, uint64_t slice_len);
+/* Channel values are the MTLTextureSwizzle enumerators. */
+Xm2vTexture *xm2v_texture_new_view_with_swizzle(Xm2vTexture *tex,
+                                               uint64_t pixel_format, uint64_t texture_type,
+                                               uint64_t level_start, uint64_t level_len,
+                                               uint64_t slice_start, uint64_t slice_len,
+                                               uint64_t red, uint64_t green,
+                                               uint64_t blue, uint64_t alpha);
 void xm2v_texture_release(Xm2vTexture *tex);
 uint64_t xm2v_texture_gpu_resource_id(const Xm2vTexture *tex);
 bool xm2v_texture_replace_region(const Xm2vTexture *tex,
@@ -277,8 +312,19 @@ void xm2v_queue_release(Xm2vQueue *q);
 Xm2vCommandBuffer *xm2v_command_buffer_new(Xm2vQueue *q);
 void xm2v_command_buffer_release(Xm2vCommandBuffer *cb);
 bool xm2v_command_buffer_commit(Xm2vCommandBuffer *cb);
+/* The bridge owns context after this call, even on refusal. If release is
+ * provided it runs once, after callback returns or when scheduling is skipped.
+ */
+bool xm2v_command_buffer_add_scheduled_handler(const Xm2vCommandBuffer *cb,
+    void (*callback)(void *), void *context, void (*release)(void *));
+/* This waits for scheduling and its handlers, or a terminal error. */
+bool xm2v_command_buffer_wait_until_scheduled(const Xm2vCommandBuffer *cb);
 bool xm2v_command_buffer_wait_until_completed(Xm2vCommandBuffer *cb, uint64_t timeout_ms);
 uint32_t xm2v_command_buffer_status(const Xm2vCommandBuffer *cb);
+/* Consume a retained backing. Affected generations keep it while retirement is unconfirmed. */
+void xm2v_command_buffer_keep_failed_external_backing(const Xm2vCommandBuffer *cb,
+                                                       void *context, void (*release)(void *));
+uint64_t xm2v_command_buffer_error_code(const Xm2vCommandBuffer *cb);
 size_t xm2v_command_buffer_error(const Xm2vCommandBuffer *cb, char *out, size_t size);
 bool xm2v_command_buffer_encode_signal_event(Xm2vCommandBuffer *cb, Xm2vEvent *ev, uint64_t value);
 bool xm2v_command_buffer_encode_signal_event_scheduled(Xm2vCommandBuffer *cb, Xm2vEvent *ev, uint64_t value);
@@ -309,12 +355,34 @@ bool xm2v_compute_encoder_end(Xm2vComputeEncoder *enc);
 
 /* Render Encoder */
 Xm2vRenderEncoder *xm2v_render_encoder_new(Xm2vCommandBuffer *cb, const Xm2vRenderPassDesc *desc);
+/* Preserve descriptor defaults when any target dimension or layer count is zero. */
+Xm2vRenderEncoder *xm2v_render_encoder_new_with_target(Xm2vCommandBuffer *cb,
+                                                       const Xm2vRenderPassDesc *desc,
+                                                       uint64_t width, uint64_t height,
+                                                       uint64_t layers, uint64_t default_samples);
 bool xm2v_render_encoder_set_pipeline(Xm2vRenderEncoder *enc, Xm2vRenderPipeline *pso);
 bool xm2v_render_encoder_set_depth_stencil(Xm2vRenderEncoder *enc, Xm2vDepthStencil *ds);
 bool xm2v_render_encoder_set_viewport(Xm2vRenderEncoder *enc, double x, double y, double w, double h, double znear, double zfar);
 bool xm2v_render_encoder_set_scissor(Xm2vRenderEncoder *enc, uint64_t x, uint64_t y, uint64_t w, uint64_t h);
+enum { XM2V_MAX_VIEWPORTS = 16 };
+typedef struct Xm2vViewport {
+    double origin_x, origin_y, width, height, znear, zfar;
+} Xm2vViewport;
+typedef struct Xm2vScissorRect {
+    uint64_t x, y, width, height;
+} Xm2vScissorRect;
+
+/* Arrays contain 1 to XM2V_MAX_VIEWPORTS initialized entries. */
+bool xm2v_render_encoder_set_viewports(Xm2vRenderEncoder *enc,
+                                      const Xm2vViewport *viewports, size_t count);
+bool xm2v_render_encoder_set_scissor_rects(Xm2vRenderEncoder *enc,
+                                          const Xm2vScissorRect *rects, size_t count);
+
 bool xm2v_render_encoder_set_cull_mode(Xm2vRenderEncoder *enc, uint64_t mode);
 bool xm2v_render_encoder_set_front_facing_winding(Xm2vRenderEncoder *enc, uint64_t winding);
+bool xm2v_render_encoder_set_color_store_action(Xm2vRenderEncoder *enc, uint64_t action, uint32_t index);
+bool xm2v_render_encoder_set_depth_store_action(Xm2vRenderEncoder *enc, uint64_t action);
+bool xm2v_render_encoder_set_stencil_store_action(Xm2vRenderEncoder *enc, uint64_t action);
 bool xm2v_render_encoder_set_stencil_reference_values(Xm2vRenderEncoder *enc, uint32_t front, uint32_t back);
 bool xm2v_render_encoder_set_blend_color(Xm2vRenderEncoder *enc, float r, float g, float b, float a);
 bool xm2v_render_encoder_set_vertex_buffer(Xm2vRenderEncoder *enc, Xm2vBuffer *buf, uint64_t offset, uint32_t index);
@@ -334,6 +402,18 @@ bool xm2v_render_encoder_draw_primitives(Xm2vRenderEncoder *enc, uint64_t prim, 
 bool xm2v_render_encoder_draw_indexed_primitives(Xm2vRenderEncoder *enc, uint64_t prim, uint64_t index_count, uint64_t index_type,
                                                  Xm2vBuffer *index_buf, uint64_t index_offset, uint64_t instance_count,
                                                  int64_t base_vertex, uint64_t base_instance);
+bool xm2v_render_encoder_memory_barrier_scope(Xm2vRenderEncoder *enc, uint64_t scope,
+    uint64_t after_stages, uint64_t before_stages);
+
+// Set exactly one handle per entry. The array may be NULL when count is zero.
+typedef struct Xm2vRenderBarrierResource {
+    Xm2vBuffer *buffer;
+    Xm2vTexture *texture;
+} Xm2vRenderBarrierResource;
+
+bool xm2v_render_encoder_memory_barrier_resources(Xm2vRenderEncoder *enc,
+    const Xm2vRenderBarrierResource *resources, size_t count,
+    uint64_t after_stages, uint64_t before_stages);
 bool xm2v_render_encoder_update_fence(Xm2vRenderEncoder *enc, Xm2vFence *fence, uint64_t after_stages);
 bool xm2v_render_encoder_wait_fence(Xm2vRenderEncoder *enc, Xm2vFence *fence, uint64_t before_stages);
 bool xm2v_render_encoder_end(Xm2vRenderEncoder *enc);

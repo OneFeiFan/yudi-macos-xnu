@@ -713,12 +713,15 @@ static int serve(uint8_t *in, size_t inlen, uint8_t *out, size_t *outlen, int *o
 		}
 		memcpy(rpl, pl, h->payload_len);
 		st = do_ioctl(h->client, (uint32_t)h->arg0, rpl, h->payload_len);
-		/* The provider pressure hint is advisory, including when this
-		 * allocation ran out of pages. Keep the actual ioctl status.
+		/* Publish pressure while a cooperative allocation is waiting so
+		 * the guest can release pages before it sends the next request.
 		 */
 		if (h->arg0 == DRM_COMMAND_BASE + DRM_VIRTGPU_RESOURCE_CREATE_BLOB &&
-		    (st == 0 || st == -ENOMEM))
+		    (st == 0 || st == -ENOMEM || st == -EAGAIN)) {
 			rh->pad = allocation_pressure_hint();
+			if (verbose > 1 && st == -EAGAIN && rh->pad)
+				fprintf(stderr, "YUDI_BLOB_PRESSURE_WAIT epoch=%u\n", rh->pad);
+		}
 		plen = h->payload_len;
 		if (verbose > 1)
 			fprintf(stderr, "ioctl %#x: %d\n", (unsigned)h->arg0, st);

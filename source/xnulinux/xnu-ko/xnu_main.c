@@ -10,8 +10,12 @@
  */
 #include <linux/module.h>
 #include <linux/fs.h>
+#include <linux/capability.h>
+#include <linux/mutex.h>
 #include <linux/miscdevice.h>
+#include <linux/mm.h>
 #include <linux/slab.h>
+#include <linux/sizes.h>
 #include <linux/uaccess.h>
 #include <linux/vmalloc.h>
 #include <linux/fki.h>	/* in-tree FKI (drivers/fki), CONFIG_FKI=y */
@@ -19,6 +23,9 @@
 #include "macho.h"
 #include "adt.h"
 #include "world.h"
+#include "../shared_scanout.h"
+#include "../iosurface_import.h"
+_Static_assert(sizeof(struct yudi_scanout_control) <= 16384, "scanout control must fit its reserved page");
 #include "../xnu-patches/include/linux64_abi.h"
 
 static char *image = "xnu/kernel.macho";
@@ -74,7 +81,7 @@ static int assert_fatal;	/* 1: a failed XNU assert() ends the run; 0: report it 
 module_param(assert_fatal, int, 0444);
 
 static struct xnu_image img;
-static struct fki_region l2page;
+static unsigned long l2page;
 static unsigned long long *window_slot, *window_l1;
 static unsigned char window_owned[512];
 static u64_t diag_va[6];
@@ -86,6 +93,9 @@ static char *ramdisk;
 /* Extra XNU boot arguments, appended to the built-in command line */
 static char *bootargs;
 module_param(bootargs, charp, 0444);
+static bool yudi_copy_no_syscfg;
+module_param(yudi_copy_no_syscfg, bool, 0444);
+MODULE_PARM_DESC(yudi_copy_no_syscfg, "Publish empty SysCfg for a hosted profile without factory records");
 module_param(ramdisk, charp, 0444);
 static const void *rd_data; static unsigned long rd_size; static void *rd_blob;
 /* The static trust cache a bootloader passes (raw trust cache module, e.g. the payload of the OS's StaticTrustCache.img4) */
@@ -107,6 +117,15 @@ static int fb_dump_ms = 1000;
 module_param(fb_dump_ms, int, 0444);
 static int fb_live_ms = 50;	/* /dev/xnufb snapshot cadence; 0 disables the live device */
 module_param(fb_live_ms, int, 0444);
+static bool fb_direct;
+module_param(fb_direct, bool, 0444);
+static struct yudi_scanout_control *fb_control;
+static void *fb_shared[YUDI_SCANOUT_SLOTS];
+static DEFINE_MUTEX(fb_shared_lock);
+extern int yudi_scanout_hold(int fd, unsigned long len, void **handle, u64 *groups);
+extern void yudi_scanout_put(void *handle);
+extern int yudi_scanout_publish(void *handle, unsigned long pixel_bytes, u32 expected);
+static u32 *fb_frame_seq; /* XnuDisplay's sequence on the page after the boot framebuffer */
 static unsigned char *fb_snap[2];	/* double-buffered copies of the framebuffer for /dev/xnufb (no disk, no tearing) */
 static int fb_pub = -1;		/* the published snapshot, -1 until the first copy */
 static int fb_wr;		/* the buffer the writer fills next */
@@ -118,7 +137,8 @@ static struct fb_hist_entry { u32 gen; u32 pad; u64_t mask; } fb_hist[FB_HIST];
 static u64_t fb_off;	/* the framebuffer's offset in the contiguous region (its Linux address: img.region.va + fb_off) */
 static void *fb_file;	/* opened at load: the fb thread cannot resolve /data paths from its kthread context */
 #define FB_SIZE (fb_width > 0 && fb_height > 0 ? (u64_t)fb_width * fb_height * 4 : 0)
-#define BOOT_EXTRA (((rd_size + 0x3fff) & ~0x3fffULL) + ((TC_SEG_SIZE + 0x3fff) & ~0x3fffULL) + ((FB_SIZE + 0x3fff) & ~0x3fffULL))
+#define FB_SEQ_SIZE (fb_direct && FB_SIZE ? 0x4000ULL : 0ULL)
+#define BOOT_EXTRA (((rd_size + 0x3fff) & ~0x3fffULL) + ((TC_SEG_SIZE + 0x3fff) & ~0x3fffULL) + ((FB_SIZE + 0x3fff) & ~0x3fffULL) + FB_SEQ_SIZE)
 /* A root disk backed by a host file (an HFS+ image): XNU's memdev md0 in host mode (LINUX64_CALL_RAMDISK_SIZE, _RW). */
 static char *hostdisk;
 static int hostdisk_rw;
@@ -287,13 +307,15 @@ extern void xnu_fault_tramp(void);
 extern void xnu_world_fault_abort(void);
 
 /*
- * No shadow call stack here: vm_fault may block, and the thread may come back on another CPU, whose Linux task's shadow
- * stack x18 then points into (the return address pushed on the first CPU's would be popped from the second's). XNU never
- * saves x18 per thread, so the register follows the CPU: what this calls pushes and pops on the current CPU's.
+ * This continuation belongs to the trampoline's XNU-thread stack. vm_fault
+ * can block and resume on another CPU or with a different key domain. A
+ * compiler-generated PAC return or Linux shadow-call-stack entry would then
+ * be restored under the wrong key or from the wrong CPU's stack. world.S
+ * protects the exception context on the carried frame and resumes with eret.
+ * __nocfi is needed for the two functions called through XNU pointers.
  */
-unsigned long xnu_fault_deferred(unsigned long *frame) __attribute__((no_sanitize("shadow-call-stack")));
-/* __nocfi: calls XNU (linux64_kernel_fault, its recovery lookup) and world.S's upcall through cast pointers */
-unsigned long __nocfi xnu_fault_deferred(unsigned long *frame)
+unsigned long __nocfi __attribute__((target("branch-protection=none"), no_sanitize("shadow-call-stack")))
+xnu_fault_deferred(unsigned long *frame)
 {
 	unsigned long far = xnu_deferred.far, esr = xnu_deferred.esr, pc = xnu_deferred.pc;
 	/* per CPU: with one global record, two CPUs faulting at once reset each other's count, and a CPU looping on one
@@ -552,11 +574,6 @@ static long __nocfi xnu_hook_body(unsigned long call, unsigned long a1, unsigned
 		if (q && q->result > 0) acct_disk_slot[this_slot()] += (unsigned long)q->result;
 		return 0;
 	}
-	if (call == LINUX64_CALL_DISK_SYNC) {
-		if (a1)
-			*(long *)a1 = dk_file ? fki_file_sync(dk_file) : -ENXIO;
-		return 0;
-	}
 	if (call == LINUX64_CALL_KEYSTORE_RW) {		/* the keystore file: q->result = bytes moved or -errno */
 		struct linux64_rw_req *q = (struct linux64_rw_req *)a1;
 		if (!q) return 0;
@@ -786,11 +803,18 @@ static struct boot_args_v2 *build_boot(unsigned char *base_va, u64_t phys, u64_t
 		x_memcpy(root_matching + sizeof(pre) - 1, root_uuid, 36);
 		x_memcpy(root_matching + sizeof(pre) - 1 + 36, post, sizeof(post));
 	}
-	adt_node(&a, 22 + (boot_uuid ? 1 : 0) + (preboot_uuid ? 1 : 0) + (root_matching[0] ? 1 : 0), 3);	/* /chosen */
+	const bool empty_syscfg = mode == 3 && yudi_copy_no_syscfg;
+	adt_node(&a, 22 + (boot_uuid ? 1 : 0) + (preboot_uuid ? 1 : 0) +
+		 (root_matching[0] ? 1 : 0) + (empty_syscfg ? 1 : 0), 3);	/* /chosen */
 	if (root_matching[0]) adt_prop_str(&a, "root-matching", root_matching);
 	if (boot_uuid) adt_prop_str(&a, "boot-uuid", boot_uuid);
 	if (preboot_uuid) adt_prop_str(&a, "apfs-preboot-uuid", preboot_uuid);
 	adt_prop_str(&a, "name", "chosen");
+	if (empty_syscfg) {
+		/* SCfg, little-endian format. The record count at byte 20 is zero. */
+		static const unsigned char no_factory_records[24] = { 0x67, 0x66, 0x43, 0x53 };
+		adt_prop(&a, "syscfg-v2-data", no_factory_records, sizeof(no_factory_records));
+	}
 	adt_prop_u64(&a, "dram-base", phys);
 	adt_prop_u64(&a, "dram-size", size);
 	adt_prop(&a, "random-seed", seed, sizeof(seed));
@@ -920,8 +944,14 @@ static struct boot_args_v2 *build_boot(unsigned char *base_va, u64_t phys, u64_t
 		ba->Video.v_width = (u64_t)fb_width;
 		ba->Video.v_height = (u64_t)fb_height;
 		ba->Video.v_depth = 32;
-		ba->topOfKernelData = phys + ((off_fb + FB_SIZE + 0x3fff) & ~0x3fffULL);
+		u64_t seq_off = (off_fb + FB_SIZE + 0x3fff) & ~0x3fffULL;
+		ba->topOfKernelData = phys + seq_off + FB_SEQ_SIZE;
 		fb_off = off_fb;
+		if (fb_direct) {
+			fb_control = (void *)((unsigned char *)img.region.va + seq_off);
+			memset(fb_control, 0, sizeof(*fb_control));
+			fb_frame_seq = &fb_control->frame_sequence;
+		}
 		logkv("xnu: framebuffer bytes", FB_SIZE);
 	}
 	ba->deviceTreeP = base_va + off_dt;
@@ -1096,27 +1126,75 @@ static int monitor_fn(void *arg)
  * A read session starts at offset 0 and latches the snapshot published at that
  * generation; polling readers get -EAGAIN until a *new* snapshot is published,
  * so an idle screen costs no copies at all. lseek to 0 starts the next session. */
-struct xnufb_ctx { u32 io_gen; u32 gen; int idx; };
+struct xnufb_ctx {
+	u32 io_gen, gen;
+	int idx;
+	bool shared_owner;
+	bool direct_owner;
+	bool borrow_owner;
+	int shared_acquired;
+	u32 acquired_serial;
+};
 
 static int xnufb_open(struct inode *inode, struct file *file)
 {
-	struct xnufb_ctx *c = kmalloc(sizeof(*c), GFP_KERNEL);
+	struct xnufb_ctx *c = kzalloc(sizeof(*c), GFP_KERNEL);
 	if (!c) return -ENOMEM;
 	c->io_gen = 0;
 	c->gen = 0;
 	c->idx = -1;
+	c->shared_acquired = -1;
 	file->private_data = c;
 	return 0;
 }
 static int xnufb_release(struct inode *inode, struct file *file)
 {
-	kfree(file->private_data);
+	struct xnufb_ctx *c = file->private_data;
+	if (c->shared_owner) {
+		mutex_lock(&fb_shared_lock);
+		smp_store_release(&fb_control->enabled, 0);
+		/* Keep the exported buffers pinned until XNU is stopped. In
+		 * particular, a bridge exit never recycles an in-flight slot. */
+		mutex_unlock(&fb_shared_lock);
+	}
+    if (c->direct_owner) {
+        mutex_lock(&fb_shared_lock);
+        smp_store_release(&fb_control->direct_enabled, 0);
+        mutex_unlock(&fb_shared_lock);
+    }
+	if (c->borrow_owner) {
+		mutex_lock(&fb_shared_lock);
+		smp_store_release(&fb_control->borrowed.enabled, 0);
+		/* A READING surface must never be recycled without a release. */
+		mutex_unlock(&fb_shared_lock);
+	}
+	kfree(c);
 	return 0;
 }
 static ssize_t xnufb_read(struct file *file, char __user *buf, size_t count, loff_t *ppos)
 {
 	struct xnufb_ctx *c = file->private_data;
-	u32 gen = smp_load_acquire(&fb_gen);
+	u32 gen;
+
+	if (fb_direct) {
+		u32 seq = smp_load_acquire(fb_frame_seq);
+		if (!seq || (seq & 1))
+			return -EAGAIN;
+		if (*ppos >= FB_SIZE)
+			return 0;
+		if (count > (size_t)(FB_SIZE - (u64_t)*ppos))
+			count = (size_t)(FB_SIZE - (u64_t)*ppos);
+		if (copy_to_user(buf, (unsigned char *)img.region.va + fb_off + *ppos, count))
+			return -EFAULT;
+		/* A concurrent writer invalidates the copy; no partial frame is published. */
+		smp_rmb();
+		if (READ_ONCE(*fb_frame_seq) != seq)
+			return -EAGAIN;
+		*ppos += count;
+		return count;
+	}
+
+	gen = smp_load_acquire(&fb_gen);
 	if (c->idx < 0 || c->gen != gen) {
 		int idx = READ_ONCE(fb_pub);
 		if (idx < 0 || !fb_snap[idx]) return -EAGAIN;
@@ -1131,13 +1209,402 @@ static ssize_t xnufb_read(struct file *file, char __user *buf, size_t count, lof
 }
 /* XNUFB_IOC_MASK = _IOR('X', 1, struct xnufb_mask): the generation and the bands changed in it. */
 struct xnufb_mask { u32 gen; u32 pad; u64_t mask; };
+static int xnufb_install_pool(struct xnufb_ctx *c, void __user *arg)
+{
+	struct yudi_scanout_install request;
+	const unsigned long len = ALIGN(FB_SIZE, SZ_16K);
+	const unsigned int group_count = len / SZ_16K;
+	unsigned i;
+	int err = -EBUSY;
+
+	if (!capable(CAP_SYS_RAWIO))
+		return -EPERM;
+	if (!group_count || group_count > YUDI_SCANOUT_MAX_GROUPS)
+		return -EINVAL;
+	if (copy_from_user(&request, arg, sizeof(request)))
+		return -EFAULT;
+
+	mutex_lock(&fb_shared_lock);
+	if (fb_shared[0])
+		goto done;
+	for (i = 0; i < YUDI_SCANOUT_SLOTS; ++i) {
+		u64 *groups = (u64 *)fb_control->slots[i].groups;
+		err = yudi_scanout_hold(request.fds[i], len, &fb_shared[i], groups);
+		if (err)
+			goto rollback;
+		for (unsigned j = 0; j < i; ++j) {
+			if (groups[0] == fb_control->slots[j].groups[0]) {
+				err = -EINVAL;
+				goto rollback;
+			}
+		}
+	}
+	c->shared_owner = true;
+	WRITE_ONCE(fb_control->group_count, group_count);
+	WRITE_ONCE(fb_control->abi, YUDI_SCANOUT_ABI);
+	smp_store_release(&fb_control->publication_generation, 1);
+	smp_store_release(&fb_control->enabled, 1);
+	goto done;
+
+rollback:
+	for (i = 0; i < YUDI_SCANOUT_SLOTS; ++i) {
+		yudi_scanout_put(fb_shared[i]);
+		fb_shared[i] = NULL;
+		memset(fb_control->slots[i].groups, 0, sizeof(fb_control->slots[i].groups));
+	}
+done:
+	mutex_unlock(&fb_shared_lock);
+	return err;
+}
+
+/* fb_shared_lock serializes the host readers and refresh requests. */
+static void xnufb_request_refresh(void)
+{
+	smp_store_release(&fb_control->refresh_request,
+			  READ_ONCE(fb_control->refresh_request) + 1);
+}
+
+static int xnufb_rearm_pool(struct xnufb_ctx *c)
+{
+	u32 generation;
+
+	if (c->shared_acquired >= 0)
+		return -EBUSY;
+	if (smp_load_acquire(&fb_control->enabled))
+		return 0;
+
+	/* Drop frames queued before fallback. A guest writer still owns WRITING
+	 * slots, and the bridge must release its last GPU read before rearming. */
+	for (unsigned i = 0; i < YUDI_SCANOUT_SLOTS; ++i) {
+		struct yudi_scanout_slot *s = &fb_control->slots[i];
+
+		if (smp_load_acquire(&s->state) == YUDI_SLOT_READY)
+			smp_store_release(&s->state, YUDI_SLOT_FREE);
+	}
+	generation = READ_ONCE(fb_control->publication_generation) + 1;
+	if (!generation)
+		generation = 1;
+	smp_store_release(&fb_control->publication_generation, generation);
+	smp_store_release(&fb_control->enabled, 1);
+	xnufb_request_refresh();
+	return 0;
+}
+
+static int xnufb_acquire_frame(struct xnufb_ctx *c, void __user *arg)
+{
+	struct yudi_scanout_frame frame = {};
+	int slot = -1, err;
+	u32 generation;
+
+	if (!smp_load_acquire(&fb_control->enabled))
+		return -ENODATA;
+	generation = READ_ONCE(fb_control->publication_generation);
+	for (unsigned i = 0; i < YUDI_SCANOUT_SLOTS; ++i) {
+		struct yudi_scanout_slot *s = &fb_control->slots[i];
+		u32 serial, slot_generation;
+
+		if (smp_load_acquire(&s->state) != YUDI_SLOT_READY)
+			continue;
+		slot_generation = READ_ONCE(s->generation);
+		if (slot_generation && slot_generation != generation) {
+			smp_store_release(&s->state, YUDI_SLOT_FREE);
+			continue;
+		}
+		serial = READ_ONCE(s->serial);
+		if (slot < 0 || (s32)(serial - frame.serial) > 0) {
+			slot = i;
+			frame.serial = serial;
+		}
+	}
+	if (slot < 0)
+		return -EAGAIN;
+	frame.index = slot;
+	/* Only the guest writes FREE slots. This single host reader owns READY. */
+	smp_store_release(&fb_control->slots[slot].state, YUDI_SLOT_READING);
+	for (unsigned i = 0; i < YUDI_SCANOUT_SLOTS; ++i) {
+		struct yudi_scanout_slot *s = &fb_control->slots[i];
+		if (i != slot && smp_load_acquire(&s->state) == YUDI_SLOT_READY &&
+		    (s32)(frame.serial - READ_ONCE(s->serial)) > 0)
+			smp_store_release(&s->state, YUDI_SLOT_FREE);
+	}
+	err = yudi_scanout_publish(fb_shared[slot], FB_SIZE,
+	                          READ_ONCE(fb_control->slots[slot].fingerprint));
+	if (err) {
+		smp_store_release(&fb_control->enabled, 0);
+		smp_store_release(&fb_control->slots[slot].state, YUDI_SLOT_FREE);
+		logkv("xnu: shared scanout handoff failed, returning to boot framebuffer", (u64_t)(-err));
+		logkv("xnu: rejected shared scanout frame serial", frame.serial);
+		xnufb_request_refresh();
+		return -ENODATA;
+	}
+	if (copy_to_user(arg, &frame, sizeof(frame)))
+		err = -EFAULT;
+	if (err) {
+		smp_store_release(&fb_control->slots[slot].state, YUDI_SLOT_FREE);
+		return err;
+	}
+	/* The host waits for its previous blit fence before acquiring again. */
+	if (c->shared_acquired >= 0)
+		smp_store_release(&fb_control->slots[c->shared_acquired].state, YUDI_SLOT_FREE);
+	c->shared_acquired = slot;
+	c->acquired_serial = frame.serial;
+	return 0;
+}
+
+static int xnufb_release_frame(struct xnufb_ctx *c, void __user *arg)
+{
+	struct yudi_scanout_frame frame;
+	if (copy_from_user(&frame, arg, sizeof(frame)))
+		return -EFAULT;
+	if (frame.index >= YUDI_SCANOUT_SLOTS || (int)frame.index != c->shared_acquired ||
+	    frame.serial != c->acquired_serial)
+		return -EINVAL;
+	smp_store_release(&fb_control->slots[frame.index].state, YUDI_SLOT_FREE);
+	c->shared_acquired = -1;
+	return 0;
+}
+
+static int xnufb_direct_offer(void __user *arg)
+{
+    struct yudi_scanout_direct frame;
+    if (copy_from_user(&frame, arg, sizeof(frame)))
+        return -EFAULT;
+    if (frame.index >= YUDI_SCANOUT_SLOTS || !frame.ticket || !frame.surface_id)
+        return -EINVAL;
+    struct yudi_direct_slot *slot = &fb_control->direct[frame.index];
+    unsigned long long old = smp_load_acquire(&slot->state);
+    if ((u32)old != YUDI_DIRECT_EMPTY)
+        return -EBUSY;
+    /* Reject stale registrations even after the preceding lease ended. */
+    if ((s32)(frame.ticket - (u32)(old >> 32)) <= 0)
+        return -ESTALE;
+    WRITE_ONCE(slot->surface_id, frame.surface_id);
+    WRITE_ONCE(slot->seed, frame.seed);
+    smp_store_release(&slot->state, yudi_direct_word(frame.ticket, YUDI_DIRECT_OFFERED));
+    return 0;
+}
+
+static int xnufb_direct_take(void __user *arg)
+{
+    for (unsigned i = 0; i < YUDI_SCANOUT_SLOTS; ++i) {
+        struct yudi_direct_slot *slot = &fb_control->direct[i];
+        unsigned long long state = smp_load_acquire(&slot->state);
+        if ((u32)state != YUDI_DIRECT_SELECTED)
+            continue;
+        struct yudi_scanout_direct frame = {
+            .index = i, .ticket = state >> 32,
+            .surface_id = READ_ONCE(slot->surface_id), .seed = READ_ONCE(slot->seed),
+            .serial = READ_ONCE(slot->serial),
+        };
+        if (copy_to_user(arg, &frame, sizeof(frame)))
+            return -EFAULT;
+        smp_store_release(&slot->state, yudi_direct_word(frame.ticket, YUDI_DIRECT_READING));
+        return 0;
+    }
+    return -EAGAIN;
+}
+
+static int xnufb_direct_end(void __user *arg, unsigned int expected_phase)
+{
+    struct yudi_scanout_direct frame;
+    if (copy_from_user(&frame, arg, sizeof(frame)))
+        return -EFAULT;
+    if (frame.index >= YUDI_SCANOUT_SLOTS || !frame.ticket)
+        return -EINVAL;
+    struct yudi_direct_slot *slot = &fb_control->direct[frame.index];
+    unsigned long long expected = yudi_direct_word(frame.ticket, expected_phase);
+    unsigned long long empty = yudi_direct_word(frame.ticket, YUDI_DIRECT_EMPTY);
+    if (READ_ONCE(slot->surface_id) != frame.surface_id || READ_ONCE(slot->seed) != frame.seed)
+        return -ESTALE;
+    if (cmpxchg(&slot->state, expected, empty) != expected)
+        return -EBUSY;
+    return 0;
+}
+
+static int xnufb_direct_ioctl(struct xnufb_ctx *c, unsigned int cmd, void __user *arg)
+{
+    if (cmd == YUDI_SCANOUT_DIRECT_ENABLE) {
+        if (!capable(CAP_SYS_RAWIO))
+            return -EPERM;
+        if (smp_load_acquire(&fb_control->direct_enabled))
+            return -EBUSY;
+        for (unsigned i = 0; i < YUDI_SCANOUT_SLOTS; ++i)
+            if ((u32)smp_load_acquire(&fb_control->direct[i].state) != YUDI_DIRECT_EMPTY)
+                return -EBUSY;
+        c->direct_owner = true;
+        smp_store_release(&fb_control->direct_enabled, 1);
+        return 0;
+    }
+    if (!c->direct_owner && !(cmd == YUDI_SCANOUT_REFRESH && c->borrow_owner))
+        return -EPERM;
+    switch (cmd) {
+    case YUDI_SCANOUT_REFRESH:
+        WRITE_ONCE(fb_control->refresh_request, READ_ONCE(fb_control->refresh_request) + 1);
+        return 0;
+    case YUDI_SCANOUT_DIRECT_OFFER:
+        return xnufb_direct_offer(arg);
+    case YUDI_SCANOUT_DIRECT_TAKE:
+        return xnufb_direct_take(arg);
+    case YUDI_SCANOUT_DIRECT_CANCEL:
+        return xnufb_direct_end(arg, YUDI_DIRECT_OFFERED);
+    case YUDI_SCANOUT_DIRECT_DONE:
+        return xnufb_direct_end(arg, YUDI_DIRECT_READING);
+    default:
+        return -ENOTTY;
+    }
+}
+
+extern int yudi_import_guest_groups(struct module *owner, u64 base, u64 length,
+				   const u64 *groups, unsigned int count);
+
+static noinline int xnufb_export_surface(void __user *arg)
+{
+	struct yudi_surface_export request;
+	u64 *groups;
+	int ret;
+
+	if (!capable(CAP_SYS_RAWIO))
+		return -EPERM;
+	if (copy_from_user(&request, arg, sizeof(request)))
+		return -EFAULT;
+	if (request.count != YUDI_SURFACE_GROUPS || request.reserved)
+		return -EINVAL;
+	groups = memdup_user(u64_to_user_ptr(request.positions), YUDI_SURFACE_GROUPS * sizeof(*groups));
+	if (IS_ERR(groups))
+		return PTR_ERR(groups);
+
+	mutex_lock(&fb_shared_lock);
+	ret = !img.region.va || mode != 3 || READ_ONCE(stop_run) ? -EAGAIN :
+	      yudi_import_guest_groups(THIS_MODULE, img.region.pa, img.region.size, groups, request.count);
+	mutex_unlock(&fb_shared_lock);
+	kfree(groups);
+	return ret;
+}
+
+static int xnufb_borrow_ioctl(struct xnufb_ctx *c, unsigned int cmd, void __user *arg)
+{
+	struct yudi_borrow_state *state = &fb_control->borrowed;
+	struct yudi_borrow_frame frame;
+	int result;
+
+	if (cmd == YUDI_BORROW_ENABLE || cmd == YUDI_SHADOW_ENABLE) {
+		if (!capable(CAP_SYS_RAWIO))
+			return -EPERM;
+		if (smp_load_acquire(&state->enabled) ||
+		    smp_load_acquire(&state->phase) != YUDI_BORROW_IDLE)
+			return -EBUSY;
+		c->borrow_owner = true;
+		smp_store_release(&state->enabled,
+				  cmd == YUDI_SHADOW_ENABLE ? YUDI_BORROW_SHADOW : YUDI_BORROW_LIVE);
+		return 0;
+	}
+	if (!c->borrow_owner)
+		return -EPERM;
+	if (cmd == YUDI_BORROW_DISABLE) {
+		if (smp_load_acquire(&state->phase) == YUDI_BORROW_READING)
+			return -EBUSY;
+		smp_store_release(&state->enabled, 0);
+		(void)cmpxchg(&state->phase, YUDI_BORROW_POSTED, YUDI_BORROW_ERROR);
+		c->borrow_owner = false;
+		xnufb_request_refresh();
+		return 0;
+	}
+	if (cmd == YUDI_BORROW_RELEASE) {
+		if (copy_from_user(&frame, arg, sizeof(frame)))
+			return -EFAULT;
+		if (smp_load_acquire(&state->phase) != YUDI_BORROW_READING ||
+		    frame.serial != READ_ONCE(state->frame.serial))
+			return -ESTALE;
+		smp_store_release(&state->phase, frame.success ? YUDI_BORROW_DONE : YUDI_BORROW_ERROR);
+		return 0;
+	}
+	if (!img.region.va || mode != 3 || READ_ONCE(stop_run) ||
+	    cmpxchg(&state->phase, YUDI_BORROW_POSTED, YUDI_BORROW_READING) != YUDI_BORROW_POSTED)
+		return -EAGAIN;
+
+	BUILD_BUG_ON(YUDI_BORROW_GROUPS != YUDI_SURFACE_GROUPS);
+	BUILD_BUG_ON(sizeof(*fb_control) > YUDI_SCANOUT_GROUP_BYTES);
+	frame = state->frame;
+	if (copy_to_user(arg, &frame, sizeof(frame)))
+		result = -EFAULT;
+	else
+		result = yudi_import_guest_groups(THIS_MODULE, img.region.pa, img.region.size,
+						  (const u64 *)state->groups, YUDI_BORROW_GROUPS);
+	if (result < 0) {
+		if (result == -EINVAL)
+			pr_info_ratelimited("xnu: borrowed IOSurface %u pages rejected first=%#llx guest=%#llx\n",
+					    frame.surface_id, state->groups[0], img.region.pa);
+		smp_store_release(&state->phase, YUDI_BORROW_ERROR);
+	} else {
+		pr_info_once("xnu: imported original IOSurface %u serial %u first page %#llx as DMA-BUF (%u groups)\n",
+			     frame.surface_id, frame.serial, state->groups[0], YUDI_BORROW_GROUPS);
+	}
+	return result;
+}
+
 static long xnufb_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	struct xnufb_ctx *c = file->private_data;
 	struct xnufb_mask m;
 	u32 g, x;
 	u64_t mask = 0;
+	if (fb_direct && (cmd == YUDI_BORROW_ENABLE || cmd == YUDI_BORROW_ACQUIRE ||
+			  cmd == YUDI_BORROW_RELEASE || cmd == YUDI_SHADOW_ENABLE ||
+			  cmd == YUDI_BORROW_DISABLE)) {
+		int result;
+
+		mutex_lock(&fb_shared_lock);
+		result = xnufb_borrow_ioctl(c, cmd, (void __user *)arg);
+		mutex_unlock(&fb_shared_lock);
+		return result;
+	}
+	if (fb_direct && cmd == YUDI_SURFACE_EXPORT)
+		return xnufb_export_surface((void __user *)arg);
+	if (fb_direct && cmd == YUDI_SCANOUT_INSTALL)
+		return xnufb_install_pool(c, (void __user *)arg);
+	if (fb_direct && (cmd == YUDI_SCANOUT_ACQUIRE || cmd == YUDI_SCANOUT_RELEASE ||
+			  cmd == YUDI_SCANOUT_REARM)) {
+		int ret;
+
+		mutex_lock(&fb_shared_lock);
+		if (!c->shared_owner)
+			ret = -EPERM;
+		else if (cmd == YUDI_SCANOUT_ACQUIRE)
+			ret = xnufb_acquire_frame(c, (void __user *)arg);
+		else if (cmd == YUDI_SCANOUT_RELEASE)
+			ret = xnufb_release_frame(c, (void __user *)arg);
+		else
+			ret = xnufb_rearm_pool(c);
+		mutex_unlock(&fb_shared_lock);
+		return ret;
+	}
+	if (fb_direct && (cmd == YUDI_SCANOUT_DIRECT_ENABLE ||
+	                  cmd == YUDI_SCANOUT_DIRECT_OFFER || cmd == YUDI_SCANOUT_DIRECT_TAKE ||
+	                  cmd == YUDI_SCANOUT_DIRECT_CANCEL || cmd == YUDI_SCANOUT_DIRECT_DONE ||
+	                  cmd == YUDI_SCANOUT_REFRESH)) {
+		int result;
+		mutex_lock(&fb_shared_lock);
+		result = xnufb_direct_ioctl(c, cmd, (void __user *)arg);
+		mutex_unlock(&fb_shared_lock);
+		return result;
+	}
 	if (cmd != 0x80105801UL) return -ENOTTY;
+	if (fb_direct) {
+		u32 seq = smp_load_acquire(fb_frame_seq);
+		m.gen = seq >> 1;
+		m.pad = READ_ONCE(fb_control->boot_serial);
+		smp_rmb();
+		if ((seq & 1) || READ_ONCE(*fb_frame_seq) != seq) {
+			m.gen = 0;
+			m.pad = 0;
+			m.mask = 0;
+			return copy_to_user((void __user *)arg, &m, sizeof(m)) ? -EFAULT : 0;
+		}
+		m.mask = (seq && m.gen != c->io_gen) ? ~0ULL : 0;
+		if (m.mask)
+			c->io_gen = m.gen;
+		return copy_to_user((void __user *)arg, &m, sizeof(m)) ? -EFAULT : 0;
+	}
 	g = smp_load_acquire(&fb_gen);
 	if (g - c->io_gen > FB_HIST) {
 		mask = ~0ULL;			/* fell behind the history: the caller needs the whole frame */
@@ -1165,6 +1632,23 @@ static const struct file_operations xnufb_fops = {
 	.llseek = default_llseek,
 };
 static struct miscdevice xnufb_dev = { .minor = MISC_DYNAMIC_MINOR, .name = "xnufb", .fops = &xnufb_fops, .mode = 0444 };
+static bool xnufb_registered;
+
+static void xnufb_cleanup(void)
+{
+	if (xnufb_registered) {
+		misc_deregister(&xnufb_dev);
+		xnufb_registered = false;
+	}
+	for (unsigned i = 0; i < YUDI_SCANOUT_SLOTS; ++i) {
+		yudi_scanout_put(fb_shared[i]);
+		fb_shared[i] = NULL;
+	}
+	vfree(fb_snap[0]);
+	vfree(fb_snap[1]);
+	fb_snap[0] = NULL;
+	fb_snap[1] = NULL;
+}
 
 /* The framebuffer to fb_dump every fb_dump_ms (a host thread: plain Linux context, XNU keeps running on its CPU). */
 static void *fb_thread;
@@ -1334,15 +1818,20 @@ static int run_m2b(void)
 	if (img.vmlow < 0xffffffe000000000ULL) { logs("xnu: unexpected link address"); return -22; }
 	u64_t image_off = img.vmlow - XNU_WINDOW_BASE;
 	u64_t want = image_off + image_size + 0x60000 + BOOT_EXTRA + ((u64_t)ram_mb << 20);
+	/* The bootstrap table needs one ordinary physical page. Allocate it
+	 * before reserving the guest's contiguous DRAM. */
+	l2page = get_zeroed_page(GFP_KERNEL);
+	if (!l2page) {
+		logs("xnu: cannot allocate bootstrap L2 page");
+		return -ENOMEM;
+	}
 	int err = fki_contig_alloc(want, &img.region);
 	if (err) { logkv("xnu: contiguous allocation failed, err", (u64_t)err); return err; }
 	logkv("xnu: contiguous DRAM at phys", img.region.pa);
 	logkv("xnu: contiguous DRAM size", img.region.size);
 	if (img.region.pa & 0x1fffff) { logs("xnu: region not 2 MiB aligned"); return -22; }
 
-	err = fki_contig_alloc(4096, &l2page);
-	if (err) return err;
-	unsigned long long *l2 = l2page.va;
+	unsigned long long *l2 = (void *)l2page;
 	unsigned first = (XNU_WINDOW_BASE >> 21) & 511;
 	/*
 	 * One bootstrap L2 table: map what fits in the window's 1 GiB L1 slot. XNU only touches the image, the
@@ -1370,7 +1859,7 @@ static int run_m2b(void)
 	window_slot = &l1[idx];
 	window_l1 = l1;
 	window_owned[idx] = 1;
-	fki_window_set(window_slot, l2page.pa | 3);
+	fki_window_set(window_slot, virt_to_phys((void *)l2page) | 3);
 	logs("xnu: bootstrap window mapped");
 
 	unsigned char *base = (unsigned char *)XNU_WINDOW_BASE;
@@ -1379,15 +1868,26 @@ static int run_m2b(void)
 	struct boot_args_v2 *ba = build_boot(base, img.region.pa, img.region.size, image_off, image_size);
 	if (!ba) return -22;
 	if (fb_off && FB_SIZE) {
-		fb_snap[0] = vmalloc(FB_SIZE);
-		fb_snap[1] = vmalloc(FB_SIZE);
-		if (fb_snap[0] && fb_snap[1] && misc_register(&xnufb_dev) == 0) {
+		if (!fb_direct) {
+			fb_snap[0] = vmalloc(FB_SIZE);
+			fb_snap[1] = vmalloc(FB_SIZE);
+		}
+		if ((fb_direct || (fb_snap[0] && fb_snap[1])) && misc_register(&xnufb_dev) == 0) {
+			xnufb_registered = true;
 			WRITE_ONCE(fb_pub, -1);
-			logs("xnu: /dev/xnufb: live framebuffer snapshots");
+			logs(fb_direct ? "xnu: /dev/xnufb: read completed frames directly"
+			               : "xnu: /dev/xnufb: live framebuffer snapshots");
+		} else {
+			xnufb_cleanup();
 		}
 	}
-	return enter_arm_init(ba);
+	err = enter_arm_init(ba);
+	if (err)
+		xnufb_cleanup();
+	return err;
 }
+
+static void xnu_release(void);
 
 static int __init xnu_init(void)
 {
@@ -1398,11 +1898,11 @@ static int __init xnu_init(void)
 		return -22;
 	if (ramdisk) {
 		err = fki_blob_get(ramdisk, &rd_data, &rd_size, &rd_blob);
-		if (err) { logkv("xnu: cannot read the RAM disk, err", (u64_t)err); return err; }
+		if (err) { logkv("xnu: cannot read the RAM disk, err", (u64_t)err); goto failed; }
 	}
 	if (trustcache) {
 		err = fki_blob_get(trustcache, &tc_data, &tc_size, &tc_blob);
-		if (err) { logkv("xnu: cannot read the trust cache, err", (u64_t)err); return err; }
+		if (err) { logkv("xnu: cannot read the trust cache, err", (u64_t)err); goto failed; }
 	}
 	if (console_in) {
 		fki_u64 sz = 0;
@@ -1427,18 +1927,18 @@ static int __init xnu_init(void)
 	}
 	if (disk) {
 		dk_file = fki_file_open(disk, 1, &dk_size);
-		if (!dk_file) { logs("xnu: cannot open the block disk"); return -2; }
+		if (!dk_file) { logs("xnu: cannot open the block disk"); err = -ENOENT; goto failed; }
 		logkv("xnu: block disk bytes", dk_size);
 	}
 	if (hostdisk) {
 		hd_file = fki_file_open(hostdisk, hostdisk_rw, &hd_size);
-		if (!hd_file) { logs("xnu: cannot open the host disk"); return -2; }
+		if (!hd_file) { logs("xnu: cannot open the host disk"); err = -ENOENT; goto failed; }
 		logkv("xnu: host disk bytes", hd_size);
 	}
 	err = fki_blob_get(image, &data, &size, &blob);
-	if (err) { logkv("xnu: cannot read image, err", (u64_t)err); return err; }
+	if (err) { logkv("xnu: cannot read image, err", (u64_t)err); goto failed; }
 	err = macho_load(&img, data, size, mode == 3 ? ~0UL : mode == 2 ? (unsigned long)ram_mb << 20 : 0);
-	if (err) { logkv("xnu: load failed", (u64_t)err); fki_blob_put(blob); blob = 0; return err; }
+	if (err) { logkv("xnu: load failed", (u64_t)err); goto failed; }
 	logkv("xnu: image vmlow", img.vmlow);
 	logkv("xnu: image size", img.vmhigh - img.vmlow);
 	if (mode != 3) {
@@ -1449,11 +1949,17 @@ static int __init xnu_init(void)
 	fki_random(&xnu_W.xnu_keys, sizeof(xnu_W.xnu_keys));
 	xnu_W.xnu_keys.sctlr_en = ~0ULL;
 
-	return mode == 1 ? run_m1() : mode == 3 ? run_m2b() : run_m2a();
+	err = mode == 1 ? run_m1() : mode == 3 ? run_m2b() : run_m2a();
+	if (!err)
+		return 0;
+failed:
+	xnu_release();
+	return err;
 }
 
-static void __exit xnu_exit(void)
+static void xnu_release(void)
 {
+	xnufb_cleanup();
 	if (window_l1) {
 		int last = -1;
 		for (int i = 0; i < 512; i++) if (window_owned[i]) { window_l1[i] = 0; last = i; }
@@ -1461,11 +1967,12 @@ static void __exit xnu_exit(void)
 	}
 	if (mode == 3) {
 		if (img.region.va) fki_contig_free(&img.region);
-		if (l2page.va) fki_contig_free(&l2page);
 	} else if (img.region.va) fki_region_free(&img.region);
+	if (l2page) free_page(l2page);
 	if (blob) fki_blob_put(blob);
 	if (rd_blob) fki_blob_put(rd_blob);
 	if (tc_blob) fki_blob_put(tc_blob);
+	if (fb_file) fki_file_close(fb_file);
 	if (hd_file) fki_file_close(hd_file);
 	if (ks_file) fki_file_close(ks_file);
 	if (dk_file) fki_file_close(dk_file);
@@ -1474,6 +1981,6 @@ static void __exit xnu_exit(void)
 }
 
 module_init(xnu_init);
-module_exit(xnu_exit);
+module_exit(xnu_release);
 MODULE_LICENSE("Proprietary");	/* APSL-2.0 side: not GPL-compatible; taints the kernel like ZFS */
 MODULE_DESCRIPTION("XNU personality (PoC)");

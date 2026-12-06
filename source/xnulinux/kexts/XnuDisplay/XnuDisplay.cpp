@@ -27,6 +27,8 @@
 // uses; the addresses noted are its code (research/re/apd/).
 #include "IOMobileFramebufferABI.h"
 #include "DroidVMVirtioGpu.h"
+#include "shared_scanout.h"
+#include "../scanout-fingerprint.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOPlatformExpert.h>
@@ -227,7 +229,18 @@ private:
     uint32_t fCursorCropX, fCursorCropY;
     bool fCursorVisible;
     uint64_t fCursorUpdates, fCursorMoves;
-    void copySurface(IOSurface *, bool refresh = false);
+    bool copySurface(IOSurface *, bool refresh = false);
+    uint32_t nextDisplaySerial() {
+        if (++fDisplaySerial == 0)
+            ++fDisplaySerial;
+        return fDisplaySerial;
+    }
+    bool selectDirectScanout(IOSurface *);
+    bool presentBorrowedSurface(IOSurface *);
+    uint64_t fBorrowedFrames;
+    unsigned fShadowAttempts;
+    unsigned fShadowFrames;
+    bool copySharedBgra(const uint8_t *, uint64_t, uint32_t, const IOSurface *);
     bool scanOut(IOSurface *);
     struct ScanoutResource;
     ScanoutResource *scanoutResource(IOSurface *, uint32_t format);
@@ -275,6 +288,25 @@ private:
 
     PE_Video fVideo;
     IOMemoryMap *fScanoutMap;
+    IOMemoryMap *fFrameSeqMap;
+    uint32_t *fFrameSeq;
+    IOMemoryMap *fSharedMaps[YUDI_SCANOUT_SLOTS];
+    uint32_t fDisplaySerial;
+    uint32_t fRefreshRequest;
+    uint32_t fAppliedRefreshRequest;
+    uint64_t fDirectSelections;
+    uint64_t fDirectRepeats;
+    uint32_t fDirectSurface;
+    uint32_t fDirectSeed;
+    uint64_t fSharedPixelCopies;
+    uint64_t fBootPixelCopies;
+    bool fSharedReported;
+    bool fFixedShared;
+    uint64_t fFixedSharedDrops;
+    struct ScanoutReadSample {
+        uint32_t sid, seed;
+        uint64_t time;
+    } fScanoutReadSamples[2];
     uint8_t *fHalfToByte;     // 'RGhA' surfaces: the 8-bit value of each half float >> 2 (a channel), clamped to [0, 1]
     uint16_t *fRow;           // one 'RGhA' row
     uint32_t *fLine;          // one converted row, written to the scanout at once (it is write-combined)
@@ -308,7 +340,7 @@ private:
     // through. A swap completes at once; the thread copies the newest surface asked for, the ones it had no time for are skipped.
     IOLock *fCopyLock;
     IOSurface *fCopyNext;             // retained; the next surface to copy
-    bool fCopyRefresh, fCopyStop, fCopyThreadDone;
+    bool fCopyRefresh, fCopyStop, fCopyThreadDone, fCopyActive;
     uint64_t fCopiesSkipped;
     uint64_t fSubmitted, fStalled;          // swaps verified, VBL ticks with a queued swap clean_queue_gated did not hand over
     SwapInfo fSwapInfo[kSwapInfoRing];   // held while kSwapInfoHeld is set, sent in order afterwards
@@ -337,6 +369,25 @@ static IOPMPowerState gPowerStates[2] = {   // AppleParavirtDisplay's gPowerStat
     {1, kIOPMDeviceUsable, kIOPMPowerOn, kIOPMPowerOn, 0, 0, 0, 0, 0, 0, 0, 0},
 };
 
+/* The test host reserves a page immediately after the boot framebuffer.
+ * Odd sequences denote writes in progress; released even sequences denote complete frames. */
+static void startFrameWrite(uint32_t *sequence)
+{
+    if (sequence) {
+        const uint32_t previous = __atomic_load_n(sequence, __ATOMIC_RELAXED);
+        __atomic_store_n(sequence, (previous + 1) | 1u, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+    }
+}
+
+static void finishFrameWrite(uint32_t *sequence)
+{
+    if (sequence) {
+        const uint32_t next = __atomic_load_n(sequence, __ATOMIC_RELAXED) + 1;
+        __atomic_store_n(sequence, next ? next : 2, __ATOMIC_RELEASE);
+    }
+}
+
 bool XnuDisplay::start(IOService *provider)
 {
     fRefreshHz = 120;
@@ -360,15 +411,37 @@ bool XnuDisplay::start(IOService *provider)
     }
     fScanout = reinterpret_cast<uint8_t *>(fScanoutMap->getVirtualAddress());
     IOLog("XnuDisplay: scanout %#lx %lux%lu row %lu\n", fVideo.v_baseAddr, fVideo.v_width, fVideo.v_height, fVideo.v_rowBytes);
+    unsigned directFrames = 0;
+    if (PE_parse_boot_argn("yudi-direct-frames", &directFrames, sizeof(directFrames)) && directFrames) {
+        const uint64_t frameEnd = (fVideo.v_baseAddr & ~3UL) + fVideo.v_rowBytes * fVideo.v_height;
+        const uint64_t sequencePage = (frameEnd + 0x3fff) & ~0x3fffULL;
+        IOMemoryDescriptor *page = IOMemoryDescriptor::withPhysicalAddress(sequencePage, 0x4000, kIODirectionInOut);
+        if (page) {
+            fFrameSeqMap = page->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapDefaultCache);
+            page->release();
+        }
+        if (fFrameSeqMap) {
+            fFrameSeq = reinterpret_cast<uint32_t *>(fFrameSeqMap->getVirtualAddress());
+            IOLog("XnuDisplay: publish completed boot framebuffer frames\n");
+        }
+    }
     // Clear to a solid colour until the first frame: the boot console's text goes away and the screen shows that this mapping reaches it.
+    startFrameWrite(fFrameSeq);
     for (unsigned long y = 0; y < fVideo.v_height; y++) {
         auto *row = reinterpret_cast<volatile uint32_t *>(fScanout + y * fVideo.v_rowBytes);
         for (unsigned long x = 0; x < fVideo.v_width; x++)
             row[x] = 0xff203050;
     }
+    finishFrameWrite(fFrameSeq);
+    unsigned fixedShared = 0;
+    PE_parse_boot_argn("yudi-shared-copy-only", &fixedShared, sizeof(fixedShared));
+    fFixedShared = fixedShared != 0;
+    memset(fScanoutReadSamples, 0, sizeof(fScanoutReadSamples));
+    if (fFixedShared)
+        IOLog("XnuDisplay: fixed shared single-copy desktop\n");
     unsigned useGpu = 1;   // droidvm-display-virtio-gpu=0: stage 1 (the CPU copy) even with the device
     PE_parse_boot_argn("droidvm-display-virtio-gpu", &useGpu, sizeof(useGpu));
-    if (useGpu) {
+    if (!fFixedShared && useGpu) {
         const char *why = fGpu.start();
         if (!why && (fGpu.features() & 0x48) != 0x48)
             why = "no guest-handle blobs";
@@ -381,22 +454,26 @@ bool XnuDisplay::start(IOService *provider)
             fGpu = VirtioGpu();
         DroidVMVirtioGpu::selftest3D();   // vgpu-selftest=1: one DRM context through the host's drm2kgsl
     }
-    fCopyLock = IOLockAlloc();
-    thread_t copier = nullptr;
-    if (!fCopyLock || kernel_thread_start(copyThreadMain, this, &copier) != KERN_SUCCESS) {
-        IOLog("XnuDisplay: no copy thread\n");
-        if (fCopyLock)
-            IOLockFree(fCopyLock);
-        fCopyLock = nullptr;
-        OSSafeReleaseNULL(fScanoutMap);
-        return false;
+    if (!fFixedShared) {
+        fCopyLock = IOLockAlloc();
+        thread_t copier = nullptr;
+        if (!fCopyLock || kernel_thread_start(copyThreadMain, this, &copier) != KERN_SUCCESS) {
+            IOLog("XnuDisplay: no copy thread\n");
+            if (fCopyLock)
+                IOLockFree(fCopyLock);
+            fCopyLock = nullptr;
+            OSSafeReleaseNULL(fFrameSeqMap);
+            OSSafeReleaseNULL(fScanoutMap);
+            return false;
+        }
+        thread_deallocate(copier);
     }
-    thread_deallocate(copier);
     if (fGpu.ready())
         setProperty("CursorPlane", 1ULL, 32);
     if (!IOMobileFramebufferLegacy::start(provider)) {
         IOLog("XnuDisplay: IOMobileFramebufferLegacy::start failed\n");
         stopCopies();
+        OSSafeReleaseNULL(fFrameSeqMap);
         OSSafeReleaseNULL(fScanoutMap);
         return false;
     }
@@ -434,6 +511,10 @@ void XnuDisplay::stop(IOService *provider)
     if (fCursorSurface)
         reinterpret_cast<OSObject *>(fCursorSurface)->release();
     fCursorSurface = nullptr;
+    for (IOMemoryMap *&map : fSharedMaps)
+        OSSafeReleaseNULL(map);
+    fFrameSeq = nullptr;
+    OSSafeReleaseNULL(fFrameSeqMap);
     OSSafeReleaseNULL(fScanoutMap);
     fScanout = nullptr;
 }
@@ -522,6 +603,14 @@ IOReturn XnuDisplay::swap_begin_gated()
         } else {
             dropSwap_gated(swap, false);
             fDropped++;
+        }
+    }
+    auto *control = reinterpret_cast<yudi_scanout_control *>(fFrameSeq);
+    if (control && fShown) {
+        const uint32_t request = __atomic_load_n(&control->refresh_request, __ATOMIC_ACQUIRE);
+        if (request != fRefreshRequest) {
+            fRefreshRequest = request;
+            requestCopy(fShown, true);
         }
     }
     if (fFrames == frames && fShown && fRefreshLeft) {
@@ -736,6 +825,8 @@ void XnuDisplay::updateCursor(IOSurface *surface, int32_t x, int32_t y)
     moveCursor(true);
 }
 
+static constexpr uint32_t kFormatBGRA = 'BGRA', kFormatRGhA = 'RGhA', kFormatB3A8 = 'b3a8', kFormatLosslessBGRA = '&BGA';
+
 // Show the desktop and cursor layers independently, then complete the swap.
 void XnuDisplay::program_hardware_gated()
 {
@@ -756,19 +847,27 @@ void XnuDisplay::program_hardware_gated()
     if (layers & 2)
         updateCursor(at<IOSurface *>(swap, kSwapMainSurface + 8), at<int32_t>(swap, 97), at<int32_t>(swap, 101));
     IOSurface *surface = nullptr;
-    uint64_t area = 0, shape = layers;
+    uint64_t area = 0, shape = fFixedShared ? 0 : layers;
     for (unsigned layer = 0; layer < kSwapLayerCount; layer++) {
         IOSurface *candidate = (layers >> layer & 1) ? at<IOSurface *>(swap, kSwapMainSurface + 8 * layer) : nullptr;
         if (!candidate)
             continue;
         uint64_t width = ioSurfaceWidth(candidate), height = ioSurfaceHeight(candidate);
-        shape = shape * 31 + width * 65537 + height;
+        const bool cursor = layer == 1 && width == 128 && height == 128;
+        if (!fFixedShared || !cursor)
+            shape = shape * 31 + width * 65537 + height;
+        if (fFixedShared) {
+            const uint32_t format = ioSurfacePixelFormat(candidate);
+            if (width != fVideo.v_width || height != fVideo.v_height ||
+                (format != kFormatBGRA && format != kFormatLosslessBGRA))
+                continue;
+        }
         if (width * height > area) {
             area = width * height;
             surface = candidate;
         }
     }
-    if (shape != fLayerShape) {   // bring-up: each new combination of layers
+    if ((!fFixedShared || shape) && shape != fLayerShape) {   // bring-up: each new combination of layers
         fLayerShape = shape;
         IOLog("XnuDisplay: swap layers %#x:", layers);
         for (unsigned layer = 0; layer < kSwapLayerCount; layer++) {
@@ -799,21 +898,164 @@ void XnuDisplay::program_hardware_gated()
             if (gap > fFrameGapMaxNs)
                 fFrameGapMaxNs = gap;
         }
-        requestCopy(surface, false, work);
-        if (surface != fShown) {
-            reinterpret_cast<OSObject *>(surface)->retain();
-            if (fShown)
-                reinterpret_cast<OSObject *>(fShown)->release();
-            fShown = surface;
+        if (fFixedShared) {
+            /* The family has waited for the producer fence. Copy while this
+             * swap still owns the source. READY publishes separate storage,
+             * so the compositor may reuse its IOSurface after swap_complete. */
+            if (!copySurface(surface) && (++fFixedSharedDrops == 1 || fFixedSharedDrops % 120 == 0))
+                IOLog("XnuDisplay: fixed shared desktop dropped %llu frames\n", fFixedSharedDrops);
+        } else {
+            const bool borrowed = presentBorrowedSurface(surface);
+            if (!borrowed)
+                requestCopy(surface, false, work);
+            if (surface != fShown) {
+                reinterpret_cast<OSObject *>(surface)->retain();
+                if (fShown)
+                    reinterpret_cast<OSObject *>(fShown)->release();
+                fShown = surface;
+            }
+            fRefreshLeft = borrowed ? 0 : kRefreshTicks;
         }
-        fRefreshLeft = kRefreshTicks;
     }
     swap_complete_gated();
 }
 
 // 8-bit BGRA, 16-bit half-float RGBA, and 'b3a8': two planes, 10-bit extended-range BGR in 32 bits and 8-bit alpha (QuartzCore's
 // four_cc_to_mtl_format: Metal's format 550), what WindowServer draws with a deep framebuffer (CADeviceUseCIF10).
-static constexpr uint32_t kFormatBGRA = 'BGRA', kFormatRGhA = 'RGhA', kFormatB3A8 = 'b3a8', kFormatLosslessBGRA = '&BGA';
+
+// The family calls program_hardware_gated after its producer IOSurface
+// fences. Delay swap_complete_gated until the host has stopped sampling the
+// pages so WindowServer can safely recycle the completed surface.
+bool XnuDisplay::presentBorrowedSurface(IOSurface *surface)
+{
+    auto *control = reinterpret_cast<yudi_scanout_control *>(fFrameSeq);
+    static_assert(sizeof(yudi_scanout_control) <= YUDI_SCANOUT_GROUP_BYTES);
+    const unsigned mode = control ? __atomic_load_n(&control->borrowed.enabled, __ATOMIC_ACQUIRE) : 0;
+    if (!mode)
+        return false;
+    const bool shadow = mode == YUDI_BORROW_SHADOW;
+    if (shadow && (fShadowFrames >= YUDI_SHADOW_LIMIT || ++fShadowAttempts % 3))
+        return false;
+    IOLockLock(fCopyLock);
+    const bool oldCopyPending = fCopyNext || fCopyActive;
+    IOLockUnlock(fCopyLock);
+    if (oldCopyPending)
+        return false;
+    auto &request = control->borrowed;
+    if (ioSurfaceWidth(surface) != 1280 || ioSurfaceHeight(surface) != 800 ||
+        __atomic_load_n(&request.phase, __ATOMIC_ACQUIRE) != YUDI_BORROW_IDLE)
+        return false;
+    const uint32_t format = ioSurfacePixelFormat(surface);
+    uint64_t offset = ioSurfaceBaseOffset(surface);
+    uint64_t row = ioSurfaceBytesPerRow(surface);
+    if (format == kFormatLosslessBGRA && ioSurfacePlaneCount(surface) &&
+        ioSurfacePlaneBytesPerElement(surface, 0) == 4) {
+        offset = ioSurfacePlaneOffset(surface, 0);
+        row = ioSurfacePlaneBytesPerRow(surface, 0);
+    }
+    auto *memory = ioSurfaceMemory(surface);
+    constexpr uint64_t bytes = 1280ULL * 800 * 4;
+    if ((format != kFormatBGRA && format != kFormatLosslessBGRA) ||
+        row != 1280 * 4 || offset & (YUDI_SCANOUT_GROUP_BYTES - 1) ||
+        !memory || offset > memory->getLength() || bytes > memory->getLength() - offset ||
+        memory->prepare() != kIOReturnSuccess)
+        return false;
+
+    const uint32_t sid = ioSurfaceSurfaceID(surface);
+    auto &access = control->surface_access;
+    unsigned long long idle = 0;
+    if (!sid || !__atomic_compare_exchange_n(&access.owner, &idle, YUDI_SURFACE_READER, false,
+                                             __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+        memory->complete();
+        return false;
+    }
+    bool registered = false;
+    for (const auto written : access.recently_written)
+        registered |= written == sid;
+    if (!registered) {
+        __atomic_store_n(&access.owner, 0ull, __ATOMIC_RELEASE);
+        memory->complete();
+        return false;
+    }
+
+    for (unsigned i = 0; i < YUDI_BORROW_GROUPS; i++) {
+        IOByteCount length = 0;
+        const uint64_t pa = memory->getPhysicalSegment(
+            offset + i * YUDI_SCANOUT_GROUP_BYTES, &length, kIOMemoryMapperNone);
+        if (!pa || (pa & (YUDI_SCANOUT_GROUP_BYTES - 1)) || length < YUDI_SCANOUT_GROUP_BYTES) {
+            __atomic_store_n(&access.owner, 0ull, __ATOMIC_RELEASE);
+            memory->complete();
+            return false;
+        }
+        request.groups[i] = pa;
+    }
+    yudi_borrow_frame frame = {nextDisplaySerial(), sid, ioSurfaceUnlockSeed(surface), 0, 0, 0};
+    const uint8_t *sample = nullptr;
+    if (shadow) {
+        sample = surfaceBytes(surface, memory);
+        if (!sample) {
+            __atomic_store_n(&access.owner, 0ull, __ATOMIC_RELEASE);
+            memory->complete();
+            return false;
+        }
+        sample += offset;
+        frame.fingerprint = yudi_shadow_fingerprint(sample);
+        frame.cache_cleaned = fShadowFrames++ & 1;
+        if (frame.cache_cleaned) {
+            uint64_t ctr;
+            asm volatile("mrs %0, ctr_el0" : "=r"(ctr));
+            const size_t granule = 4u << ((ctr >> 16) & 15u);
+            const uintptr_t from = reinterpret_cast<uintptr_t>(sample);
+            for (uintptr_t line = from & ~(granule - 1); line < from + bytes; line += granule)
+                asm volatile("dc cvac, %0" :: "r"(line) : "memory");
+            asm volatile("dsb sy" ::: "memory");
+        }
+    }
+    if (!shadow) {
+        const auto *pixels = surfaceBytes(surface, memory);
+        if (!pixels) {
+            __atomic_store_n(&access.owner, 0ull, __ATOMIC_RELEASE);
+            memory->complete();
+            return false;
+        }
+        const uint64_t fingerprint = yudi_frame_fingerprint(pixels + offset);
+        frame.fingerprint = static_cast<uint32_t>(fingerprint);
+        frame.cache_cleaned = static_cast<uint32_t>(fingerprint >> 32);
+    }
+    request.frame = frame;
+    __atomic_store_n(&request.phase, YUDI_BORROW_POSTED, __ATOMIC_RELEASE);
+    unsigned phase;
+    unsigned waits = 0;
+    for (;;) {
+        phase = __atomic_load_n(&request.phase, __ATOMIC_ACQUIRE);
+        if (phase == YUDI_BORROW_DONE || phase == YUDI_BORROW_ERROR)
+            break;
+        if (phase == YUDI_BORROW_POSTED && ++waits >= 28) {
+            unsigned posted = YUDI_BORROW_POSTED;
+            if (__atomic_compare_exchange_n(&request.phase, &posted, YUDI_BORROW_IDLE, false,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                __atomic_store_n(&access.owner, 0ull, __ATOMIC_RELEASE);
+                memory->complete();
+                return false;
+            }
+        }
+        IOSleep(1);
+    }
+    if (sample) {
+        const uint32_t after = yudi_shadow_fingerprint(sample);
+        IOLog("YUDI_SHADOW_GUEST serial=%u clean=%u before=%08x after=%08x\n",
+              frame.serial, frame.cache_cleaned, frame.fingerprint, after);
+    }
+    __atomic_store_n(&access.owner, 0ull, __ATOMIC_RELEASE);
+    memory->complete();
+    __atomic_store_n(&request.phase, YUDI_BORROW_IDLE, __ATOMIC_RELEASE);
+    if (phase != YUDI_BORROW_DONE)
+        return false;
+    if (++fBorrowedFrames == 1 || fBorrowedFrames % 120 == 0)
+        IOLog("XnuDisplay: borrowed IOSurface frames %llu sid %u serial %u CPU pixel copies %llu\n",
+              fBorrowedFrames, request.frame.surface_id, request.frame.serial, fSharedPixelCopies + fBootPixelCopies);
+    return true;
+}
 
 // A half float's value in [0, 1] as a byte, in integer arithmetic (no floating point in the kernel).
 static uint8_t halfToByte(uint16_t half)
@@ -869,6 +1111,7 @@ void XnuDisplay::copyLoop()
         bool refresh = fCopyRefresh;
         const uint64_t work = fCopyWork;
         fCopyNext = nullptr;
+        fCopyActive = true;
         uint64_t waited = 0;
         absolutetime_to_nanoseconds(mach_absolute_time() - fCopyRequestTime, &waited);
         IOLockUnlock(fCopyLock);
@@ -889,10 +1132,20 @@ void XnuDisplay::copyLoop()
             if (!drawn)
                 fGpuLate++;
         }
-        if (!scanOut(surface))
-            copySurface(surface, refresh);
+        auto *control = reinterpret_cast<yudi_scanout_control *>(fFrameSeq);
+        const uint32_t request = control ? __atomic_load_n(&control->refresh_request, __ATOMIC_ACQUIRE) : 0;
+        if (request != fAppliedRefreshRequest) {
+            fAppliedRefreshRequest = request;
+            fDirectSurface = 0;
+        }
+        if (!selectDirectScanout(surface)) {
+            fDirectSurface = 0;
+            if (!scanOut(surface))
+                copySurface(surface, refresh);
+        }
         reinterpret_cast<OSObject *>(surface)->release();
         IOLockLock(fCopyLock);
+        fCopyActive = false;
     }
     fCopyThreadDone = true;
     IOLockWakeup(fCopyLock, &fCopyThreadDone, false);
@@ -1080,7 +1333,195 @@ bool XnuDisplay::scanOut(IOSurface *surface)
     return true;
 }
 
-void XnuDisplay::copySurface(IOSurface *surface, bool refresh)
+bool XnuDisplay::selectDirectScanout(IOSurface *surface)
+{
+    auto *control = reinterpret_cast<yudi_scanout_control *>(fFrameSeq);
+    if (!control || !__atomic_load_n(&control->direct_enabled, __ATOMIC_ACQUIRE) ||
+        ioSurfaceWidth(surface) != fVideo.v_width ||
+        ioSurfaceHeight(surface) != fVideo.v_height)
+        return false;
+    const uint32_t format = ioSurfacePixelFormat(surface);
+    if (format != kFormatBGRA && format != kFormatLosslessBGRA)
+        return false;
+
+    const uint32_t surfaceID = ioSurfaceSurfaceID(surface);
+    const uint32_t seed = ioSurfaceUnlockSeed(surface);
+    if (!surfaceID)
+        return false;
+    if (fDirectSurface == surfaceID && fDirectSeed == seed) {
+        if (++fDirectRepeats == 1 || fDirectRepeats % 120 == 0)
+            IOLog("XnuDisplay: repeated direct frames %llu CPU pixel copies %llu\n",
+                  fDirectRepeats, fSharedPixelCopies + fBootPixelCopies);
+        return true;
+    }
+    const uint32_t serial = nextDisplaySerial();
+    for (unsigned i = 0; i < YUDI_SCANOUT_SLOTS; ++i) {
+        if (!yudi_direct_select(&control->direct[i], surfaceID, seed, serial))
+            continue;
+        fDirectSurface = surfaceID;
+        fDirectSeed = seed;
+        if (++fDirectSelections == 1 || fDirectSelections % 120 == 0) {
+            IOLog("XnuDisplay: direct selections %llu CPU pixel copies %llu (sid %u seed %u)\n",
+                  fDirectSelections, fSharedPixelCopies + fBootPixelCopies, surfaceID, seed);
+        }
+        return true;
+    }
+    return false;
+}
+
+/* CPU-written IOSurfaces are still ordinary guest memory. Write each
+ * compatible final image once to a pinned host DMA-BUF, skipping the
+ * boot framebuffer and the host upload buffer entirely. */
+bool XnuDisplay::copySharedBgra(const uint8_t *pixels, uint64_t stride, uint32_t sourceID,
+                                const IOSurface *auditSurface)
+{
+    auto *control = reinterpret_cast<yudi_scanout_control *>(fFrameSeq);
+    if (!control)
+        return false;
+    const unsigned generation = __atomic_load_n(&control->publication_generation, __ATOMIC_ACQUIRE);
+    if (!__atomic_load_n(&control->enabled, __ATOMIC_ACQUIRE) ||
+        control->abi != YUDI_SCANOUT_ABI ||
+        generation != __atomic_load_n(&control->publication_generation, __ATOMIC_ACQUIRE))
+        return false;
+    uint64_t row = fVideo.v_width * 4, height = fVideo.v_height;
+    const unsigned groups = control->group_count;
+    if (!groups || groups > YUDI_SCANOUT_MAX_GROUPS ||
+        groups != (row * height + YUDI_SCANOUT_GROUP_BYTES - 1) / YUDI_SCANOUT_GROUP_BYTES) {
+        if (!fFixedShared)
+            __atomic_store_n(&control->enabled, 0, __ATOMIC_RELEASE);
+        return false;
+    }
+    for (unsigned i = 0; i < YUDI_SCANOUT_SLOTS; ++i) {
+        yudi_scanout_slot &slot = control->slots[i];
+        if (__atomic_load_n(&slot.state, __ATOMIC_ACQUIRE) != YUDI_SLOT_FREE)
+            continue;
+        if (!fSharedMaps[i]) {
+            auto *ranges = static_cast<IOAddressRange *>(IOMallocData(groups * sizeof(IOAddressRange)));
+            if (!ranges) {
+                if (!fFixedShared)
+                    __atomic_store_n(&control->enabled, 0, __ATOMIC_RELEASE);
+                return false;
+            }
+            unsigned count = 0;
+            for (unsigned j = 0; j < groups; ++j) {
+                const uint64_t phys = slot.groups[j];
+                if (count && ranges[count-1].address + ranges[count-1].length == phys)
+                    ranges[count-1].length += YUDI_SCANOUT_GROUP_BYTES;
+                else
+                    ranges[count++] = {phys, YUDI_SCANOUT_GROUP_BYTES};
+            }
+            const IOOptionBits opts = kIODirectionOut | kIOMemoryTypePhysical64 | kIOMemoryMapperNone;
+            IOMemoryDescriptor *desc = IOMemoryDescriptor::withAddressRanges(ranges, count, opts, nullptr);
+            IOFreeData(ranges, groups * sizeof(IOAddressRange));
+            if (desc) {
+                /* Use the same cache shareability as the XnuDrm GPU BO mappings. */
+                fSharedMaps[i] = desc->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapCopybackInnerCache);
+                desc->release();
+            }
+            if (!fSharedMaps[i]) {
+                if (!fFixedShared)
+                    __atomic_store_n(&control->enabled, 0, __ATOMIC_RELEASE);
+                return false;
+            }
+        }
+        __atomic_store_n(&slot.state, YUDI_SLOT_WRITING, __ATOMIC_RELAXED);
+        auto *out = reinterpret_cast<uint8_t *>(fSharedMaps[i]->getVirtualAddress());
+        const auto frame = fSharedPixelCopies + 1;
+        const bool audit = frame <= 12 || frame % 120 == 0;
+        auto countRGB = [row, height](const uint8_t *memory, uint64_t pitch) {
+            uint64_t lit = 0;
+            uint64_t raw = 0;
+            for (uint64_t y = 0; y < height; ++y) {
+                for (uint64_t x = 0; x < row; x += 4) {
+                    uint32_t pixel;
+                    memcpy(&pixel, memory + y * pitch + x, sizeof(pixel));
+                    lit += (pixel & 0x00ffffff) != 0;
+                    raw += pixel != 0;
+                }
+            }
+            return (raw << 32) | lit;
+        };
+        uint64_t sourceRGB = 0, sourceRaw = 0;
+        if (audit) {
+            const auto stats = countRGB(pixels, stride);
+            sourceRGB = stats & 0xffffffffu;
+            sourceRaw = stats >> 32;
+        }
+        ScanoutReadSample *sample = nullptr;
+        uint32_t seedBefore = 0, seedAfter = 0;
+        uint64_t copyBegin = 0, copyEnd = 0;
+        if (auditSurface) {
+            seedBefore = ioSurfaceUnlockSeed(auditSurface);
+            if (yudi_scanout_sample_seed(seedBefore)) {
+                auto &first = fScanoutReadSamples[0];
+                auto &second = fScanoutReadSamples[1];
+                if (first.sid == sourceID)
+                    sample = &first;
+                else if (second.sid == sourceID)
+                    sample = &second;
+                else
+                    sample = first.time <= second.time ? &first : &second;
+                if (sample->sid == sourceID && sample->seed == seedBefore)
+                    sample = nullptr;
+            }
+            if (sample)
+                copyBegin = mach_absolute_time();
+        }
+        if (stride == row)
+            memcpy(out, pixels, row * height);
+        else
+            for (uint64_t y = 0; y < height; ++y)
+                memcpy(out + y * row, pixels + y * stride, row);
+        YudiScanoutFingerprint copySample = {};
+        const uint64_t width = row / sizeof(uint32_t);
+        if (sample) {
+            seedAfter = ioSurfaceUnlockSeed(auditSurface);
+            copyEnd = mach_absolute_time();
+            copySample = yudi_scanout_fp(out, width, height, row);
+            *sample = {sourceID, seedBefore, copyBegin};
+        }
+        ++fSharedPixelCopies;
+        if (fSharedPixelCopies == 1 || fSharedPixelCopies % 120 == 0) {
+            IOLog("XnuDisplay: CPU pixel copies %llu direct selections %llu\n",
+                  fSharedPixelCopies + fBootPixelCopies, fDirectSelections);
+        }
+        slot.serial = nextDisplaySerial();
+        slot.fingerprint = yudi_scanout_fingerprint(out, row * height);
+        if (audit) {
+            const auto dest = countRGB(out, row);
+            IOLog("XnuDisplay: pixel cut frame=%llu iosurface=%u stride=%llu slot=%u serial=%llu src_rgb=%llu src_raw=%llu dst_rgb=%llu dst_raw=%llu fp=%#x\n",
+                  frame, sourceID, stride, i, static_cast<unsigned long long>(slot.serial),
+                  sourceRGB, sourceRaw, dest & 0xffffffffu, dest >> 32, slot.fingerprint);
+        }
+        /* Publish the whole DMA-BUF to the point of coherency before the
+         * host verifies the pixels and hands the slot to KGSL. */
+        uint64_t ctr;
+        asm volatile("mrs %0, ctr_el0" : "=r"(ctr));
+        const uintptr_t granule = 4u << ((ctr >> 16) & 15u);
+        const uintptr_t start = reinterpret_cast<uintptr_t>(out);
+        for (uintptr_t line = start & ~(granule - 1); line < start + row * height; line += granule)
+            asm volatile("dc cvac, %0" :: "r"(line) : "memory");
+        asm volatile("dsb sy" ::: "memory");
+        if (generation)
+            __atomic_store_n(&slot.generation, generation, __ATOMIC_RELAXED);
+        __atomic_store_n(&slot.state, YUDI_SLOT_READY, __ATOMIC_RELEASE);
+        if (sample) {
+            IOLog("YUDI_SCANOUT_READ sid=%u seed=%u/%u serial=%llu t=%llu/%llu fp=%08x lit=%u w=%llu h=%llu pitch=%llu\n",
+                  sourceID, seedBefore, seedAfter, static_cast<unsigned long long>(slot.serial),
+                  copyBegin, copyEnd, copySample.hash, copySample.lit, width, height, stride);
+        }
+        if (!fSharedReported) {
+            fSharedReported = true;
+            IOLog("XnuDisplay: shared scanout online (%u groups, %llu bytes)\n", groups, row * height);
+        }
+        return true;
+    }
+    /* The consumer still owns every slot. Complete the swap as a drop in
+     * fixed mode. The legacy caller treats this as handled to avoid fallback. */
+    return !fFixedShared;
+}
+
+bool XnuDisplay::copySurface(IOSurface *surface, bool refresh)
 {
     uint64_t width = ioSurfaceWidth(surface), height = ioSurfaceHeight(surface), rowBytes = ioSurfaceBytesPerRow(surface);
     uint64_t base = ioSurfaceBaseOffset(surface);
@@ -1099,6 +1540,7 @@ void XnuDisplay::copySurface(IOSurface *surface, bool refresh)
     // xnulinux: WindowServer's framebuffers are '&BGA' (Apple's lossless-compressed 32-bit BGRA). The CPU Metal device never
     // compresses: the linear backing holds plain BGRA rows (the surface's own row bytes are those of the compressed layout, which
     // is why the surface-level and plane rows can both under-report the stride; the uncompressed rows are width * 4).
+    const IOSurface *auditSurface = fFixedShared && format == kFormatLosslessBGRA ? surface : nullptr;
     if (format == kFormatLosslessBGRA) {
         uint32_t planes = ioSurfacePlaneCount(surface);
         uint64_t planeRow = planes >= 1 ? ioSurfacePlaneBytesPerRow(surface, 0) : 0;
@@ -1115,16 +1557,18 @@ void XnuDisplay::copySurface(IOSurface *surface, bool refresh)
     }
     if (format == kFormatB3A8) {   // the colour plane; alpha is not shown
         if (ioSurfacePlaneCount(surface) < 1 || ioSurfacePlaneBytesPerElement(surface, 0) != 4)
-            return;
+            return false;
         base = ioSurfacePlaneOffset(surface, 0);
         rowBytes = ioSurfacePlaneBytesPerRow(surface, 0);
     }
     uint64_t pixelBytes = format == kFormatRGhA ? 8 : 4;
     if (!memory || !fScanout || rowBytes < width * pixelBytes || (format != kFormatBGRA && format != kFormatRGhA && format != kFormatB3A8))
-        return;
+        return false;
     uint64_t copyWidth = width < fVideo.v_width ? width : fVideo.v_width;
     uint64_t copyHeight = height < fVideo.v_height ? height : fVideo.v_height;
-    if (!fLine) {
+    if (fFixedShared && (format != kFormatBGRA || width != fVideo.v_width || height != fVideo.v_height))
+        return false;
+    if (!fFixedShared && !fLine) {
         fRowBytes = fVideo.v_width * 8;
         fRow = static_cast<uint16_t *>(IOMalloc(fRowBytes));
         fLine = static_cast<uint32_t *>(IOMalloc(fVideo.v_width * 4));
@@ -1139,7 +1583,7 @@ void XnuDisplay::copySurface(IOSurface *surface, bool refresh)
             fRow = nullptr;
             fLine = nullptr;
             fHalfToByte = nullptr;
-            return;
+            return false;
         }
         // Indexed by the half float >> 2 (16 KiB, in the L1 cache where all 64 KiB were not): 8 bits of mantissa left, finer than
         // a byte's step anywhere in [0, 1].
@@ -1157,15 +1601,38 @@ void XnuDisplay::copySurface(IOSurface *surface, bool refresh)
         mark = now;
     };
     if (memory->prepare() != kIOReturnSuccess)
-        return;
+        return false;
     const uint8_t *bytes = surfaceBytes(surface, memory);
     lap(fPrepareNs);
     if (!bytes) {
         memory->complete();
-        return;
+        return false;
+    }
+    if (format == kFormatBGRA && width == fVideo.v_width && height == fVideo.v_height &&
+        height && base <= memory->getLength() &&
+        height <= (memory->getLength() - base) / rowBytes &&
+        copySharedBgra(bytes + base, rowBytes, ioSurfaceSurfaceID(surface), auditSurface)) {
+        memory->complete();
+        return true;
+    }
+    if (fFixedShared) {
+        memory->complete();
+        return false;
+    }
+    if (fFrameSeq && fSharedReported) {
+        auto *control = reinterpret_cast<yudi_scanout_control *>(fFrameSeq);
+        if (__atomic_load_n(&control->enabled, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&control->enabled, 0, __ATOMIC_RELEASE);
+            IOLog("XnuDisplay: incompatible frame, returning to boot framebuffer\n");
+        }
     }
     uint64_t lit = 0, raw = 0, center = 0, opaqueBlack = 0;
     bool sample = !refresh;   // bring-up: the first frames and every 50th are logged, the last one goes into the periodic report
+    if (++fBootPixelCopies == 1 || fBootPixelCopies % 120 == 0) {
+        IOLog("XnuDisplay: CPU pixel copies %llu direct selections %llu\n",
+              fSharedPixelCopies + fBootPixelCopies, fDirectSelections);
+    }
+    startFrameWrite(fFrameSeq);
     for (uint64_t y = 0; y < copyHeight; y++) {
         uint8_t *line = fScanout + y * fVideo.v_rowBytes;
         const uint8_t *source = bytes + base + y * rowBytes;
@@ -1221,6 +1688,11 @@ void XnuDisplay::copySurface(IOSurface *surface, bool refresh)
         memcpy(line, fLine, copyWidth * 4);
         lap(fWriteNs);
     }
+    if (fFrameSeq) {
+        auto *control = reinterpret_cast<yudi_scanout_control *>(fFrameSeq);
+        __atomic_store_n(&control->boot_serial, nextDisplaySerial(), __ATOMIC_RELAXED);
+    }
+    finishFrameWrite(fFrameSeq);
     memory->complete();
     uint64_t ns;
     absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
@@ -1229,12 +1701,13 @@ void XnuDisplay::copySurface(IOSurface *surface, bool refresh)
     if (ns > fCopyMaxNs)
         fCopyMaxNs = ns;
     if (refresh)
-        return;
+        return true;
     fLastLit = lit;
     fLastCenter = center;
     if (fFrames <= 30 || fFrames % 50 == 0)
         IOLog("XnuDisplay: frame %llu (id %u %llux%llu format %#x): %llu pixels lit, %llu nonzero, %llu opaque black, centre %#llx\n",
               fFrames, ioSurfaceSurfaceID(surface), width, height, ioSurfacePixelFormat(surface), lit, raw, opaqueBlack, center);
+    return true;
 }
 
 static bool appendNumber(OSDictionary *dictionary, const char *key, uint64_t value, unsigned bits = 32)
@@ -1329,8 +1802,11 @@ bool XnuDisplay::createDisplayAttributes()
             break;
         if (!(appendString(transport, "Upstream", "Other") && appendString(transport, "Downstream", "Other")))
             break;
-        if (!(appendNumber(sourceLimits, "MaxSrcBufferWidth", 16384) && appendNumber(sourceLimits, "MaxSrcBufferHeight", 16384) &&
-              appendNumber(sourceLimits, "MaxSrcRectWidth", 8192) && appendNumber(sourceLimits, "MaxSrcRectTotal", 0) &&
+        const uint32_t maxSourceWidth = fFixedShared ? width : 16384;
+        const uint32_t maxSourceHeight = fFixedShared ? height : 16384;
+        if (!(appendNumber(sourceLimits, "MaxSrcBufferWidth", maxSourceWidth) &&
+              appendNumber(sourceLimits, "MaxSrcBufferHeight", maxSourceHeight) &&
+              appendNumber(sourceLimits, "MaxSrcRectWidth", fFixedShared ? width : 8192) && appendNumber(sourceLimits, "MaxSrcRectTotal", 0) &&
               appendNumber(sourceLimits, "IOMFBMaxCompressedSizeInBytes", 0)))
             break;
         if (!(appendNumber(scalingLimits, "RGBLayer_MinScaleFraction", 4) && appendNumber(scalingLimits, "RGBLayer_MaxScale", 4)))

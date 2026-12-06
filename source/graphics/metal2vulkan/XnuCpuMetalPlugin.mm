@@ -430,7 +430,9 @@ static MTLTextureSwizzle xcmParentSwizzleChannel(MTLTextureSwizzleChannels paren
 - (void)setIOSurfaceYCbCrBackingGeneration:(uint64_t)generation;
 - (BOOL)isIOSurfaceFreshAtSeed:(uint32_t)seed generation:(uint64_t)generation;
 - (BOOL)recordIOSurfaceFreshnessAtSeed:(uint32_t)seed generation:(uint64_t)generation;
-- (void)syncFromIOSurfaceIfNeeded;
+- (BOOL)usesOrdinaryBGRAMirror;
+- (BOOL)syncFromIOSurfaceIfNeeded;
+- (BOOL)prepareIOSurfaceRead;
 - (void)syncToIOSurface;
 - (BOOL)hasPartialIOSurfaceBlitAtOrigin:(MTLOrigin)origin size:(MTLSize)size;
 @end
@@ -1011,6 +1013,7 @@ static bool xcmIOSurfacePlaneLayout(IOSurfaceRef surf, NSUInteger plane, NSUInte
 }
 
 static constexpr OSType kXcmPlainBGRAIOSurface = 0x42475241u; // 'BGRA'
+static constexpr OSType kXcmX420IOSurface = 0x78343230u; // 'x420'
 static constexpr OSType kXcmScanoutBGRAIOSurface = 0x26424741u; // '&BGA'
 
 static bool xcmIsWindowServerScanoutPlane(IOSurfaceRef surface) {
@@ -1235,6 +1238,15 @@ static bool xcmSeededCPURegion(MTLRegion region, size_t width, size_t height,
         reinterpret_cast<uintptr_t>(bytes) <= UINTPTR_MAX - (reach - 1);
 }
 
+template <typename Copy>
+static void xcmCopySeededYCbCr(IOSurfaceRef surface, uint64_t generation, bool write, Copy copy) {
+    xcmFlushIOSurfaceWriter(surface);
+    if (!xcmIOSurfaceSameGeneration(generation, xcmIOSurfaceRecoveryGeneration()) ||
+        !xcmBeginSeededIOSurfaceAccess(surface, write)) return;
+    if (xcmIOSurfaceSameGeneration(generation, xcmIOSurfaceRecoveryGeneration())) copy();
+    xcmEndSeededIOSurfaceAccess(surface, write);
+}
+
 static void xcmSeededIOSurfaceReplace(IOSurfaceRef surface, MTLRegion region, size_t width, size_t height,
                                      const void *bytes, size_t bytesPerRow, size_t bytesPerImage) {
     if (!xcmSeededCPURegion(region, width, height, bytes, bytesPerRow, bytesPerImage)) return;
@@ -1292,32 +1304,45 @@ static void xcmSeededIOSurfaceRead(IOSurfaceRef surface, MTLRegion region, size_
     }
     return _iosurfaceSyncedIn;
 }
-- (void)syncFromIOSurfaceIfNeeded {
-    if (_seededIOSurfaceBacking || !_iosurface || !_handle) return;
+- (BOOL)usesOrdinaryBGRAMirror {
+    return _iosurface && !_seededIOSurfaceBacking && !_iosurfaceIsYCbCrBacking &&
+        (_pixelFormat == MTLPixelFormatBGRA8Unorm || _pixelFormat == MTLPixelFormatBGRA8Unorm_sRGB) &&
+        IOSurfaceGetPixelFormat(_iosurface) == kXcmPlainBGRAIOSurface &&
+        IOSurfaceGetPlaneCount(_iosurface) == 0;
+}
+- (BOOL)syncFromIOSurfaceIfNeeded {
+    if (!_iosurface || (_seededIOSurfaceBacking && !_iosurfaceIsYCbCrBacking)) return YES;
+    if (!_handle) return NO;
+    // A plane imported through the legacy path can still publish to the same surface.
     xcmFlushIOSurfaceWriter(_iosurface);
+    if (_seededIOSurfaceBacking) return YES;
     @synchronized(self) {
-        if (!_iosurface || !_handle) return;
+        if (!_iosurface || !_handle) return NO;
         const uint64_t generation = xcmIOSurfaceRecoveryGeneration();
         uint32_t seed = IOSurfaceGetSeed(_iosurface);
-        if ([self isIOSurfaceFreshAtSeed:seed generation:generation]) return;
+        if ([self isIOSurfaceFreshAtSeed:seed generation:generation]) return YES;
         _iosurfaceSyncedIn = NO;
         // An old pooled video buffer can still return its former CPU mapping after a loss.
         // Writing that mapping cannot make a recovered texture current.
         if (_iosurfaceIsYCbCrBacking &&
-            !xcmIOSurfaceSameGeneration(_iosurfaceBackingGeneration, generation)) return;
+            !xcmIOSurfaceSameGeneration(_iosurfaceBackingGeneration, generation)) return NO;
         if (IOSurfaceLock(_iosurface, kIOSurfaceLockReadOnly, &seed) == kIOReturnSuccess) {
             bool loaded = false;
             XcmWitnessSurface witness;
             std::unique_ptr<XcmWallpaperUpload> wallpaper;
             std::unique_ptr<XcmTerminalProbe> terminal;
-            if (_iosurfaceIsYCbCrBacking && _buffer && _buffer->_handle) {
-                void *src = IOSurfaceGetBaseAddress(_iosurface);
-                size_t allocSz = IOSurfaceGetAllocSize(_iosurface);
-                void *dst = xm2v_buffer_contents(_buffer->_handle);
-                size_t copySz = allocSz < (size_t)_buffer->_length ? allocSz : (size_t)_buffer->_length;
-                if (src && dst && copySz > 0) {
-                    memcpy(dst, src, copySz);
-                    loaded = copySz == allocSz;
+            if (_iosurfaceIsYCbCrBacking) {
+                if (_buffer && _buffer->_handle) {
+                    // Texture views retain the same whole-surface backing.
+                    @synchronized(_buffer) {
+                        const void *src = IOSurfaceGetBaseAddress(_iosurface);
+                        const size_t allocSz = IOSurfaceGetAllocSize(_iosurface);
+                        void *dst = xm2v_buffer_contents(_buffer->_handle);
+                        if (src && dst && allocSz && allocSz <= _buffer->_length) {
+                            memcpy(dst, src, allocSz);
+                            loaded = true;
+                        }
+                    }
                 }
             } else {
                 void *base = nullptr;
@@ -1342,7 +1367,11 @@ static void xcmSeededIOSurfaceRead(IOSurfaceRef surface, MTLRegion region, size_
             if (wallpaper) xcmFinishWallpaperUpload(self, *wallpaper, loaded);
             if (terminal) xcmFinishTerminalProbe(*terminal, loaded, unlocked ? unlockSeed : seed);
         }
+        return _iosurfaceSyncedIn;
     }
+}
+- (BOOL)prepareIOSurfaceRead {
+    return [self syncFromIOSurfaceIfNeeded] || ![self usesOrdinaryBGRAMirror];
 }
 - (void)syncToIOSurface {
     if (_seededIOSurfaceBacking) return;
@@ -1425,8 +1454,16 @@ static void xcmSeededIOSurfaceRead(IOSurfaceRef surface, MTLRegion region, size_
     if (!_handle) return;
     const bool surfaceLevel = _iosurface && level == 0 && slice == 0;
     if (_seededIOSurfaceBacking) {
-        if (surfaceLevel)
+        if (!surfaceLevel) return;
+        if (_iosurfaceIsYCbCrBacking) {
+            xcmCopySeededYCbCr(_iosurface, _iosurfaceBackingGeneration, true, [&] {
+                xm2v_texture_replace_region(_handle, region.origin.x, region.origin.y, region.origin.z,
+                    region.size.width, region.size.height, region.size.depth,
+                    level, slice, pixelBytes, bytesPerRow, bytesPerImage);
+            });
+        } else {
             xcmSeededIOSurfaceReplace(_iosurface, region, _width, _height, pixelBytes, bytesPerRow, bytesPerImage);
+        }
         return;
     }
     const bool directPatch = surfaceLevel && !_isIOSurfaceTextureView && !_iosurfaceIsYCbCrBacking &&
@@ -1498,12 +1535,20 @@ static void xcmSeededIOSurfaceRead(IOSurfaceRef surface, MTLRegion region, size_
 - (void)getBytes:(void *)pixelBytes bytesPerRow:(NSUInteger)bytesPerRow bytesPerImage:(NSUInteger)bytesPerImage
       fromRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice {
     if (_seededIOSurfaceBacking) {
-        if (level == 0 && slice == 0)
+        if (!_handle || level != 0 || slice != 0) return;
+        if (_iosurfaceIsYCbCrBacking) {
+            xcmCopySeededYCbCr(_iosurface, _iosurfaceBackingGeneration, false, [&] {
+                xm2v_texture_get_bytes(_handle, pixelBytes, bytesPerRow, bytesPerImage,
+                    region.origin.x, region.origin.y, region.origin.z,
+                    region.size.width, region.size.height, region.size.depth, level, slice);
+            });
+        } else {
             xcmSeededIOSurfaceRead(_iosurface, region, _width, _height, pixelBytes, bytesPerRow, bytesPerImage);
+        }
         return;
     }
     if (_handle) {
-        if (_iosurface && level == 0 && slice == 0) [self syncFromIOSurfaceIfNeeded];
+        if (_iosurface && level == 0 && slice == 0 && ![self prepareIOSurfaceRead]) return;
         xm2v_texture_get_bytes(_handle, pixelBytes, bytesPerRow, bytesPerImage,
             region.origin.x, region.origin.y, region.origin.z,
             region.size.width, region.size.height, region.size.depth,
@@ -1561,6 +1606,8 @@ static void xcmSeededIOSurfaceRead(IOSurfaceRef surface, MTLRegion region, size_
         view->_iosurface = _iosurface;
         view->_iosurfacePlane = _iosurfacePlane;
         view->_seededIOSurfaceBacking = _seededIOSurfaceBacking;
+        if (_iosurfaceIsYCbCrBacking)
+            [view setIOSurfaceYCbCrBackingGeneration:_iosurfaceBackingGeneration];
         if (!_seededIOSurfaceBacking) {
             @synchronized(self) {
                 const uint32_t seed = IOSurfaceGetSeed(_iosurface);
@@ -3243,7 +3290,7 @@ static void xcmReportColorStore(XcmCommandBuffer *cb, XcmTexture *texture, NSUIn
       destinationOffset:(NSUInteger)dstOff destinationBytesPerRow:(NSUInteger)bpr destinationBytesPerImage:(NSUInteger)bpi {
     if (!_handle || !src || !dst || ![(id)src isKindOfClass:[XcmTexture class]] || ![(id)dst isKindOfClass:[XcmBuffer class]]) return;
     [_cmdBuf retainResource:src]; [_cmdBuf retainResource:dst];
-    [(XcmTexture *)src syncFromIOSurfaceIfNeeded];
+    if (![(XcmTexture *)src prepareIOSurfaceRead]) return;
     xm2v_blit_encoder_copy_texture_to_buffer(_handle, ((XcmTexture *)src)->_handle, slice, level,
         origin.x, origin.y, origin.z, sz.width, sz.height, sz.depth, ((XcmBuffer *)dst)->_handle, dstOff, bpr, bpi);
 }
@@ -3252,7 +3299,7 @@ static void xcmReportColorStore(XcmCommandBuffer *cb, XcmTexture *texture, NSUIn
        destinationSlice:(NSUInteger)ds destinationLevel:(NSUInteger)dl destinationOrigin:(MTLOrigin)do_ {
     if (!_handle || !src || !dst || ![(id)src isKindOfClass:[XcmTexture class]] || ![(id)dst isKindOfClass:[XcmTexture class]]) return;
     [_cmdBuf retainResource:src]; [_cmdBuf retainResource:dst];
-    [(XcmTexture *)src syncFromIOSurfaceIfNeeded];
+    if (![(XcmTexture *)src prepareIOSurfaceRead]) return;
     XcmTexture *target = (XcmTexture *)dst;
     const bool writesIOSurface = target->_iosurface && ds == 0 && dl == 0;
     if (writesIOSurface && ![_cmdBuf preparePartialIOSurfaceBlitTo:target origin:do_ size:sz]) return;
@@ -3650,6 +3697,14 @@ static bool xcmIsAbandonedRenderError(const char *error) {
     (void)dispatchType;
     return [self computeCommandEncoder];
 }
+- (id<MTLRenderCommandEncoder>)_abandonRenderEncoderWithError:(NSError *)error {
+    @synchronized(self) {
+        if (_committed) return nil;
+        if (!_abandonedRenderError) _abandonedRenderError = error;
+    }
+    return (id<MTLRenderCommandEncoder>)[[XcmRenderEncoder alloc]
+        initWithHandle:nullptr device:_device commandBuffer:self];
+}
 - (id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)desc {
     if (!_handle || !desc) return nil;
     static const bool windowServer = getprogname() && strcmp(getprogname(), "WindowServer") == 0;
@@ -3668,7 +3723,11 @@ static bool xcmIsAbandonedRenderError(const char *error) {
         if (ca && ca.texture && [ca.texture isKindOfClass:[XcmTexture class]]) {
             XcmTexture *xt = (XcmTexture *)ca.texture;
             [self retainResource:xt];
-            if (ca.loadAction == MTLLoadActionLoad) [xt syncFromIOSurfaceIfNeeded];
+            if (ca.loadAction == MTLLoadActionLoad && ![xt prepareIOSurfaceRead]) {
+                if (!windowServer) return nil;
+                return [self _abandonRenderEncoderWithError:xcmError(MTLCommandBufferErrorDomain,
+                    MTLCommandBufferErrorInternal, "IOSurface contents unavailable for attachment Load")];
+            }
             if (xt->_iosurface)
                 writebackTextures[i] = xt;
             rd.color_attachments[i].texture = xt->_handle;
@@ -3730,12 +3789,7 @@ static bool xcmIsAbandonedRenderError(const char *error) {
         NSError *abandoned = [self error] ?: [NSError errorWithDomain:MTLCommandBufferErrorDomain
             code:MTLCommandBufferErrorInternal
             userInfo:@{NSLocalizedDescriptionKey: @"The render command encoder was abandoned."}];
-        @synchronized(self) {
-            if (_committed) return nil;
-            if (!_abandonedRenderError) _abandonedRenderError = abandoned;
-        }
-        return (id<MTLRenderCommandEncoder>)[[XcmRenderEncoder alloc]
-            initWithHandle:nullptr device:_device commandBuffer:self];
+        return [self _abandonRenderEncoderWithError:abandoned];
     }
     XcmRenderEncoder *encoder = [[XcmRenderEncoder alloc] initWithHandle:eh device:_device commandBuffer:self];
     for (NSUInteger index = 0; index < std::size(writebackTextures); ++index) {
@@ -4115,39 +4169,50 @@ static std::shared_ptr<XcmSeededBackingEntry> xcmSeededBackingEntry(IOSurfaceID 
     return entry;
 }
 
-static XcmBuffer *xcmSeededBackingForSurface(id device, IOSurfaceRef surface,
-                                             const XcmSeededBGRALayout &layout) {
+static bool xcmUseX420SourceRevision() {
+    static const bool enabled = [] {
+        const char *value = getenv("XNU_CPU_METAL_X420_SEED_REUSE");
+        return value && strcmp(value, "1") == 0;
+    }();
+    return enabled;
+}
+
+static XcmBuffer *xcmSeededBackingForSurface(id device, IOSurfaceRef surface, void *base, size_t length,
+                                             bool retainMapping, uint64_t *backingGeneration = nullptr) {
     const IOSurfaceID surfaceID = IOSurfaceGetID(surface);
-    if (!surfaceID) return nil;
+    if (!surfaceID || !base || !length) return nil;
     const auto entry = xcmSeededBackingEntry(surfaceID);
     std::lock_guard<std::mutex> lock(entry->creation);
     const uint64_t generation = xcmIOSurfaceRecoveryGeneration();
     if (generation == XcmInvalidIOSurfaceGeneration) return nil;
-    if (entry->generation == generation) {
-        XcmBuffer *cached = entry->backing;
-        if (cached) return cached;
-    }
-
-    // The backend owns this retained reference even when buffer creation fails.
-    // The ordinary surface's whole range was checked while locked, and keeping
-    // the IOSurface alive also keeps its mapping alive. Scanout keeps its prior path.
-    const auto create = IOSurfaceGetPixelFormat(surface) == kXcmPlainBGRAIOSurface &&
-                        IOSurfaceGetPlaneCount(surface) == 0
-        ? xm2v_buffer_new_seeded_retained_host_copy : xm2v_buffer_new_seeded_host_copy;
-    CFRetain(surface);
-    Xm2vBuffer *buffer = create(
-        gXm2vDevice, layout.base, layout.length, MTLResourceStorageModeShared,
-        xcmBeginSeededIOSurfaceAccess, xcmEndSeededIOSurfaceAccess, xcmReleaseSeededIOSurface, surface);
-    if (!buffer) return nil;
-
-    XcmBuffer *backing = [[XcmBuffer alloc] initWithHandle:buffer device:device options:MTLResourceStorageModeShared];
+    XcmBuffer *backing = entry->generation == generation ? entry->backing : nil;
     if (!backing) {
-        xm2v_buffer_release(buffer);
-        return nil;
+        // The backend owns the IOSurface reference even if creation fails.
+        const auto create = retainMapping ? xm2v_buffer_new_seeded_retained_host_copy
+                                          : xm2v_buffer_new_seeded_host_copy;
+        CFRetain(surface);
+        const bool versionedX420 = retainMapping && IOSurfaceGetPixelFormat(surface) == kXcmX420IOSurface &&
+                                  xcmUseX420SourceRevision();
+        Xm2vBuffer *buffer = versionedX420
+            ? xm2v_buffer_new_versioned_retained_host_copy(
+                gXm2vDevice, base, length, MTLResourceStorageModeShared,
+                xcmBeginSeededIOSurfaceAccess, xcmEndSeededIOSurfaceAccess,
+                [](void *context) -> uint64_t { return IOSurfaceGetSeed(static_cast<IOSurfaceRef>(context)); },
+                xcmReleaseSeededIOSurface, surface)
+            : create(gXm2vDevice, base, length, MTLResourceStorageModeShared,
+                     xcmBeginSeededIOSurfaceAccess, xcmEndSeededIOSurfaceAccess,
+                     xcmReleaseSeededIOSurface, surface);
+        if (!buffer) return nil;
+        backing = [[XcmBuffer alloc] initWithHandle:buffer device:device options:MTLResourceStorageModeShared];
+        if (!backing) {
+            xm2v_buffer_release(buffer);
+            return nil;
+        }
     }
-    if (generation != xcmIOSurfaceRecoveryGeneration()) return nil;
+    if (!xcmIOSurfaceSameGeneration(generation, xcmIOSurfaceRecoveryGeneration())) return nil;
     entry->generation = generation;
     entry->backing = backing;
+    if (backingGeneration) *backingGeneration = generation;
     return backing;
 }
 
@@ -4165,7 +4230,9 @@ static XcmTexture *xcmNewSeededBGRAIOSurfaceTexture(id device, MTLTextureDescrip
     const auto layout = xcmSeededBGRALayout(surface, desc.width, desc.height);
     if (!xcmEndSeededIOSurfaceAccess(surface, false) || !layout.base) return nil;
 
-    XcmBuffer *backing = xcmSeededBackingForSurface(device, surface, layout);
+    const bool retainMapping = IOSurfaceGetPixelFormat(surface) == kXcmPlainBGRAIOSurface &&
+                               IOSurfaceGetPlaneCount(surface) == 0;
+    XcmBuffer *backing = xcmSeededBackingForSurface(device, surface, layout.base, layout.length, retainMapping);
     if (!backing) return nil;
 
     MTLTextureDescriptor *copy = [desc copy];
@@ -4200,110 +4267,148 @@ static XcmTexture *xcmNewSeededBGRAIOSurfaceTexture(id device, MTLTextureDescrip
     return texture;
 }
 
+static bool xcmCanShareX420(MTLTextureDescriptor *desc, IOSurfaceRef surface, NSUInteger plane) {
+    constexpr MTLPixelFormat ycbcr10_420_2p = static_cast<MTLPixelFormat>(505);
+    const auto usage = desc.usage & ~MTLTextureUsagePixelFormatView;
+    return desc.pixelFormat == ycbcr10_420_2p && usage == MTLTextureUsageShaderRead &&
+           plane == 0 && IOSurfaceGetPixelFormat(surface) == kXcmX420IOSurface && IOSurfaceGetPlaneCount(surface) == 2 &&
+           desc.textureType == MTLTextureType2D && desc.depth == 1 && desc.arrayLength == 1 &&
+           desc.mipmapLevelCount == 1 && desc.sampleCount == 1 && desc.storageMode != MTLStorageModeMemoryless &&
+           desc.width == IOSurfaceGetWidth(surface) && desc.height == IOSurfaceGetHeight(surface);
+}
+
+static XcmTexture *xcmNewYCbCrIOSurfaceTexture(id device, MTLTextureDescriptor *desc, IOSurfaceRef surface,
+                                              NSUInteger plane, bool shareBacking) {
+    if (IOSurfaceLock(surface, kIOSurfaceLockReadOnly, nullptr) != kIOReturnSuccess) return nil;
+    void *rootBase = IOSurfaceGetBaseAddress(surface);
+    const size_t allocSize = IOSurfaceGetAllocSize(surface);
+    const size_t planeCount = IOSurfaceGetPlaneCount(surface);
+    const OSType format = IOSurfaceGetPixelFormat(surface);
+    const uint64_t width = IOSurfaceGetWidth(surface);
+    const uint64_t height = IOSurfaceGetHeight(surface);
+    const bool hasPlane = plane < planeCount;
+    const bool planar = planeCount > 1;
+    auto offset = [rootBase](void *base) -> uint64_t {
+        const auto root = reinterpret_cast<uintptr_t>(rootBase);
+        const auto planeAddress = reinterpret_cast<uintptr_t>(base);
+        return root && planeAddress >= root ? planeAddress - root : 0;
+    };
+    const uint64_t lumaOffset = offset(hasPlane ? IOSurfaceGetBaseAddressOfPlane(surface, plane) : rootBase);
+    const uint64_t lumaPitch = hasPlane ? IOSurfaceGetBytesPerRowOfPlane(surface, plane) : IOSurfaceGetBytesPerRow(surface);
+    const uint64_t chromaOffset = planar ? offset(IOSurfaceGetBaseAddressOfPlane(surface, 1)) : 0;
+    const uint64_t chromaPitch = planar ? IOSurfaceGetBytesPerRowOfPlane(surface, 1) : 0;
+    char matrix[64] = {};
+    if (CFTypeRef value = IOSurfaceCopyValue(surface, CFSTR("IOSurfaceYCbCrMatrix"))) {
+        if (CFGetTypeID(value) == CFStringGetTypeID())
+            CFStringGetCString(static_cast<CFStringRef>(value), matrix, sizeof(matrix), kCFStringEncodingUTF8);
+        CFRelease(value);
+    }
+
+    uint64_t generation = xcmIOSurfaceRecoveryGeneration();
+    const uint32_t seed = IOSurfaceGetSeed(surface);
+    Xm2vBuffer *owned = !shareBacking && rootBase && allocSize
+        ? xm2v_buffer_new(gXm2vDevice, allocSize, MTLResourceStorageModeShared, rootBase) : nullptr;
+    uint32_t unlockSeed = 0;
+    const bool unlocked = IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, &unlockSeed) == kIOReturnSuccess;
+    XcmBuffer *backing = nil;
+    if (shareBacking) {
+        // The retained backing takes its own IOSurface lock while copying each submission's source.
+        if (!unlocked || !chromaOffset || chromaOffset >= allocSize) return nil;
+        backing = xcmSeededBackingForSurface(device, surface, rootBase, allocSize, true, &generation);
+    } else if (owned) {
+        backing = [[XcmBuffer alloc] initWithHandle:owned device:device options:MTLResourceStorageModeShared];
+        if (!backing) xm2v_buffer_release(owned);
+    }
+    if (!backing) return nil;
+
+    MTLTextureDescriptor *copy = [desc copy];
+    copy.storageMode = MTLStorageModeShared;
+    Xm2vTextureDesc nativeDesc;
+    xcmFillTextureDesc(copy, nativeDesc);
+    Xm2vTexture *handle = xm2v_buffer_new_texture_with_iosurface_ycbcr(
+        backing->_handle, &nativeDesc, lumaOffset, lumaPitch, planar, format, plane, width, height,
+        chromaOffset, chromaPitch, matrix[0] ? matrix : nullptr);
+    if (!handle) {
+        static std::atomic<unsigned> failures{0};
+        if (!shareBacking && failures.fetch_add(1, std::memory_order_relaxed) < 10) {
+            os_log_error(OS_LOG_DEFAULT,
+                         "XnuCpuMetal: newTextureIOSurface YCbCr failed (sid=0x%x surfFmt=0x%x plane=%lu descFmt=%lu %lux%lu luma=(%llu,%llu) chroma=(%llu,%llu) mat=%{public}s): %{public}s",
+                         IOSurfaceGetID(surface), format, (unsigned long)plane,
+                         (unsigned long)desc.pixelFormat, (unsigned long)desc.width, (unsigned long)desc.height,
+                         (unsigned long long)lumaOffset, (unsigned long long)lumaPitch,
+                         (unsigned long long)chromaOffset, (unsigned long long)chromaPitch,
+                         matrix[0] ? matrix : "(none)", xm2v_last_error() ?: "?");
+        }
+        return nil;
+    }
+
+    XcmTexture *texture = [[XcmTexture alloc] initWithHandle:handle device:device descriptor:copy];
+    if (!texture) {
+        xm2v_texture_release(handle);
+        return nil;
+    }
+    CFRetain(surface);
+    texture->_iosurface = surface;
+    texture->_iosurfacePlane = plane;
+    [texture setIOSurfaceYCbCrBackingGeneration:generation];
+    if (shareBacking) {
+        if (!xcmIOSurfaceSameGeneration(generation, xcmIOSurfaceRecoveryGeneration())) return nil;
+        texture->_seededIOSurfaceBacking = backing;
+        if (xcmTraceOn())
+            fprintf(stderr, "XCM x420 shared backing sid=%u buffer=%p generation=%llu versioned=%d\n",
+                    IOSurfaceGetID(surface), backing->_handle, (unsigned long long)generation,
+                    xcmUseX420SourceRevision());
+    } else {
+        texture->_buffer = backing;
+        if (unlocked && seed == unlockSeed)
+            [texture recordIOSurfaceFreshnessAtSeed:seed generation:generation];
+    }
+    return texture;
+}
+
 static id xcmDev_newTextureIOSurface(id self, SEL, MTLTextureDescriptor *desc, IOSurfaceRef surface, NSUInteger plane) {
     if (xcmTraceOn()) fprintf(stderr, "XCM enter newTextureIOSurface desc=%p surf=%p plane=%lu\n", (__bridge void *)desc, surface, (unsigned long)plane);
     if (!gXm2vDevice || !desc) return nil;
     if (XcmTexture *seeded = xcmNewSeededBGRAIOSurfaceTexture(self, desc, surface, plane))
         return seeded;
-    // Two-plane YCbCr IOSurface formats (YCBCR8_420_2P, YCBCR10_420_2P, etc.) are created over
-    // a shared backing buffer via metal2vulkan-runtime's IoSurfacePlane + IoSurfaceYCbCr path.
     if (surface && xm2v_pixel_format_is_ycbcr((uint64_t)desc.pixelFormat)) {
-        if (IOSurfaceLock(surface, kIOSurfaceLockReadOnly, nullptr) == kIOReturnSuccess) {
-            void *rootBase = IOSurfaceGetBaseAddress(surface);
-            size_t allocSz = IOSurfaceGetAllocSize(surface);
-            size_t planeCount = IOSurfaceGetPlaneCount(surface);
-            uint32_t surfFmt = IOSurfaceGetPixelFormat(surface);
-            uint64_t surfW = IOSurfaceGetWidth(surface);
-            uint64_t surfH = IOSurfaceGetHeight(surface);
-            bool planar = (planeCount > 1);
-            void *lumaBase = (planeCount > 0 && plane < planeCount) ? IOSurfaceGetBaseAddressOfPlane(surface, plane) : rootBase;
-            uint64_t lumaBpr = (planeCount > 0 && plane < planeCount) ? IOSurfaceGetBytesPerRowOfPlane(surface, plane) : IOSurfaceGetBytesPerRow(surface);
-            uint64_t lumaOff = (rootBase && lumaBase && (uintptr_t)lumaBase >= (uintptr_t)rootBase)
-                ? (uint64_t)((uint8_t *)lumaBase - (uint8_t *)rootBase) : 0;
-            uint64_t chromaOff = 0, chromaBpr = 0;
-            if (planeCount > 1) {
-                void *chromaBase = IOSurfaceGetBaseAddressOfPlane(surface, 1);
-                chromaBpr = IOSurfaceGetBytesPerRowOfPlane(surface, 1);
-                if (rootBase && chromaBase && (uintptr_t)chromaBase >= (uintptr_t)rootBase) {
-                    chromaOff = (uint64_t)((uint8_t *)chromaBase - (uint8_t *)rootBase);
-                }
-            }
-            char matBuf[64] = {};
-            CFTypeRef matRef = IOSurfaceCopyValue(surface, CFSTR("IOSurfaceYCbCrMatrix"));
-            if (matRef) {
-                if (CFGetTypeID(matRef) == CFStringGetTypeID()) {
-                    CFStringGetCString((CFStringRef)matRef, matBuf, sizeof(matBuf), kCFStringEncodingUTF8);
-                }
-                CFRelease(matRef);
-            }
-            const uint64_t generation = xcmIOSurfaceRecoveryGeneration();
-            const uint32_t seed = IOSurfaceGetSeed(surface);
-            Xm2vBuffer *bh = (rootBase && allocSz > 0)
-                ? xm2v_buffer_new(gXm2vDevice, allocSz, MTLResourceStorageModeShared, rootBase)
-                : nullptr;
-            uint32_t unlockSeed = 0;
-            const bool unlocked = IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, &unlockSeed) == kIOReturnSuccess;
-            if (bh) {
-                XcmBuffer *backingBuf = [[XcmBuffer alloc] initWithHandle:bh device:self options:MTLResourceStorageModeShared];
-                MTLTextureDescriptor *copy = [desc copy];
-                copy.storageMode = MTLStorageModeShared;
-                Xm2vTextureDesc td;
-                xcmFillTextureDesc(copy, td);
-                Xm2vTexture *t = xm2v_buffer_new_texture_with_iosurface_ycbcr(
-                    bh, &td, lumaOff, lumaBpr, planar, surfFmt, plane, surfW, surfH,
-                    chromaOff, chromaBpr, matBuf[0] ? matBuf : nullptr);
-                if (t) {
-                    XcmTexture *tex = [[XcmTexture alloc] initWithHandle:t device:self descriptor:copy];
-                    if (tex) {
-                        CFRetain(surface);
-                        tex->_buffer = backingBuf;
-                        tex->_iosurface = surface;
-                        tex->_iosurfacePlane = plane;
-                        [tex setIOSurfaceYCbCrBackingGeneration:generation];
-                        if (unlocked && seed == unlockSeed)
-                            [tex recordIOSurfaceFreshnessAtSeed:seed generation:generation];
-                    }
-                    return tex;
-                } else {
-                    static int sYcbcrFailLogs = 0;
-                    if (sYcbcrFailLogs < 10) {
-                        sYcbcrFailLogs++;
-                        os_log_error(OS_LOG_DEFAULT,
-                                     "XnuCpuMetal: newTextureIOSurface YCbCr failed (sid=0x%x surfFmt=0x%x plane=%lu descFmt=%lu %lux%lu luma=(%llu,%llu) chroma=(%llu,%llu) mat=%{public}s): %{public}s",
-                                     IOSurfaceGetID(surface), surfFmt, (unsigned long)plane,
-                                     (unsigned long)desc.pixelFormat, (unsigned long)desc.width, (unsigned long)desc.height,
-                                     (unsigned long long)lumaOff, (unsigned long long)lumaBpr,
-                                     (unsigned long long)chromaOff, (unsigned long long)chromaBpr,
-                                     matBuf[0] ? matBuf : "(none)", xm2v_last_error() ?: "?");
-                    }
-                }
-            }
+        if (xcmCanShareX420(desc, surface, plane)) {
+            if (XcmTexture *shared = xcmNewYCbCrIOSurfaceTexture(self, desc, surface, plane, true))
+                return shared;
         }
+        if (XcmTexture *texture = xcmNewYCbCrIOSurfaceTexture(self, desc, surface, plane, false))
+            return texture;
     }
     // Force Shared storage internally so replaceRegion/getBytes sync with IOSurface directly.
     MTLTextureDescriptor *copy = [desc copy];
     copy.storageMode = MTLStorageModeShared;
     XcmTexture *tex = xcmDev_newTexture(self, nullptr, copy);
-    if (!tex) {
-        static int sIosFailLogs = 0;
-        if (sIosFailLogs < 20) {
-            sIosFailLogs++;
-            uint32_t sid = surface ? IOSurfaceGetID(surface) : 0;
-            uint32_t pf = surface ? IOSurfaceGetPixelFormat(surface) : 0;
-            os_log_error(OS_LOG_DEFAULT,
-                         "XnuCpuMetal: newTextureIOSurface failed (sid=0x%x surfFmt=0x%x plane=%lu descFmt=%lu %lux%lu usage=0x%lx origOpts=0x%lx)",
-                         sid, pf, (unsigned long)plane, (unsigned long)desc.pixelFormat,
-                         (unsigned long)desc.width, (unsigned long)desc.height,
-                         (unsigned long)desc.usage, (unsigned long)desc.resourceOptions);
-        }
-    }
-    if (xcmTraceOn()) fprintf(stderr, "XCM newTextureIOSurface -> %p surf=%p plane=%lu\n", (__bridge void *)tex, surface, (unsigned long)plane);
+    const char *failureStage = "allocation";
     if (tex && surface) {
         CFRetain(surface);
         tex->_iosurface = surface;
         tex->_iosurfacePlane = plane;
-        [tex syncFromIOSurfaceIfNeeded];
+        // A pure render target can define its first contents with Clear or
+        // DontCare. Loads and readbacks still validate the mirror before use.
+        if (![tex prepareIOSurfaceRead] && desc.usage != MTLTextureUsageRenderTarget) {
+            failureStage = "initial-mirror";
+            tex = nil;
+        }
     }
+    if (!tex) {
+        static std::atomic<unsigned> reports{0};
+        if (reports.load(std::memory_order_relaxed) < 20 &&
+            reports.fetch_add(1, std::memory_order_relaxed) < 20) {
+            uint32_t sid = surface ? IOSurfaceGetID(surface) : 0;
+            uint32_t pf = surface ? IOSurfaceGetPixelFormat(surface) : 0;
+            os_log_error(OS_LOG_DEFAULT,
+                         "XnuCpuMetal: newTextureIOSurface failed (sid=0x%x surfFmt=0x%x plane=%lu descFmt=%lu %lux%lu usage=0x%lx origOpts=0x%lx stage=%{public}s)",
+                         sid, pf, (unsigned long)plane, (unsigned long)desc.pixelFormat,
+                         (unsigned long)desc.width, (unsigned long)desc.height,
+                         (unsigned long)desc.usage, (unsigned long)desc.resourceOptions, failureStage);
+        }
+    }
+    if (xcmTraceOn()) fprintf(stderr, "XCM newTextureIOSurface -> %p surf=%p plane=%lu\n", (__bridge void *)tex, surface, (unsigned long)plane);
     return tex;
 }
 static id xcmDev_newTextureIOSurfaceSlice(id self, SEL, MTLTextureDescriptor *desc, IOSurfaceRef surface, NSUInteger plane, NSUInteger slice) {
