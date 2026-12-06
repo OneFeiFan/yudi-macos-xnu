@@ -36,6 +36,29 @@ bash tools/build-host-display.sh out/upstream/anland out/upstream/virglrenderer 
 
 可选的写入诊断接受当前客户端已登记的资源句柄（32 位），通过资源导出的 DMA-BUF 写入。旧版诊断发送页列表会收到参数错误。普通桌面呈现沿用共享帧路径。
 
+## macOS 访客的 Metal 插件
+
+本仓库的顶层 Actions 目前只有三项。公共组件工作流用 Linux AArch64 交叉编译器打包 Anland 守护进程和 Magisk 模块；Android 工作流安装 SDK/NDK 构建 APK；私有仓库可手动触发自托管工作流装配基础盘。三项均未调用访客插件构建脚本，也不产出 `XnuCpuMetal.bundle`。[工作流源码](../.github/workflows)
+
+访客插件使用 Apple SDK，输出 Mach-O。在本次 macOS 27.2 恢复盘上，WindowServer 要求插件和所用动态库包含 `arm64e`。仓库内有两个打包入口：
+
+- [build-bundle.sh](../source/xnulinux/gpu/xnu-cpu-metal/scripts/build-bundle.sh) 只编译 Darwin `arm64` 插件。
+- [build-bundle-universal.sh](../source/xnulinux/gpu/xnu-cpu-metal/scripts/build-bundle-universal.sh) 使用 Xcode 编译 `arm64` 和 `arm64e` 两个版本，并合并已准备好的依赖库。硬件路径所用的 `libvulkan_virtio.dylib` 由 `VENUS_DYLIB` 指定；文件不存在时脚本会跳过它。因此，仅看到脚本输出 bundle 不能确认 yudi 所需后端已打包。Rust 桥还需要按[已验证源码的说明](VERIFIED-GRAPHICS-20261206.md#rust-依赖与构建)准备本项目修改过的依赖。
+
+现有交叉编译记录已生成 yudi 插件主源文件的 `arm64e` Mach-O 目标文件。完整 yudi 插件和配套动态库尚无从干净 Actions runner 构建成功的记录。拿到候选包后，可在有 Xcode 命令行工具的 macOS 上逐项检查 WindowServer 所需切片（从包含该 bundle 的目录执行）：
+
+```sh
+(
+  set -eu
+  contents=XnuCpuMetal.bundle/Contents
+  for file in MacOS/XnuCpuMetal Frameworks/libxnu_m2v.dylib Frameworks/libvulkan.1.dylib Frameworks/libvulkan_virtio.dylib; do
+    lipo -verify_arch arm64e "$contents/$file"
+  done
+)
+```
+
+这个检查只确认架构。实际加载结果和平台签名限制见下节。
+
 ## 访客启动条件
 
 工作盘只提供磁盘内容。设备启动器还需要版本配对的内核集合（`kc.bin`）、`trustcache.bin`、卷标识和访客图形组件。12 月 7 日从备份恢复了 50,000,000,000 字节的工作盘，候选 Android 内核进入系统，DMA16 与 scanout 模块加载成功。[安装与配套文件](INSTALL.md)
