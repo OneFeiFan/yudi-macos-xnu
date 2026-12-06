@@ -1,42 +1,37 @@
 # Yudi macOS 开发预览
 
-这是面向 yudi 的实验性 macOS 运行项目，仍处于实机点亮和验证阶段。当前基线成功启动桌面、运行 Safari 压力并完成 4K 视频和锁屏解锁组合。长时间稳定性、锁屏闪动、视频页组拒绝和冷启动抢占超时仍待解决。
+在小米 Pad 6 Max 14（`yudi`）上运行 macOS 27.2。已配置好的实机曾完成 Safari、多窗口、4K 视频和锁屏解锁组合测试。**从干净检出安装到桌面，目前卡在宿主图形守护进程的链接阶段。** 开始安装前，请确认手头有与工作盘配对的启动包。[实机验证记录](docs/VERIFIED-GRAPHICS-20261206.md) · [干净构建记录](docs/BUILD-RUNTIME.md)
 
-12 月 6 日组合压力测试对应的宿主、访客和显示桥源码见[实机图形源码清单](docs/VERIFIED-GRAPHICS-20261206.md)。
+## 从哪里开始
 
-## 构建
+| 你的起点 | 接下来做什么 |
+| --- | --- |
+| 首次在自己的平板上安装 | [核对设备、空间、解锁和槽位要求](docs/INSTALL.md)，然后准备[配套内核和 boot 镜像](docs/KERNEL.md) |
+| 已有 macOS 冷备份和校验文件 | [从本地备份恢复独立工作盘](docs/INSTALL.md#从已有冷备份恢复工作盘)，跳过 Tart 下载 |
+| 需要生成基础盘 | [在 Linux 或 WSL2 上下载镜像并装配](docs/BUILD-IMAGE.md)，预留约 130 GB |
+| 想从源码编译工具 | [准备工具链并分组件编译](docs/BUILD-RUNTIME.md) |
+| 已有完整设备运行包 | [安装 Anland](docs/INSTALL.md#3-安装-anland-并接入-magisk)，再[配置 Magisk 手动启动](docs/MAGISK.md) |
 
-[下载镜像并生成基础盘](docs/BUILD-IMAGE.md) · [平板安装](docs/INSTALL.md) · [yudi FKI 内核](docs/KERNEL.md) · [源码目录](source/README.md) · [上游与致谢](docs/UPSTREAMS.md)
+## 可以从源码构建什么
 
-- GitHub Actions 的 **Build public components** 在 Linux 上交叉编译 Arm64 Anland 守护进程，生成 Magisk 手动启动模块。它们是本仓当前可从源码构建的产物。Anland Android App 有单独的源码构建流程。设备内核、宿主渲染器、显示桥和访客渲染库的完整干净构建仍在整理。
-- 在 Linux 或 WSL2 上手动运行镜像脚本，它会从公开的 Tart OCI 来源下载并校验锁定的层。`--inputs` 是本机缓存目录。出厂 Android 还需要安装与固件匹配的 yudi FKI 内核，并为基础盘配好启动包和访客组件。
-- 已部署基线与可重建组件的区别见 `manifests/baseline.json` 和[发布说明](docs/RELEASE-NOTES.md)、[源码清单](docs/SOURCE-MANIFEST.md)、[验证记录](docs/VALIDATION.md)。通过镜像布局验证的基础盘还需要设备配方及访客组件才能成为本项目的可启动盘。
+| 组件 | 本次结果 |
+| --- | --- |
+| Anland 守护进程、Magisk 启动模块 | WSL2 本地构建成功 |
+| Anland Android APK | GitHub Actions 构建成功，产物需要签名 |
+| DMA16、scanout、XNU 宿主模块 | 三个 `.ko` 构建成功，前两个已在临时启动的 FKI 内核上加载 |
+| ARM64 Linux 宿主显示组件 | 显示桥、producer 库和 KGSL 渲染库编译成功 |
+| 宿主图形守护进程、访客启动包 | 守护进程链接缺少三个函数，工作盘还需配套 KC、trust cache 和访客组件 |
+
+在 Linux 或 WSL2 的仓库根目录执行以下命令，会生成 `out/anland-daemon-linux-arm64.tar.gz` 和 `out/yudi-macos-magisk.zip`。需要 Python 3、POSIX shell 和 `aarch64-linux-gnu-gcc`。
 
 ```sh
-python3 tools/build.py verify
 python3 tools/build.py components --output out
-mkdir -p "$HOME/yudi-build"
-python3 tools/build.py image --download \
-  --inputs "$HOME/yudi-build/cache" \
-  --output "$HOME/yudi-build/base-26B123"
 ```
 
-组件构建需要 Python、POSIX shell 和 `aarch64-linux-gnu-gcc`。首次下载与装配建议在电脑上预留 130 GB。 [基础盘教程与依赖](docs/BUILD-IMAGE.md)
+## 版本与已知问题
 
-## Magisk 手动启动
+12 月 6 日的实机组合测试记录了 3,004 个共享单拷贝呈现帧、47 次视频页组分配拒绝和 1 次合成栅栏超时。这轮记录来自已配好的运行环境。长期稳定性和冷启动仍需跟踪。升级前请保留工作盘和配套启动包。[已知问题](docs/RELEASE-NOTES.md) · [组件校验值](manifests/verified-graphics-20261206.json) · [升级与恢复](docs/INSTALL.md#升级与恢复)
 
-模块卡片显示独立的版本号。为 yudi 准备好运行时后，点模块的「操作」按钮启动。模块只在手动点击时运行。它验证私有配置中选定的启动脚本和校验值，然后把启动交给现有运行时。详情见 [Magisk 接入](docs/MAGISK.md)。
+Magisk 模块卡显示启动器版本，准备好配套运行包后，点「操作」可手动启动。升级已有配置时，可用 `python3 tools/build.py update-plan --installed /path/to/installed-version.json` 比对版本和摘要。[更新与恢复步骤](docs/INSTALL.md#升级与恢复) · [Magisk 接入](docs/MAGISK.md)
 
-## 更新与恢复
-
-每个候选单独保存。升级前保留上一版启动器及组件、已验证的离线冷备份和独立的用户盘。先用下面的命令比对设备、基础系统构建号、运行时约定和组件摘要。清单里仍待核验的组件会明确阻止生成可应用的计划。
-
-```sh
-python3 tools/build.py update-plan --installed /private/installed-version.json
-```
-
-本预览已有比对工具。组件事务安装、冷恢复实机演练以及从干净环境重建完整运行栈仍待完成。参考实现分别管理基础盘、项目组件和版本更新。 [一加平板构建说明](https://github.com/yzddmr6/onepluspad-2pro-macos/blob/main/docs/BUILD.md) · [一加平板安装、升级与恢复](https://github.com/yzddmr6/onepluspad-2pro-macos/blob/main/docs/INSTALL.md)
-
-## 发布范围
-
-这个仓库保存可再分发源码、构建配方、组件版本和校验值。macOS 基础盘由电脑上的脚本从固定公开来源装配。生成的磁盘、苹果工具链、厂商原件、本机配置和凭据保存在用户自己的构建或备份目录。Anland 源码的许可证见 [GPLv3](vendor/anland/LICENSE)。镜像组装脚本授权和来源见 [NOTICE](vendor/macos27/NOTICE)。
+仓库发布源码和构建配方。macOS 磁盘、SDK、厂商文件和个人配置由构建者在本地准备。[源码目录](source/README.md) · [上游与致谢](docs/UPSTREAMS.md) · [镜像工具来源](vendor/macos27/NOTICE)
