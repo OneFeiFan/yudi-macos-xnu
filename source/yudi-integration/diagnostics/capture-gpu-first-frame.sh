@@ -1,0 +1,107 @@
+#!/system/bin/sh
+set -eu
+
+# Called by the first-fault collector. Only sample existing buffers.
+out=$1
+kind=$2
+case "$kind" in
+pixel-preflight|first-frame) ;;
+pixel-sample-*)
+    case "${kind#pixel-sample-}" in ''|-*|*[!a-zA-Z0-9_-]*) exit 2 ;; esac
+    ;;
+*) exit 2 ;;
+esac
+sample=$out/$kind
+if ! mkdir "$sample" 2>/dev/null; then
+    case "$kind" in
+    pixel-sample-*) exit 1 ;;
+    *) test -d "$sample"; exit ;;
+    esac
+fi
+log=$sample/status.log
+touch "$log"
+trap 'printf "finished_uptime=%s\n" "$(cut -d " " -f 1 /proc/uptime)" >> "$log"; touch "$sample/finished"' EXIT
+printf 'started_uptime=%s\n' "$(cut -d ' ' -f 1 /proc/uptime)" >> "$log"
+
+{
+    IFS= read -r session
+    IFS= read -r bridge
+    IFS= read -r bridge_start
+} < "$out/frame-source"
+frames=$session.frames.csv
+proc_start() { sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | cut -d ' ' -f 20; }
+record_frame() { tail -n 1 "$frames" > "$sample/$1"; }
+
+record_frame before.csv
+if timeout 4 screencap -p "$sample/panel.png.part" && [ -s "$sample/panel.png.part" ]; then
+    mv "$sample/panel.png.part" "$sample/panel.png"
+    printf 'panel=captured\n' >> "$log"
+else
+    printf 'panel=unavailable\n' >> "$log"
+fi
+
+bridge_matches() { [ "$(proc_start "$bridge")" = "$bridge_start" ]; }
+read_buffers() {
+    if ! bridge_matches; then
+        printf 'buffers=bridge_changed\n' >> "$log"
+        return
+    fi
+    reader=/data/local/tmp/yudi-native-rollout-20261202/read-display-dmabuf
+    if [ ! -x "$reader" ]; then
+        printf 'buffers=reader_unavailable\n' >> "$log"
+        return
+    fi
+    # Fixed-shared bridge: executable, socket, raw fallback, width, height, input.
+    geometry=$(tr '\000' '\n' < "/proc/$bridge/cmdline" | awk '
+        NR==1 && $0 ~ /(^|\/)(mac-anland-fixed-shared([_-].*)?|mac-anland-wait-input-or-target)$/ {known=1}
+        NR==4 {w=$0} NR==5 {h=$0}
+        END {
+            if (known && w ~ /^[0-9]+$/ && h ~ /^[0-9]+$/ && w>0 && h>0 && w*h*4<=67108864)
+                printf "%d %d %.0f\n", w, h, w*h*4
+        }'
+    )
+    if [ -z "$geometry" ]; then
+        printf 'buffers=unknown_bridge_geometry\n' >> "$log"
+        return
+    fi
+    set -- $geometry
+    printf 'width=%s height=%s bytes=%s\n' "$1" "$2" "$3" >> "$log"
+    count=0
+    for info in "/proc/$bridge/fdinfo/"*; do
+        [ -r "$info" ] && bridge_matches || break
+        if ! awk -v want="$3" '
+            $1=="size:" {n=$2}
+            $1=="exp_name:" {x=$2}
+            END {exit !(n==want && x=="yudi-dma16")}' "$info"; then
+            continue
+        fi
+        fd=${info##*/}
+        if timeout 3 "$reader" "$bridge" "$fd" > "$sample/source-$fd.bgra.part" &&
+           [ "$(stat -c %s "$sample/source-$fd.bgra.part")" = "$3" ]; then
+            mv "$sample/source-$fd.bgra.part" "$sample/source-$fd.bgra"
+            printf 'source_fd=%s captured\n' "$fd" >> "$log"
+        else
+            printf 'source_fd=%s incomplete\n' "$fd" >> "$log"
+        fi
+        count=$((count + 1))
+        [ "$count" -lt 3 ] || break
+    done
+    printf 'buffers_attempted=%s\n' "$count" >> "$log"
+}
+read_buffers
+record_frame after.csv
+
+# The bridge can buffer CSV writes. Matching rows alone establish no live slot or serial.
+if [ -s "$sample/before.csv" ] && cmp -s "$sample/before.csv" "$sample/after.csv" && bridge_matches; then
+    printf 'frame_csv_tail=unchanged\n' >> "$log"
+else
+    printf 'frame_csv_tail=changed_or_unavailable\n' >> "$log"
+fi
+
+printf 'pixel_frame_pair=unverified_buffered_csv\n' >> "$log"
+
+layer=$(timeout 3 dumpsys SurfaceFlinger --list | awk '/SurfaceView.*com[.]anland[.]consumer[.]yudisafefence/ {print; exit}')
+if [ -n "$layer" ]; then
+    printf '%s\n' "$layer" > "$sample/surfaceflinger-layer"
+    timeout 3 dumpsys SurfaceFlinger --latency "$layer" > "$sample/surfaceflinger-latency.log" || true
+fi

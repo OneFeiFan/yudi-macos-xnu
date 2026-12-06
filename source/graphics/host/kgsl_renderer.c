@@ -320,6 +320,9 @@ enum {
    YUDI_MSM_PARAM_NATIVE_BO = 0x59440001u,
    YUDI_MSM_PARAM_NATIVE_BO_READONLY = 0x59440002u,
    YUDI_MSM_PARAM_NATIVE_BO_HOST_ONLY = 0x59440003u,
+   YUDI_MSM_PARAM_GROUP_WAIT_MIN = 0x59440004u,
+   YUDI_MSM_BO_GROUP_YIELD = 0x10000000u,
+   YUDI_MSM_BO_GROUP_TRY = 0x08000000u,
    YUDI_MSM_BO_NATIVE = 0x40000000u,
    YUDI_MSM_BO_NATIVE_HOST_ONLY = 0x20000000u,
    YUDI_NATIVE_BO_ALIGN_SHIFT = 14,
@@ -368,7 +371,11 @@ struct kgsl_object {
    struct msm_gem_new_run *runs;
    uint32_t nr_runs;
    uint8_t *map;
+   /* Host-observed identities, not guest recording generations. */
+   uint64_t diagnostic_generation;
+   uint64_t upload_generation;
 };
+static uint64_t g_kgsl_object_generation;
 DEFINE_CAST(drm_object, kgsl_object)
 
 struct kgsl_submitqueue_state {
@@ -380,7 +387,22 @@ struct kgsl_submitqueue_state {
    bool retired_valid;
 };
 
-enum { KGSL_SUBMIT_HISTORY_SIZE = 16 };
+/* Diagnostic metadata only: one record per actual pending submission plus
+ * the dispatcher submission in progress. KGSL admission bounds the pending
+ * set; a newer submit never replaces an unretired record. No BO bytes or
+ * extra DMA allocations are retained by this ledger. */
+struct kgsl_submit_object {
+   uint64_t generation, upload_generation, address, bytes;
+   uint32_t native_id, handle, resource_id, blob_id;
+   bool host_only, pending_close;
+};
+
+struct kgsl_submit_span {
+   struct kgsl_submit_object object;
+   uint64_t address, bytes, parent, before, after, at_submit;
+   size_t packet_dword;
+   unsigned depth, opcode, group;
+};
 
 struct kgsl_ib_coverage {
    unsigned top;
@@ -408,6 +430,12 @@ struct kgsl_submit_record {
    unsigned ring;
    unsigned ibs;
    int submit_errno;
+   struct kgsl_submit_record *next;
+   struct kgsl_submit_span *spans;
+   unsigned span_count, span_capacity;
+   struct kgsl_submit_object *objects;
+   unsigned object_count;
+   bool spans_missing, objects_missing;
 };
 
 struct kgsl_submit_fault {
@@ -437,7 +465,9 @@ struct kgsl_context {
    bool submit_history_dumped;
    bool submit_history_wait_logged;
    bool submit_history_property_logged;
-   struct kgsl_submit_record submit_history[KGSL_SUBMIT_HISTORY_SIZE];
+   struct kgsl_submit_record *submit_history;
+   unsigned submit_history_count, submit_history_gaps;
+   bool submit_history_retire_logged;
 
    struct msm_shmem *shmem;
 
@@ -451,6 +481,7 @@ struct kgsl_context {
    uint64_t fki_group_min_bytes;
    bool fki_group_fallback;
    bool fki_group_fast_fallback;
+   bool fki_small_fast_unsupported;
    bool fki_video_group_first;
    bool dma_heap_backing;
    bool fki_pages;
@@ -605,18 +636,63 @@ kgsl_monotonic_ns(void)
    return (uint64_t)now.tv_sec * NSEC_PER_SEC + now.tv_nsec;
 }
 
+/* YUDI_SUBMIT_HISTORY_CORE_BEGIN: also compiled verbatim by the fixture. */
+static uint64_t
+kgsl_history_fingerprint(const void *data, size_t bytes)
+{
+   const uint8_t *p = data;
+   uint64_t hash = UINT64_C(14695981039346656037);
+   for (size_t i = 0; i < bytes; i++)
+      hash = (hash ^ p[i]) * UINT64_C(1099511628211);
+   return hash;
+}
+
+static void
+kgsl_submit_record_clear(struct kgsl_submit_record *record)
+{
+   free(record->spans);
+   free(record->objects);
+   record->spans = NULL;
+   record->objects = NULL;
+}
+
 static uint64_t
 kgsl_submit_history_begin(struct kgsl_context *kctx,
-                          struct kgsl_submit_record record)
+                          struct kgsl_submit_record *input)
 {
-   record.mono_ns = kgsl_monotonic_ns();
-   record.submit_errno = EINPROGRESS;
-
+   struct kgsl_submit_record *record = malloc(sizeof(*record));
    pthread_mutex_lock(&kctx->submit_history_lock);
-   record.sequence = ++kctx->submit_history_sequence;
-   kctx->submit_history[(record.sequence - 1) % KGSL_SUBMIT_HISTORY_SIZE] = record;
+   if (!record || kctx->submit_history_dumped) {
+      if (!record)
+         ++kctx->submit_history_gaps;
+      pthread_mutex_unlock(&kctx->submit_history_lock);
+      free(record);
+      kgsl_submit_record_clear(input);
+      return 0;
+   }
+   *record = *input;
+   input->spans = NULL;
+   input->objects = NULL;
+   record->mono_ns = kgsl_monotonic_ns();
+   record->submit_errno = EINPROGRESS;
+   record->sequence = ++kctx->submit_history_sequence;
+   record->next = kctx->submit_history;
+   kctx->submit_history = record;
+   ++kctx->submit_history_count;
+   const uint64_t sequence = record->sequence;
+   if (sequence == 1) {
+      const struct kgsl_submit_span *span = record->span_count ? record->spans : NULL;
+      drm_err("YUDI_KGSL_SUBMIT_DIAG_READY ctx=%u ts=%u queue_gen=%" PRIu64
+              " objects=%u spans=%u objects_missing=%u spans_missing=%u"
+              " before=%" PRIx64 " after=%" PRIx64 " at_submit=%" PRIx64
+              " guest_record_gen=unavailable gpu_read=unavailable",
+              record->queue_id, record->timestamp, record->queue_generation,
+              record->object_count, record->span_count, record->objects_missing,
+              record->spans_missing, span ? span->before : 0,
+              span ? span->after : 0, span ? span->at_submit : 0);
+   }
    pthread_mutex_unlock(&kctx->submit_history_lock);
-   return record.sequence;
+   return sequence;
 }
 
 static void
@@ -624,13 +700,60 @@ kgsl_submit_history_end(struct kgsl_context *kctx, uint64_t sequence, int error)
 {
    if (!sequence)
       return;
-
    pthread_mutex_lock(&kctx->submit_history_lock);
-   struct kgsl_submit_record *record =
-      &kctx->submit_history[(sequence - 1) % KGSL_SUBMIT_HISTORY_SIZE];
-   if (record->sequence == sequence)
-      record->submit_errno = error;
+   for (struct kgsl_submit_record *r = kctx->submit_history; r; r = r->next) {
+      if (r->sequence == sequence) {
+         r->submit_errno = error;
+         break;
+      }
+   }
    pthread_mutex_unlock(&kctx->submit_history_lock);
+}
+
+/* Caller supplies a successful, fault-checked RETIRED timestamp for this
+ * exact queue generation. Merely querying a property is not retirement. */
+static void
+kgsl_submit_history_retire(struct kgsl_context *kctx, uint32_t queue_id,
+                           uint64_t generation, uint32_t timestamp)
+{
+   pthread_mutex_lock(&kctx->submit_history_lock);
+   unsigned released = 0;
+   if (!kctx->submit_history_dumped &&
+       !__atomic_load_n(&kctx->wait_faulted, __ATOMIC_ACQUIRE)) {
+      struct kgsl_submit_record **next = &kctx->submit_history;
+      while (*next) {
+         struct kgsl_submit_record *r = *next;
+         if (r->queue_id != queue_id || r->queue_generation != generation ||
+             r->submit_errno || (int32_t)(timestamp - r->timestamp) < 0) {
+            next = &r->next;
+            continue;
+         }
+         *next = r->next;
+         --kctx->submit_history_count;
+         kgsl_submit_record_clear(r);
+         free(r);
+         ++released;
+      }
+   }
+   if (released && !kctx->submit_history_retire_logged) {
+      kctx->submit_history_retire_logged = true;
+      drm_err("YUDI_KGSL_SUBMIT_DIAG_RETIRED ctx=%u queue_gen=%" PRIu64
+              " retired_ts=%u released=%u pending=%u", queue_id, generation,
+              timestamp, released, kctx->submit_history_count);
+   }
+   pthread_mutex_unlock(&kctx->submit_history_lock);
+}
+
+static void
+kgsl_submit_history_fini(struct kgsl_context *kctx)
+{
+   while (kctx->submit_history) {
+      struct kgsl_submit_record *r = kctx->submit_history;
+      kctx->submit_history = r->next;
+      kgsl_submit_record_clear(r);
+      free(r);
+   }
+   kctx->submit_history_count = 0;
 }
 
 static void
@@ -639,9 +762,6 @@ kgsl_submit_history_fault(struct kgsl_context *kctx,
 {
    if (!kctx->trace_submit_history)
       return;
-
-   struct kgsl_submit_record snapshot[KGSL_SUBMIT_HISTORY_SIZE];
-   unsigned count = 0;
    pthread_mutex_lock(&kctx->submit_history_lock);
    const bool first_wait = fault->is_wait && !kctx->submit_history_wait_logged;
    const bool first_property = fault->is_property_error &&
@@ -650,26 +770,24 @@ kgsl_submit_history_fault(struct kgsl_context *kctx,
    kctx->submit_history_wait_logged |= first_wait;
    kctx->submit_history_property_logged |= first_property;
    kctx->submit_history_dumped |= first_fault;
-   if (first_fault) {
-      const uint64_t end = kctx->submit_history_sequence;
-      count = MIN2(end, KGSL_SUBMIT_HISTORY_SIZE);
-      for (unsigned i = 0; i < count; i++)
-         snapshot[i] = kctx->submit_history[(end - count + i) % KGSL_SUBMIT_HISTORY_SIZE];
-   }
-   pthread_mutex_unlock(&kctx->submit_history_lock);
-
    if (first_wait || first_property)
       drm_err("YUDI_KGSL_FIRST_FENCE_IOCTL event=%s ctx=%u ts=%u errno=%d",
               fault->event, fault->queue_id, fault->timestamp, fault->error);
-   if (!first_fault)
+   if (!first_fault) {
+      pthread_mutex_unlock(&kctx->submit_history_lock);
       return;
-
+   }
+   /* Freeze before logging. Retirement and concurrent new submissions can
+    * neither free nor replace this list. Keep it through context teardown. */
    drm_err("YUDI_KGSL_SUBMIT_HISTORY event=%s slice=%d ctx=%u ts=%u errno=%d"
-           " fault_ts=%u fault_count=%d entries=%u",
+           " fault_ts=%u fault_count=%d entries=%u gaps=%u frozen=1"
+           " guest_record_gen=unavailable gpu_read=unavailable",
            fault->event, kctx->va_slice_idx, fault->queue_id, fault->timestamp,
-           fault->error, fault->fault_timestamp, fault->fault_count, count);
-   for (unsigned i = 0; i < count; i++) {
-      const struct kgsl_submit_record *r = &snapshot[i];
+           fault->error, fault->fault_timestamp, fault->fault_count,
+           kctx->submit_history_count, kctx->submit_history_gaps);
+   const uint32_t target = fault->fault_count > 0 ? fault->fault_timestamp : fault->timestamp;
+   bool found = false;
+   for (const struct kgsl_submit_record *r = kctx->submit_history; r; r = r->next) {
       const struct kgsl_ib_coverage *c = &r->coverage;
       drm_err("YUDI_KGSL_SUBMIT_HISTORY_ITEM slice=%d seq=%" PRIu64
               " mono_ns=%" PRIu64 " ctx=%u queue_gen=%" PRIu64
@@ -677,15 +795,47 @@ kgsl_submit_history_fault(struct kgsl_context *kctx,
               " top=%u nested=%u missing_top=%u missing_nested=%u"
               " depth_skips=%u cycle_skips=%u cache_hits=%u cache_replacements=%u"
               " partial_top=%u partial_nested=%u linear_lookups=%u"
-              " indexed_lookups=%u publish_ns=%" PRIu64,
+              " indexed_lookups=%u publish_ns=%" PRIu64
+              " objects=%u spans=%u objects_missing=%u spans_missing=%u",
               kctx->va_slice_idx, r->sequence, r->mono_ns, r->queue_id,
               r->queue_generation, r->timestamp, r->ring, r->submit_errno,
               r->ibs, kctx->publish_guest_ibs, c->top, c->nested, c->missing_top,
               c->missing_nested, c->depth_skips, c->cycle_skips, c->cache_hits,
               c->cache_replacements, c->partial_top, c->partial_nested,
-              c->linear_lookups, c->indexed_lookups, r->publish_ns);
+              c->linear_lookups, c->indexed_lookups, r->publish_ns,
+              r->object_count, r->span_count, r->objects_missing, r->spans_missing);
+      if (r->queue_id != fault->queue_id || r->timestamp != target)
+         continue;
+      found = true;
+      for (unsigned i = 0; i < r->object_count; i++) {
+         const struct kgsl_submit_object *o = &r->objects[i];
+         drm_err("YUDI_KGSL_SUBMIT_OBJECT seq=%" PRIu64 " object_gen=%" PRIu64
+                 " host_upload_gen=%" PRIu64 " id=%u handle=%u res=%u blob=%u"
+                 " iova=0x%" PRIx64 " bytes=%" PRIu64 " host_only=%u pending_close=%u",
+                 r->sequence, o->generation, o->upload_generation, o->native_id,
+                 o->handle, o->resource_id, o->blob_id, o->address, o->bytes,
+                 o->host_only, o->pending_close);
+      }
+      for (unsigned i = 0; i < r->span_count; i++) {
+         const struct kgsl_submit_span *p = &r->spans[i];
+         drm_err("YUDI_KGSL_SUBMIT_IB seq=%" PRIu64 " object_gen=%" PRIu64
+                 " host_upload_gen=%" PRIu64 " id=%u res=%u address=0x%" PRIx64
+                 " bytes=%" PRIu64 " depth=%u parent=0x%" PRIx64
+                 " packet_dw=%zu opcode=%u group=%u before=%" PRIx64
+                 " after=%" PRIx64 " at_submit=%" PRIx64
+                 " cache_maintenance=issued gpu_read=unavailable",
+                 r->sequence, p->object.generation, p->object.upload_generation,
+                 p->object.native_id, p->object.resource_id, p->address, p->bytes,
+                 p->depth, p->parent, p->packet_dword, p->opcode, p->group,
+                 p->before, p->after, p->at_submit);
+      }
    }
+   if (!found)
+      drm_err("YUDI_KGSL_SUBMIT_HISTORY_GAP ctx=%u ts=%u reason=target-not-recorded",
+              fault->queue_id, target);
+   pthread_mutex_unlock(&kctx->submit_history_lock);
 }
+/* YUDI_SUBMIT_HISTORY_CORE_END */
 
 static int
 kgsl_fence_status(struct kgsl_context *kctx, uint32_t ctx_id,
@@ -713,7 +863,7 @@ kgsl_fence_status(struct kgsl_context *kctx, uint32_t ctx_id,
       kgsl_submit_history_fault(kctx, &(struct kgsl_submit_fault) {
          .event = "fault_property_ioctl", .queue_id = ctx_id,
          .timestamp = timestamp, .error = property_errno,
-         .is_property_error = true,
+         .is_property_error = true, .dump = true,
       });
    } else if (faults.faults > 0) {
       if (!__atomic_exchange_n(&kctx->wait_faulted, 1, __ATOMIC_ACQ_REL)) {
@@ -1060,13 +1210,59 @@ kgsl_fki_check_system_pages(int fd, size_t size, bool trace_alloc,
    return ok;
 }
 
+static uint64_t
+kgsl_native_reap(struct kgsl_context *kctx, bool teardown_retired);
+
+static const char kgsl_normal_fast_heap[] = "/dev/yudi,normal-fast";
+
+static int
+kgsl_fki_fast_group_alloc(struct kgsl_context *kctx, size_t size, int *allocation_error)
+{
+   *allocation_error = 0;
+   int heap = open(kgsl_normal_fast_heap, O_RDONLY | O_CLOEXEC);
+   if (heap < 0)
+      return -1;
+
+   const uint64_t start = kctx->trace_alloc ? kgsl_alloc_time_ns() : 0;
+   int fd = kgsl_dma_heap_alloc_raw(heap, size, false);
+   *allocation_error = fd < 0 ? errno : 0;
+   close(heap);
+   kgsl_trace_alloc(kgsl_normal_fast_heap, size, start, *allocation_error);
+   return fd;
+}
+
+enum kgsl_group_alloc_mode {
+   KGSL_GROUP_LEGACY,
+   KGSL_GROUP_YIELD,
+   KGSL_GROUP_TRY,
+};
+
+static uint64_t
+kgsl_group_wait_min(const struct kgsl_context *kctx)
+{
+   if (!kctx->fki_pages || !kctx->fki_group_heap ||
+       !kctx->fki_group_min_bytes || !kctx->fki_group_fallback ||
+       !kctx->fki_group_fast_fallback || strcmp(kctx->fki_group_heap, "/dev/yudi-dma16"))
+      return 0;
+   return MAX2(kctx->fki_group_min_bytes, 1024 * 1024);
+}
+
+static enum kgsl_group_alloc_mode
+kgsl_group_mode(uint32_t flags)
+{
+   if (flags & YUDI_MSM_BO_GROUP_TRY)
+      return KGSL_GROUP_TRY;
+   return (flags & YUDI_MSM_BO_GROUP_YIELD) ? KGSL_GROUP_YIELD : KGSL_GROUP_LEGACY;
+}
+
+/* Returns a descriptor, -ENOMEM, or -EAGAIN for a cooperative request. */
 static int
 kgsl_fki_alloc_dmabuf(struct kgsl_context *kctx, size_t size,
-                      uint64_t **system_page_heads)
+                     uint64_t **system_page_heads, enum kgsl_group_alloc_mode mode)
 {
    *system_page_heads = NULL;
    if (!size || (size & (FKI_GUEST_PAGE_SIZE - 1)))
-      return -1;
+      return -ENOMEM;
 
    const bool try_group = kctx->fki_group_heap && size >= kctx->fki_group_min_bytes;
    const bool video_group_first = kctx->fki_video_group_first &&
@@ -1074,20 +1270,43 @@ kgsl_fki_alloc_dmabuf(struct kgsl_context *kctx, size_t size,
    const bool group_after_system =
       try_group && kctx->fki_group_min_bytes && kctx->fki_group_fallback &&
       !video_group_first;
+   const bool use_group_fast = kctx->fki_group_fast_fallback && group_after_system &&
+      !strcmp(kctx->fki_group_heap, "/dev/yudi-dma16") &&
+      size >= 1024 * 1024 && size <= 8 * 1024 * 1024;
+   if (mode != KGSL_GROUP_LEGACY && !use_group_fast)
+      return -ENOMEM;
+   if (mode == KGSL_GROUP_TRY) {
+      kgsl_native_reap(kctx, false);
+      int error;
+      const int fd = kgsl_fki_fast_group_alloc(kctx, size, &error);
+      if (fd >= 0)
+         return fd;
+      return error == EAGAIN ? -EAGAIN : -ENOMEM;
+   }
+
+   /* A few pages of 16 KiB rarely need a CMA extent. An older
+    * provider rejects these sizes; remember that for this context. */
+   if (size < 64 * 1024 && !kctx->fki_small_fast_unsupported && kgsl_group_wait_min(kctx)) {
+      int error;
+      const int fd = kgsl_fki_fast_group_alloc(kctx, size, &error);
+      if (fd >= 0)
+         return fd;
+      if (!error || error == EINVAL || error == ENOTTY)
+         kctx->fki_small_fast_unsupported = true;
+   }
+
    if (try_group && !group_after_system) {
       uint64_t start = kctx->trace_alloc ? kgsl_alloc_time_ns() : 0;
       int fd = kgsl_dma_heap_alloc(kctx->dma_heap_fd, size);
       kgsl_trace_alloc(kctx->fki_group_heap, size, start, fd < 0 ? errno : 0);
-      if (fd >= 0 || !kctx->fki_group_fallback)
+      if (fd >= 0)
          return fd;
+      if (!kctx->fki_group_fallback)
+         return -ENOMEM;
    }
 
    const char *system_path = "/dev/dma_heap/system";
    const char *display_path = "/dev/dma_heap/qcom,display";
-   const char *group_fast_path = "/dev/yudi,normal-fast";
-   const bool use_group_fast = kctx->fki_group_fast_fallback && group_after_system &&
-      !strcmp(kctx->fki_group_heap, "/dev/yudi-dma16") &&
-      size >= 1024 * 1024 && size <= 8 * 1024 * 1024;
    bool deferred_group_wait = false;
    const char *paths[] = {
       size >= 64 * 1024 ? system_path : fki_dma_heap_path,
@@ -1104,23 +1323,16 @@ kgsl_fki_alloc_dmabuf(struct kgsl_context *kctx, size_t size,
       if (!paths[i])
          continue;
       if (use_group_fast && paths[i] == kctx->fki_group_heap) {
-         int fast_heap = open(group_fast_path, O_RDONLY | O_CLOEXEC);
-         if (fast_heap >= 0) {
-            uint64_t start = kctx->trace_alloc ? kgsl_alloc_time_ns() : 0;
-            int fd = kgsl_dma_heap_alloc_raw(fast_heap, size, false);
-            int error = fd < 0 ? errno : 0;
-            close(fast_heap);
-            kgsl_trace_alloc(group_fast_path, size, start, error);
-            if (fd >= 0)
-               return fd;
+         int error;
+         int fd = kgsl_fki_fast_group_alloc(kctx, size, &error);
+         if (fd >= 0)
+            return fd;
 
-            /* The fast endpoint returned its partial allocation before
-             * EAGAIN. Let the existing fallback heaps satisfy this request
-             * before paying for a full wait on the grouped heap. */
-            if (error == EAGAIN || error == ENOMEM) {
-               deferred_group_wait = error == EAGAIN;
-               continue;
-            }
+         /* The fast endpoint returned its partial allocation before
+          * EAGAIN. Try the contiguous heaps before waiting for groups. */
+         if (error == EAGAIN || error == ENOMEM) {
+            deferred_group_wait = error == EAGAIN;
+            continue;
          }
       }
       const bool system = paths[i] == system_path;
@@ -1145,12 +1357,29 @@ kgsl_fki_alloc_dmabuf(struct kgsl_context *kctx, size_t size,
          return fd;
    }
    if (deferred_group_wait) {
+      /* Work can retire while the heap fallbacks are in progress. Drop
+       * completed native references before waiting in the dispatch thread. */
+      const uint64_t released = kgsl_native_reap(kctx, false);
+      if (released) {
+         int error;
+         int fd = kgsl_fki_fast_group_alloc(kctx, size, &error);
+         if (kctx->trace_alloc)
+            drm_log("YUDI_KGSL_ALLOC_REAP slice=%d bytes=%zu native_ref_bytes=%" PRIu64
+                    " grouped_retry_ok=%u", kctx->va_slice_idx, size, released, (unsigned)(fd >= 0));
+         if (fd >= 0)
+            return fd;
+      }
+
+      /* Reply first so the guest releases its RPC locks. The next
+       * request can try the grouped heap without repeating the other heaps. */
+      if (mode == KGSL_GROUP_YIELD)
+         return -EAGAIN;
       uint64_t start = kctx->trace_alloc ? kgsl_alloc_time_ns() : 0;
       int fd = kgsl_dma_heap_alloc(kctx->dma_heap_fd, size);
       kgsl_trace_alloc(kctx->fki_group_heap, size, start, fd < 0 ? errno : 0);
-      return fd;
+      return fd >= 0 ? fd : -ENOMEM;
    }
-   return -1;
+   return -ENOMEM;
 }
 
 /*
@@ -1454,8 +1683,21 @@ kgsl_read_retired(struct kgsl_context *kctx, uint32_t id,
    };
    queue->retired_valid =
       kgsl_ioctl(kctx->base.fd, IOCTL_KGSL_CMDSTREAM_READTIMESTAMP_CTXTID, &read) == 0;
-   if (queue->retired_valid)
+   if (queue->retired_valid) {
       queue->retired_timestamp = read.timestamp;
+      if (kctx->trace_submit_history &&
+          !kgsl_fence_status(kctx, id, read.timestamp, 0))
+         kgsl_submit_history_retire(kctx, id, queue->generation, read.timestamp);
+   } else if (kctx->trace_submit_history && queue->outstanding) {
+      /* An uncertain retirement horizon cannot bound a diagnostic backlog.
+       * Preserve existing evidence and stop recording, without losing the
+       * device or changing whether a subsequent GPU submission is accepted. */
+      kgsl_submit_history_fault(kctx, &(struct kgsl_submit_fault) {
+         .event = "retire_query_failed", .queue_id = id,
+         .timestamp = queue->last_timestamp, .error = errno ? errno : EIO,
+         .dump = true,
+      });
+   }
    return queue->retired_valid;
 }
 
@@ -1578,6 +1820,7 @@ kgsl_object_create(uint32_t mem_id, int dmabuf_fd, uint32_t flags,
    if (!obj)
       return NULL;
 
+   obj->diagnostic_generation = __atomic_add_fetch(&g_kgsl_object_generation, 1, __ATOMIC_RELAXED);
    obj->base.handle = mem_id; /* mirror for symmetry with msm's gem handle */
    obj->base.size = size;
    obj->mem_id = mem_id;
@@ -1632,12 +1875,12 @@ kgsl_native_quarantine(struct kgsl_context *kctx, struct kgsl_object *obj)
            kctx->va_slice_idx, obj->mem_id, obj->blob_size);
 }
 
-static void
+static bool
 kgsl_native_destroy_object(struct kgsl_context *kctx, struct kgsl_object *obj)
 {
    if (kgsl_free_gpuobj(kctx->base.fd, obj->mem_id)) {
       kgsl_native_quarantine(kctx, obj);
-      return;
+      return false;
    }
    if (obj->map)
       munmap(obj->map, obj->blob_size);
@@ -1645,6 +1888,7 @@ kgsl_native_destroy_object(struct kgsl_context *kctx, struct kgsl_object *obj)
    free(obj->system_page_heads);
    free(obj->native_waits);
    free(obj);
+   return true;
 }
 
 static bool
@@ -1667,11 +1911,12 @@ kgsl_native_waits_retired(struct kgsl_context *kctx, const struct kgsl_object *o
    return true;
 }
 
-static void
+static uint64_t
 kgsl_native_reap(struct kgsl_context *kctx, bool teardown_retired)
 {
    if (!kctx->native_pending)
-      return;
+      return 0;
+   uint64_t released = 0;
 
    if (!teardown_retired && kgsl_native_retirement_trusted(kctx)) {
       hash_table_foreach(kctx->submitqueues, entry) {
@@ -1690,11 +1935,15 @@ kgsl_native_reap(struct kgsl_context *kctx, bool teardown_retired)
       }
 
       *next = obj->native_next;
-      if (trusted)
-         kgsl_native_destroy_object(kctx, obj);
-      else
+      if (trusted) {
+         const uint64_t bytes = obj->blob_size;
+         if (kgsl_native_destroy_object(kctx, obj))
+            released += bytes;
+      } else {
          kgsl_native_quarantine(kctx, obj);
+      }
    }
+   return released;
 }
 
 static void
@@ -1830,6 +2079,8 @@ kgsl_msm_param(struct kgsl_context *kctx, uint32_t param)
    case YUDI_MSM_PARAM_NATIVE_BO_READONLY:
    case YUDI_MSM_PARAM_NATIVE_BO_HOST_ONLY:
       return kctx->native_bos;
+   case YUDI_MSM_PARAM_GROUP_WAIT_MIN:
+      return kgsl_group_wait_min(kctx);
    case MSM_PARAM_PRIORITIES:  return g_nr_timelines; /* == MSM_PARAM_NR_RINGS */
    case MSM_PARAM_HIGHEST_BANK_BIT: return g_highest_bank_bit;
    case MSM_PARAM_UCHE_TRAP_BASE:   return g_uche_trap_base;
@@ -1961,8 +2212,15 @@ kgsl_ccmd_ioctl_simple(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
          _mesa_hash_table_search(kctx->submitqueues, (void *)(uintptr_t)id);
       if (entry) {
          struct kgsl_submitqueue_state *queue = entry->data;
-         if (kctx->fki_pages && !kgsl_queue_retired(kctx, id, queue, 0))
-            kctx->slice_reclaim_uncertain = true;
+         if ((kctx->fki_pages || kctx->trace_submit_history) &&
+             !kgsl_queue_retired(kctx, id, queue, 0)) {
+            if (kctx->fki_pages)
+               kctx->slice_reclaim_uncertain = true;
+            kgsl_submit_history_fault(kctx, &(struct kgsl_submit_fault) {
+               .event = "queue_close_pending", .queue_id = id,
+               .timestamp = queue->last_timestamp, .error = EINPROGRESS, .dump = true,
+            });
+         }
          free(queue);
          _mesa_hash_table_remove(kctx->submitqueues, entry);
       }
@@ -2003,22 +2261,35 @@ kgsl_host_only_alloc_dmabuf(struct kgsl_context *kctx, size_t size)
    return dmabuf_fd;
 }
 
+static void
+kgsl_trace_blob_alloc_failure(struct kgsl_context *kctx,
+                            const struct msm_ccmd_gem_new_req *req, uint64_t size)
+{
+   if (!kctx->trace_alloc)
+      return;
+   drm_err("YUDI_KGSL_BLOB_ALLOC_FAILED slice=%d blob=%" PRIu64 " requested=%" PRIu64
+           " bytes=%" PRIu64 " flags=%#x", kctx->va_slice_idx, (uint64_t)req->blob_id,
+           (uint64_t)req->size, size, req->flags);
+}
+
 static int
 kgsl_gem_new_native(struct kgsl_context *kctx, const struct vdrm_ccmd_req *hdr,
                     const struct msm_ccmd_gem_new_req *req)
 {
    struct drm_context *dctx = &kctx->base;
    const uint32_t allowed_flags = YUDI_MSM_BO_NATIVE | YUDI_MSM_BO_NATIVE_HOST_ONLY |
+                                  YUDI_MSM_BO_GROUP_YIELD | YUDI_MSM_BO_GROUP_TRY |
                                   MSM_BO_CACHED | MSM_BO_CACHED_COHERENT |
                                   MSM_BO_GPU_READONLY;
    const bool host_only = req->flags & YUDI_MSM_BO_NATIVE_HOST_ONLY;
+   const enum kgsl_group_alloc_mode mode = kgsl_group_mode(req->flags);
    if (!kctx->native_bos)
       return -EOPNOTSUPP;
    if (!kgsl_native_retirement_trusted(kctx))
       return -EIO;
    if (hdr->len != sizeof(*req) || hdr->rsp_off || req->iova || !req->size ||
        (req->flags & ~allowed_flags) || (req->size & (FKI_GUEST_PAGE_SIZE - 1)) ||
-       (host_only && !(req->flags & MSM_BO_GPU_READONLY)) ||
+       (host_only && (!(req->flags & MSM_BO_GPU_READONLY) || mode != KGSL_GROUP_LEGACY)) ||
        !drm_context_blob_id_valid(dctx, req->blob_id))
       return -EINVAL;
 
@@ -2029,11 +2300,16 @@ kgsl_gem_new_native(struct kgsl_context *kctx, const struct vdrm_ccmd_req *hdr,
    kgsl_native_reap(kctx, false);
    uint64_t *system_page_heads = NULL;
    int dmabuf_fd = host_only ? kgsl_host_only_alloc_dmabuf(kctx, req->size)
-                            : kgsl_fki_alloc_dmabuf(kctx, req->size, &system_page_heads);
-   if (dmabuf_fd < 0)
+                            : kgsl_fki_alloc_dmabuf(kctx, req->size, &system_page_heads, mode);
+   if (!host_only && dmabuf_fd == -EAGAIN)
+      return -EAGAIN;
+   if (dmabuf_fd < 0) {
+      kgsl_trace_blob_alloc_failure(kctx, req, req->size);
       return -ENOMEM;
+   }
 
-   uint32_t flags = req->flags & ~(YUDI_MSM_BO_NATIVE | YUDI_MSM_BO_NATIVE_HOST_ONLY);
+   uint32_t flags = req->flags & ~(YUDI_MSM_BO_NATIVE | YUDI_MSM_BO_NATIVE_HOST_ONLY |
+                                   YUDI_MSM_BO_GROUP_YIELD | YUDI_MSM_BO_GROUP_TRY);
    uint32_t kgsl_flags = KGSL_MEMFLAGS_IOCOHERENT |
                          (YUDI_NATIVE_BO_ALIGN_SHIFT << KGSL_MEMALIGN_SHIFT);
    if (flags & MSM_BO_GPU_READONLY)
@@ -2111,9 +2387,16 @@ kgsl_ccmd_gem_new(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
 {
    const struct msm_ccmd_gem_new_req *req = to_msm_ccmd_gem_new_req(hdr);
    struct kgsl_context *kctx = to_kgsl_context(dctx);
+   const uint32_t group_flags = YUDI_MSM_BO_GROUP_YIELD | YUDI_MSM_BO_GROUP_TRY;
+   if ((req->flags & group_flags) == group_flags)
+      return -EINVAL;
    if (req->flags & YUDI_MSM_BO_NATIVE)
       return kgsl_gem_new_native(kctx, hdr, req);
    if (req->flags & YUDI_MSM_BO_NATIVE_HOST_ONLY)
+      return -EINVAL;
+   const enum kgsl_group_alloc_mode mode = kgsl_group_mode(req->flags);
+   if (mode != KGSL_GROUP_LEGACY &&
+       (!kctx->fki_pages || !kctx->dma_heap_backing || !req->iova || hdr->len != sizeof(*req)))
       return -EINVAL;
 
    uint64_t blob_size = ALIGN_POT(req->size, getpagesize());
@@ -2232,13 +2515,16 @@ kgsl_ccmd_gem_new(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
    uint32_t mem_id;
    if (use_dma_heap) {
       if (kctx->fki_pages) {
-         dmabuf_fd = kgsl_fki_alloc_dmabuf(kctx, blob_size, &system_page_heads);
+         dmabuf_fd = kgsl_fki_alloc_dmabuf(kctx, blob_size, &system_page_heads, mode);
+         if (dmabuf_fd == -EAGAIN)
+            return -EAGAIN;
       } else {
          uint64_t start = kctx->trace_alloc ? kgsl_alloc_time_ns() : 0;
          dmabuf_fd = kgsl_dma_heap_alloc(kctx->dma_heap_fd, blob_size);
          kgsl_trace_alloc("system", blob_size, start, dmabuf_fd < 0 ? errno : 0);
       }
       if (dmabuf_fd < 0) {
+         kgsl_trace_blob_alloc_failure(kctx, req, blob_size);
          ret = -ENOMEM;
          goto out_error;
       }
@@ -2258,7 +2544,7 @@ kgsl_ccmd_gem_new(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
    }
 
    struct kgsl_object *obj =
-      kgsl_object_create(mem_id, dmabuf_fd, req->flags, req->size, blob_size);
+      kgsl_object_create(mem_id, dmabuf_fd, req->flags & ~group_flags, req->size, blob_size);
    if (!obj) {
       free(system_page_heads);
       kgsl_free_gpuobj(dctx->fd, mem_id);
@@ -2495,6 +2781,7 @@ kgsl_ccmd_gem_upload(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
 
    obj->sealed_ib_length = 0;
    memcpy(&obj->map[req->off], req->payload, req->len);
+   ++obj->upload_generation;
    return 0;
 }
 
@@ -2725,6 +3012,7 @@ struct kgsl_ib_issue {
 struct kgsl_ib_publication {
    struct drm_context *dctx;
    struct kgsl_ib_coverage coverage;
+   struct kgsl_submit_record *record;
    struct kgsl_ib_object_index index;
    struct kgsl_ib_range ancestry[KGSL_IB_MAX_DEPTH + 1];
    struct kgsl_ib_link links[KGSL_IB_MAX_DEPTH + 1];
@@ -2826,6 +3114,82 @@ kgsl_ib_record_issue(struct kgsl_ib_publication *job,
    }
 }
 
+static struct kgsl_submit_object
+kgsl_history_object(const struct kgsl_object *obj, bool pending_close)
+{
+   return (struct kgsl_submit_object) {
+      .generation = obj->diagnostic_generation,
+      .upload_generation = obj->upload_generation,
+      .address = obj->iova, .bytes = obj->blob_size,
+      .native_id = obj->mem_id, .handle = obj->base.handle,
+      .resource_id = obj->base.res_id, .blob_id = obj->base.blob_id,
+      .host_only = obj->host_only, .pending_close = pending_close,
+   };
+}
+
+static struct kgsl_submit_span *
+kgsl_history_span(struct kgsl_ib_publication *job, struct kgsl_object *obj,
+                   uint64_t address, size_t length, unsigned depth,
+                   struct kgsl_ib_link link)
+{
+   struct kgsl_submit_record *r = job->record;
+   if (!r)
+      return NULL;
+   if (r->span_count == r->span_capacity) {
+      unsigned capacity = r->span_capacity ? r->span_capacity * 2 : 32;
+      void *spans = capacity > r->span_capacity ?
+         realloc(r->spans, (size_t)capacity * sizeof(*r->spans)) : NULL;
+      if (!spans) {
+         r->spans_missing = true;
+         return NULL;
+      }
+      r->spans = spans;
+      r->span_capacity = capacity;
+   }
+   struct kgsl_submit_span *span = &r->spans[r->span_count++];
+   *span = (struct kgsl_submit_span) {
+      .object = kgsl_history_object(obj, false),
+      .address = address, .bytes = length, .depth = depth,
+      .parent = depth ? job->ancestry[depth - 1].address : 0,
+      .packet_dword = link.packet_dword, .opcode = link.opcode, .group = link.group,
+   };
+   return span;
+}
+
+/* Preserve identities of the existing live/pending BOs, not their contents.
+ * This makes descriptor/shader/resource addresses resolvable after handles
+ * close or native IDs are reused, without pinning a second BO pool. */
+static void
+kgsl_history_capture_objects(struct kgsl_context *kctx, struct kgsl_submit_record *r)
+{
+   unsigned count = 0;
+   hash_table_foreach(kctx->base.resource_table, entry)
+      ++count;
+   for (struct kgsl_object *o = kctx->native_pending; o; o = o->native_next)
+      ++count;
+   r->objects = count ? calloc(count, sizeof(*r->objects)) : NULL;
+   if (count && !r->objects) {
+      r->objects_missing = true;
+      return;
+   }
+   hash_table_foreach(kctx->base.resource_table, entry)
+      r->objects[r->object_count++] = kgsl_history_object(to_kgsl_object(entry->data), false);
+   for (struct kgsl_object *o = kctx->native_pending; o; o = o->native_next)
+      r->objects[r->object_count++] = kgsl_history_object(o, true);
+   for (unsigned i = 0; i < r->span_count; i++) {
+      struct kgsl_submit_span *span = &r->spans[i];
+      struct kgsl_object *obj = kgsl_find_command_object(&kctx->base, span->address, span->bytes);
+      if (!obj || obj->diagnostic_generation != span->object.generation ||
+          kgsl_map_object(kctx, obj)) {
+         r->spans_missing = true;
+         continue;
+      }
+      void *bytes = obj->map + (span->address - obj->iova);
+      span->at_submit = kgsl_history_fingerprint(bytes, span->bytes);
+      kgsl_cache_clean_inv(bytes, span->bytes);
+   }
+}
+
 static bool
 kgsl_publish_guest_ib(struct kgsl_ib_publication *job, struct kgsl_object *obj,
                       uint64_t address, size_t length, unsigned depth,
@@ -2866,6 +3230,11 @@ kgsl_publish_guest_ib(struct kgsl_ib_publication *job, struct kgsl_object *obj,
       return false;
    }
 
+   struct kgsl_submit_span *diag = kgsl_history_span(job, obj, address, length, depth, link);
+   uint32_t *words = (uint32_t *)(obj->map + (address - obj->iova));
+   const uint64_t before = diag ? kgsl_history_fingerprint(words, length) : 0;
+   const bool have_diag = diag != NULL;
+   const unsigned diag_index = diag ? (unsigned)(diag - job->record->spans) : 0;
    guardable = guardable && obj->native_bo && !(address & 3);
 
    /* Only the host can write an opaque, GPU-read-only BO. Cache one exact
@@ -2877,12 +3246,17 @@ kgsl_publish_guest_ib(struct kgsl_ib_publication *job, struct kgsl_object *obj,
    if (sealed_leaf && obj->sealed_ib_length == length &&
        obj->sealed_ib_address == address) {
       job->coverage.cache_hits++;
+      if (diag) {
+         kgsl_cache_clean_inv(words, length);
+         diag->before = before;
+         diag->after = kgsl_history_fingerprint(words, length);
+         kgsl_cache_clean_inv(words, length);
+      }
       return true;
    }
 
    /* Read the physical backing after evicting aliases on the host. A second
     * clean after walking it leaves the command processor a PoC-visible view. */
-   uint32_t *words = (uint32_t *)(obj->map + (address - obj->iova));
    kgsl_cache_clean_inv(words, length);
    size_t dwords = length / sizeof(*words);
    size_t at = 0;
@@ -2944,6 +3318,13 @@ kgsl_publish_guest_ib(struct kgsl_ib_publication *job, struct kgsl_object *obj,
          job->coverage.partial_top++;
    }
    kgsl_cache_clean_inv(words, length);
+   if (have_diag) {
+      /* Recursion can realloc spans: reacquire by index, never keep its old pointer. */
+      diag = &job->record->spans[diag_index];
+      diag->before = before;
+      diag->after = kgsl_history_fingerprint(words, length);
+      kgsl_cache_clean_inv(words, length);
+   }
    if (!complete || !parsed)
       return false;
 
@@ -3028,10 +3409,25 @@ kgsl_ccmd_gem_submit(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
    if (!kcmds)
       return -ENOMEM;
 
+   struct kgsl_submit_record record = {0};
+   bool record_history = false;
+   if (kctx->trace_submit_history) {
+      pthread_mutex_lock(&kctx->submit_history_lock);
+      record_history = !kctx->submit_history_dumped;
+      pthread_mutex_unlock(&kctx->submit_history_lock);
+   }
+   if (record_history) {
+      /* Reclaim only actual retired, fault-checked queue generations. */
+      hash_table_foreach(kctx->submitqueues, entry) {
+         struct kgsl_submitqueue_state *q = entry->data;
+         kgsl_read_retired(kctx, (uintptr_t)entry->key, q);
+      }
+   }
    unsigned n = 0;
    uint64_t publish_ns = 0;
    struct kgsl_ib_publication publication = {
       .dctx = dctx,
+      .record = record_history ? &record : NULL,
       .record_partial = kctx->trace_submit_history && !kctx->ib_partial_reported,
    };
    for (uint32_t i = 0; i < req->nr_cmds; i++) {
@@ -3214,12 +3610,17 @@ kgsl_ccmd_gem_submit(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
    };
 
    uint64_t history_sequence = 0;
-   if (kctx->trace_submit_history)
-      history_sequence = kgsl_submit_history_begin(kctx, (struct kgsl_submit_record) {
-         .coverage = publication.coverage, .queue_generation = queue->generation,
-         .queue_id = req->queue_id, .timestamp = req->fence, .ring = ring_idx,
-         .ibs = n, .publish_ns = publish_ns,
-      });
+   if (record_history) {
+      record.coverage = publication.coverage;
+      record.queue_generation = queue->generation;
+      record.queue_id = req->queue_id;
+      record.timestamp = req->fence;
+      record.ring = ring_idx;
+      record.ibs = n;
+      record.publish_ns = publish_ns;
+      kgsl_history_capture_objects(kctx, &record);
+      history_sequence = kgsl_submit_history_begin(kctx, &record);
+   }
    int ret = kgsl_ioctl(dctx->fd, IOCTL_KGSL_GPU_COMMAND, &cmd);
    const int error = ret ? errno : 0;
    kgsl_submit_history_end(kctx, history_sequence, error);
@@ -3229,13 +3630,14 @@ kgsl_ccmd_gem_submit(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
       drm_err("GPU_COMMAND failed: %s", strerror(error));
       /* KGSL can report a context fault even when the timestamp is queued.
        * Subsequent fence observations must carry that fault to the guest. */
-      if (error == EPROTO) {
+      if (error == EPROTO)
          __atomic_store_n(&kctx->wait_faulted, 1, __ATOMIC_RELEASE);
-         kgsl_submit_history_fault(kctx, &(struct kgsl_submit_fault) {
-            .event = "submit_ioctl", .queue_id = req->queue_id,
-            .timestamp = req->fence, .error = error, .dump = true,
-         });
-      }
+      /* Failed submissions are not pending GPU work. Freeze once rather
+       * than accumulating failed records outside KGSL's admission bound. */
+      kgsl_submit_history_fault(kctx, &(struct kgsl_submit_fault) {
+         .event = "submit_ioctl", .queue_id = req->queue_id,
+         .timestamp = req->fence, .error = error, .dump = true,
+      });
       if (kctx->native_bos)
          kctx->slice_reclaim_uncertain = true;
       if (kctx->shmem)
@@ -3280,6 +3682,7 @@ kgsl_ccmd_gem_submit(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
    return 0;
 
 invalid_command:
+   kgsl_submit_record_clear(&record);
    free(publication.index.objects);
    free(kcmds);
    return -EINVAL;
@@ -3924,8 +4327,6 @@ kgsl_renderer_destroy(struct virgl_context *vctx)
 
    for (unsigned i = 0; i < g_nr_timelines; i++)
       drm_timeline_fini(&kctx->timelines[i]);
-   if (kctx->trace_submit_history)
-      pthread_mutex_destroy(&kctx->submit_history_lock);
 
    /* Arena-backed shmem: return the range and detach it, or
     * drm_context_unmap_shmem_blob() would munmap a hole into the long-lived
@@ -3973,6 +4374,10 @@ kgsl_renderer_destroy(struct virgl_context *vctx)
       free(entry->data);
    _mesa_hash_table_destroy(kctx->submitqueues, NULL);
 
+   if (kctx->trace_submit_history) {
+      kgsl_submit_history_fini(kctx);
+      pthread_mutex_destroy(&kctx->submit_history_lock);
+   }
    free(kctx);
 }
 

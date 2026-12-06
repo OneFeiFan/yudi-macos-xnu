@@ -2,6 +2,8 @@
 
 这是面向 yudi 的实验性 macOS 运行项目，仍处于实机点亮和验证阶段。当前基线成功启动桌面、运行 Safari 压力并完成 4K 视频和锁屏解锁组合。长时间稳定性、锁屏闪动、视频页组拒绝和冷启动抢占超时仍待解决。
 
+12 月 6 日组合压力测试对应的宿主、访客和显示桥源码见[实机图形源码清单](docs/VERIFIED-GRAPHICS-20261206.md)。
+
 ## 构建
 
 [下载镜像并生成基础盘](docs/BUILD-IMAGE.md) · [平板安装](docs/INSTALL.md) · [yudi FKI 内核](docs/KERNEL.md) · [源码目录](source/README.md) · [上游与致谢](docs/UPSTREAMS.md)

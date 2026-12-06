@@ -572,8 +572,15 @@ static void yudi_refill_workfn(struct work_struct *work)
 		yudi_refill_denial_state = YUDI_DENIAL_INACTIVE;
 		yudi_next_refill = jiffies + msecs_to_jiffies(PRESSURE_INTERVAL_MS);
 	} else {
-		queue_delayed_work(system_unbound_wq, &yudi_refill_work,
-				   msecs_to_jiffies(REFILL_RETRY_MS));
+		unsigned long delay = msecs_to_jiffies(REFILL_RETRY_MS);
+
+		/* A waiter has one deadline across all remaining groups. Keep
+		 * successful nonblocking batches near its buddy-recheck cadence.
+		 */
+		if (added && !missed && yudi_refill_foreground &&
+		    atomic_read(&yudi_group_wait_owned))
+			delay = msecs_to_jiffies(GROUP_RECHECK_MS);
+		queue_delayed_work(system_unbound_wq, &yudi_refill_work, delay);
 	}
 	spin_unlock(&yudi_recycle_lock);
 	wake_up(&yudi_group_wait_queue);
@@ -1139,8 +1146,7 @@ static bool yudi_try_claim_group_wait(void)
 	return owned;
 }
 
-static struct page *yudi_wait_normal_group(unsigned long deadline, unsigned int missing,
-					  bool *demand_requested)
+static struct page *yudi_wait_normal_group(unsigned long deadline, unsigned int missing)
 {
 	struct page *group;
 
@@ -1156,14 +1162,11 @@ static struct page *yudi_wait_normal_group(unsigned long deadline, unsigned int 
 			atomic_long_inc(&yudi_recycle_hits);
 			return group;
 		}
-		if (!READ_ONCE(yudi_refill_active)) {
-			if (!*demand_requested) {
-				*demand_requested = true;
-				yudi_request_refill(missing, YUDI_REFILL_WAITER);
-			}
-		} else if (!READ_ONCE(yudi_refill_foreground)) {
+		/* A completed batch can be consumed before this waiter resumes.
+		 * Let the refill's shared state and guards decide whether to rearm.
+		 */
+		if (!READ_ONCE(yudi_refill_active) || !READ_ONCE(yudi_refill_foreground))
 			yudi_request_refill(missing, YUDI_REFILL_WAITER);
-		}
 		now = jiffies;
 		if (time_after_eq(now, deadline))
 			return NULL;
@@ -1187,7 +1190,10 @@ static struct page *yudi_wait_normal_group(unsigned long deadline, unsigned int 
 static struct dma_buf *yudi_allocate(struct yudi_pool *pool, size_t size, bool fast)
 {
 	const unsigned int groups = size / GROUP_BYTES;
-	const bool recycle = yudi_recycle_cap != 0;
+	/* Small fast BOs use the buddy directly and leave recycled stock for
+	 * larger allocations. A caller can use its CMA fallback immediately. */
+	const bool small_fast = fast && size < SZ_64K;
+	const bool recycle = !small_fast && yudi_recycle_cap != 0;
 	const bool reclaim = !fast && pool != &scanout_pool && READ_ONCE(normal_group_retry);
 	const bool burst = reclaim && size >= SZ_4M && READ_ONCE(normal_reclaim_burst);
 	const bool wait_allowed = recycle && reclaim && pool == &normal_pool &&
@@ -1203,7 +1209,6 @@ static struct dma_buf *yudi_allocate(struct yudi_pool *pool, size_t size, bool f
 	struct yudi_buffer *buffer;
 	bool refill_requested = false;
 	bool wait_owned = false;
-	bool demand_requested = false;
 	unsigned long wait_deadline = 0;
 
 	if (!yudi_charge(pool, size))
@@ -1225,7 +1230,7 @@ static struct dma_buf *yudi_allocate(struct yudi_pool *pool, size_t size, bool f
 		yudi_free(buffer, YUDI_RECYCLE_UNWIND);
 		goto metadata_failed;
 	}
-	if (fast)
+	if (fast && !small_fast)
 		yudi_request_admission_refill(groups);
 	yudi_observe_group_demand(groups);
 	if (watch_return_demand)
@@ -1248,6 +1253,8 @@ static struct dma_buf *yudi_allocate(struct yudi_pool *pool, size_t size, bool f
 			if (group)
 				atomic_long_inc(&yudi_recycle_hits);
 		}
+		if (!group && small_fast)
+			goto no_pages;
 		if (!group && fast && withheld && yudi_recycle_finish_fast(buffer, groups - i))
 			break;
 		if (!group && watch_return_demand)
@@ -1257,7 +1264,8 @@ static struct dma_buf *yudi_allocate(struct yudi_pool *pool, size_t size, bool f
 			yudi_note_fast_group_miss(withheld);
 			yudi_free(buffer, YUDI_RECYCLE_UNWIND);
 			yudi_request_pressure();
-			yudi_request_refill(groups - i, YUDI_REFILL_MISS);
+			/* The next request starts empty after returning the prefix. */
+			yudi_request_refill(groups, YUDI_REFILL_MISS);
 			return ERR_PTR(-EAGAIN);
 		}
 		if (!group) {
@@ -1284,8 +1292,7 @@ static struct dma_buf *yudi_allocate(struct yudi_pool *pool, size_t size, bool f
 				atomic_long_inc(&yudi_group_wait_attempts);
 			}
 			if (wait_owned) {
-				group = yudi_wait_normal_group(wait_deadline, groups - i,
-							       &demand_requested);
+				group = yudi_wait_normal_group(wait_deadline, groups - i);
 			}
 		}
 		if (!group) {
@@ -1318,7 +1325,7 @@ no_pages:
 		atomic_set(&yudi_group_wait_owned, 0);
 	if (wait_allowed && !fatal_signal_pending(current))
 		yudi_request_refill(groups, YUDI_REFILL_DENIAL);
-	return ERR_PTR(-ENOMEM);
+	return ERR_PTR(small_fast ? -EAGAIN : -ENOMEM);
 metadata_failed:
 	if (!fast)
 		return ERR_PTR(-ENOMEM);
@@ -1420,7 +1427,7 @@ static long yudi_allocate_ioctl(unsigned int cmd, unsigned long arg, bool fast)
 	    (request.fd_flags & O_ACCMODE) != O_RDWR)
 		return -EINVAL;
 	size = ALIGN(request.len, GROUP_BYTES);
-	if (fast && (size < SZ_1M || size > SZ_8M))
+	if (fast && ((size >= SZ_64K && size < SZ_1M) || size > SZ_8M))
 		return -EINVAL;
 
 	if (fast)

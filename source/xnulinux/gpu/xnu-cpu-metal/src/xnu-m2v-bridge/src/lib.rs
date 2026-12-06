@@ -5,10 +5,11 @@ use metal2vulkan::bind::SamplerDescriptor;
 use metal2vulkan::library::{FunctionConstantValue, FunctionConstantValues};
 use metal2vulkan::metal::state::{DepthStencilDescriptor, StencilDescriptor};
 use metal2vulkan::metal::{
-    BlendFactor, BlendOperation, ColorWriteMask, CompareFunction, CullMode, DataType,
+    BarrierScope, BlendFactor, BlendOperation, ColorWriteMask, CompareFunction, CullMode,
+    DataType,
     FunctionOptions, IndexType, PixelFormat, PrimitiveType, RenderStages, ResourceUsage,
-    SamplerAddressMode, SamplerMinMagFilter, SamplerMipFilter, StencilOperation, TextureType,
-    TextureUsage, VertexFormat, VertexStepFunction, Winding,
+    SamplerAddressMode, SamplerMinMagFilter, SamplerMipFilter, StencilOperation, TextureSwizzle,
+    TextureSwizzleChannels, TextureType, TextureUsage, VertexFormat, VertexStepFunction, Winding,
 };
 use metal2vulkan::pipeline::{
     ColorAttachmentDescriptor, ComputePipelineDescriptor, LinkedFunctions,
@@ -17,7 +18,7 @@ use metal2vulkan::pipeline::{
 };
 use metal2vulkan_runtime::{
     ArgumentEncoder, BlitCommandEncoder, BlitOption, Buffer, ClearColor, CommandBuffer,
-    CommandBufferStatus, CommandQueue, ComputeCommandEncoder, ComputePipelineState, Deallocator,
+    CommandBufferStatus, CommandQueue, ComputeCommandEncoder, ComputePipelineState, CopiedHostAccess, Deallocator,
     DepthStencilState, Device, DeviceOptions, Event, EventRef, Fence, Function,
     FunctionDescriptor, HeapDescriptor, HeapType, HostMemory, IoSurfacePlane, IoSurfaceYCbCr,
     Library, LoadAction, Origin,
@@ -30,15 +31,41 @@ use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CStr};
 use std::path::PathBuf;
 use std::ptr::NonNull;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 thread_local! {
     static LAST_ERR: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
+#[cfg(target_os = "macos")]
+fn record_windowserver_failure(message: &str) {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static WINDOWSERVER: OnceLock<bool> = OnceLock::new();
+    if !*WINDOWSERVER.get_or_init(|| {
+        std::env::current_exe().ok().is_some_and(|path| path.file_name().is_some_and(|name| name == "WindowServer"))
+    }) {
+        return;
+    }
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let sequence = COUNT.fetch_add(1, Ordering::Relaxed);
+    if sequence >= 512 {
+        return;
+    }
+    if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true)
+        .open("/private/var/tmp/yudi-windowserver-metal-errors.log")
+    {
+        let _ = writeln!(log, "pid={} seq={sequence} thread={:?} {message}",
+                         std::process::id(), std::thread::current().id());
+    }
+}
+
 fn set_error(msg: impl Into<String>) {
     let s = msg.into();
+    #[cfg(target_os = "macos")]
+    record_windowserver_failure(&s);
     LAST_ERR.with(|cell| {
         let mut buf = cell.borrow_mut();
         buf.clear();
@@ -139,13 +166,7 @@ fn raw_load(v: u64) -> Result<LoadAction, String> {
 }
 
 fn raw_store(v: u64) -> Result<StoreAction, String> {
-    match v {
-        0 => Ok(StoreAction::DontCare),
-        1 => Ok(StoreAction::Store),
-        2 => Ok(StoreAction::MultisampleResolve),
-        3 => Ok(StoreAction::StoreAndMultisampleResolve),
-        _ => Err(format!("invalid store_action: {v}")),
-    }
+    StoreAction::from_raw(v).map_err(|e| format!("store_action: {e:?}"))
 }
 
 /* ---- C descriptor structs ---- */
@@ -294,6 +315,64 @@ pub extern "C" fn xm2v_last_error() -> *const c_char {
 
 /* ---- Device ---- */
 
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn yudi_m2v_os_log(message: *const c_char);
+}
+
+#[cfg(target_os = "macos")]
+extern "C" fn log_gpu_diagnostic(message: *const c_char) {
+    // The runtime supplies a live, NUL-terminated string for this call.
+    unsafe { yudi_m2v_os_log(message) }
+}
+
+#[cfg(target_os = "macos")]
+fn webkit_gpu_loss_sink() -> Option<metal2vulkan_runtime::MessageSink> {
+    use metal2vulkan_runtime::{MessageSeverity, MessageSink};
+
+    // Use one sink identity so the device and instance cache still reuse
+    // devices made with equal options, including after recovery.
+    static SINK: OnceLock<Option<MessageSink>> = OnceLock::new();
+    SINK.get_or_init(|| {
+        let executable = std::env::current_exe().ok()?;
+        if executable.file_name()? != "com.apple.WebKit.GPU" {
+            return None;
+        }
+
+        Some(MessageSink::new(report_vulkan_device_loss).with_least_severity(MessageSeverity::Warning))
+    })
+    .clone()
+}
+
+#[cfg(target_os = "macos")]
+fn report_vulkan_device_loss(message: &metal2vulkan_runtime::DebugMessage) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    // Mesa's __vk_errorv tags driver errors as GENERAL / WARNING and
+    // appends the VkResult to its original reason. Skip messages without
+    // a reason, along with validation and runtime degradation notices.
+    if !message.kind.general || message.kind.validation || message.degradation.is_some() {
+        return;
+    }
+    let Some(reason) = message.text.strip_suffix(" (VK_ERROR_DEVICE_LOST)") else {
+        return;
+    };
+    if reason.is_empty() {
+        return;
+    }
+
+    static REPORTED: AtomicU32 = AtomicU32::new(0);
+    let Ok(sequence) = REPORTED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+        (count < 16).then_some(count + 1)
+    }) else {
+        return;
+    };
+    metal2vulkan_runtime::yudi_diagnostics::emit(|| format!(
+        "event=vulkan_device_loss_reason seq={} source={} result=VK_ERROR_DEVICE_LOST reason={}",
+        sequence + 1, message.id_name, reason
+    ));
+}
+
 #[no_mangle]
 pub extern "C" fn xm2v_device_open(
     loader_path: *const c_char,
@@ -311,6 +390,8 @@ pub extern "C" fn xm2v_device_open_direct(
     cache_dir: *const c_char,
 ) -> *mut Device {
     guard(std::ptr::null_mut(), || {
+        #[cfg(target_os = "macos")]
+        metal2vulkan_runtime::yudi_diagnostics::set_sink(log_gpu_diagnostic);
         let use_direct = !direct_driver_pfn.is_null();
         let prev_icd = std::env::var_os("VK_ICD_FILENAMES");
         let prev_drv = std::env::var_os("VK_DRIVER_FILES");
@@ -326,6 +407,10 @@ pub extern "C" fn xm2v_device_open_direct(
             }
         }
         let mut opts = DeviceOptions::default();
+        #[cfg(target_os = "macos")]
+        {
+            opts.messages = webkit_gpu_loss_sink();
+        }
         if let Some(loader) = cstr_opt(loader_path) {
             opts.loader = Some(PathBuf::from(loader));
         }
@@ -361,13 +446,28 @@ pub extern "C" fn xm2v_device_open_direct(
                 }
             }
         }
-        Ok(boxed(res?))
+        let device = res?;
+        #[cfg(target_os = "macos")]
+        if opts.messages.is_some() {
+            static REGISTERED: std::sync::Once = std::sync::Once::new();
+            REGISTERED.call_once(|| {
+                metal2vulkan_runtime::yudi_diagnostics::emit(|| {
+                    "event=vulkan_device_loss_messenger_ready".to_owned()
+                });
+            });
+        }
+        Ok(boxed(device))
     })
 }
 
 #[no_mangle]
 pub extern "C" fn xm2v_device_release(dev: *mut Device) {
     release(dev);
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_device_recovery_generation(dev: *const Device) -> u64 {
+    guard(u64::MAX, || Ok(get(dev)?.recovery_generation()))
 }
 
 #[no_mangle]
@@ -381,6 +481,22 @@ pub extern "C" fn xm2v_device_name(dev: *const Device, out: *mut c_char, size: u
 #[no_mangle]
 pub extern "C" fn xm2v_device_max_buffer_length(dev: *const Device) -> u64 {
     guard(0, || Ok(get(dev)?.properties().max_buffer_length))
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_device_max_viewports(dev: *const Device) -> u32 {
+    use metal2vulkan::device::VkFeature;
+    guard(1, || {
+        let properties = get(dev)?.properties();
+        let description = &properties.description;
+        let indexed = description.has(VkFeature::ShaderOutputViewportIndex)
+            || description.has(VkFeature::GeometryShader);
+        Ok(if description.has(VkFeature::MultiViewport) && indexed {
+            properties.max_viewports.clamp(1, XM2V_MAX_VIEWPORTS as u32)
+        } else {
+            1
+        })
+    })
 }
 
 #[no_mangle]
@@ -521,6 +637,159 @@ pub extern "C" fn xm2v_buffer_new_no_copy_dealloc(
         let buf = unsafe { dev.new_buffer_with_bytes_no_copy(hm, length, opts, dealloc) }
             .map_err(|e| format!("new_buffer_no_copy: {e:?}"))?;
         Ok(boxed(buf))
+    })
+}
+
+pub type Xm2vHostCopyAccessFn = extern "C" fn(*mut c_void, bool) -> bool;
+pub type Xm2vHostCopyRevisionFn = extern "C" fn(*mut c_void) -> u64;
+pub type Xm2vHostCopyReleaseFn = extern "C" fn(*mut c_void);
+
+struct SurfaceAccess {
+    context: usize,
+    begin: Option<Xm2vHostCopyAccessFn>,
+    end: Option<Xm2vHostCopyAccessFn>,
+    revision: Option<Xm2vHostCopyRevisionFn>,
+    release: Option<Xm2vHostCopyReleaseFn>,
+}
+
+impl CopiedHostAccess for SurfaceAccess {
+    fn begin(&self, write: bool) -> bool {
+        self.begin.is_some_and(|call| call(self.context as *mut c_void, write))
+    }
+
+    fn end(&self, write: bool) -> bool {
+        self.end.is_some_and(|call| call(self.context as *mut c_void, write))
+    }
+
+    fn source_revision(&self) -> Option<u64> {
+        self.revision.map(|call| call(self.context as *mut c_void))
+    }
+}
+
+impl Drop for SurfaceAccess {
+    fn drop(&mut self) {
+        if let Some(release) = self.release.filter(|_| self.context != 0) {
+            release(self.context as *mut c_void);
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_buffer_new_seeded_host_copy(
+    dev: *mut Device,
+    ptr: *mut c_void,
+    length: u64,
+    resource_options: u64,
+    begin: Option<Xm2vHostCopyAccessFn>,
+    end: Option<Xm2vHostCopyAccessFn>,
+    release: Option<Xm2vHostCopyReleaseFn>,
+    context: *mut c_void,
+) -> *mut Buffer {
+
+    new_seeded_host_copy(dev, ptr, length, resource_options, begin, end, release, context, false, None)
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_buffer_new_seeded_retained_host_copy(
+    dev: *mut Device,
+    ptr: *mut c_void,
+    length: u64,
+    resource_options: u64,
+    begin: Option<Xm2vHostCopyAccessFn>,
+    end: Option<Xm2vHostCopyAccessFn>,
+    release: Option<Xm2vHostCopyReleaseFn>,
+    context: *mut c_void,
+) -> *mut Buffer {
+
+    new_seeded_host_copy(dev, ptr, length, resource_options, begin, end, release, context, true, None)
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_buffer_new_versioned_retained_host_copy(
+    dev: *mut Device,
+    ptr: *mut c_void,
+    length: u64,
+    resource_options: u64,
+    begin: Option<Xm2vHostCopyAccessFn>,
+    end: Option<Xm2vHostCopyAccessFn>,
+    revision: Option<Xm2vHostCopyRevisionFn>,
+    release: Option<Xm2vHostCopyReleaseFn>,
+    context: *mut c_void,
+) -> *mut Buffer {
+    new_seeded_host_copy(dev, ptr, length, resource_options, begin, end, release, context, true, revision)
+}
+
+fn new_seeded_host_copy(
+    dev: *mut Device,
+    ptr: *mut c_void,
+    length: u64,
+    resource_options: u64,
+    begin: Option<Xm2vHostCopyAccessFn>,
+    end: Option<Xm2vHostCopyAccessFn>,
+    release: Option<Xm2vHostCopyReleaseFn>,
+    context: *mut c_void,
+    retained: bool,
+    revision: Option<Xm2vHostCopyRevisionFn>,
+) -> *mut Buffer {
+    let access = Arc::new(SurfaceAccess { context: context as usize, begin, end, revision, release });
+    guard(std::ptr::null_mut(), || {
+        if context.is_null() || begin.is_none() || end.is_none() || release.is_none() {
+            return Err("seeded host copy requires an owned context and access callbacks".to_string());
+        }
+        let dev = get(dev)?;
+        let opts = raw_opts(resource_options)?;
+        let nn = NonNull::new(ptr.cast::<u8>()).ok_or_else(|| "null ptr".to_string())?;
+        let memory = unsafe { HostMemory::new(nn) };
+        let memory = if retained {
+            // SAFETY: the retained entry point requires a stable, live mapping
+            // owned by context, including throughout every successful bracket.
+            unsafe { memory.with_retained_copied_access(access) }
+        } else {
+            memory.with_copied_access(access)
+        };
+        let buffer = unsafe { dev.new_buffer_with_bytes_no_copy(memory, length, opts, None) }
+            .map_err(|e| format!("new_buffer_seeded_host_copy: {e:?}"))?;
+        Ok(boxed(buffer))
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_buffer_iosurface_plane_has_policy_shadow(
+    buf: *mut Buffer,
+    desc: *const Xm2vTextureDesc,
+    offset: u64,
+    pitch: u64,
+    planar: bool,
+) -> bool {
+    guard(false, || {
+        use metal2vulkan_runtime::{TexturePlacement, TextureShadowReason};
+        let buf = get(buf)?;
+        let descriptor = build_texture_descriptor(get(desc)?)?;
+        let plane = IoSurfacePlane::new(offset, pitch, planar);
+        let placement = buf.texture_placement_with_iosurface_plane(&descriptor, plane)
+            .map_err(|error| format!("iosurface plane placement: {error:?}"))?;
+        if !matches!(placement, TexturePlacement::Shadow(TextureShadowReason::Policy)) {
+            return Err(format!("expected policy shadow for IOSurface plane, got {placement:?}"));
+        }
+        Ok(true)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_buffer_new_iosurface_plane(
+    buf: *mut Buffer,
+    desc: *const Xm2vTextureDesc,
+    offset: u64,
+    pitch: u64,
+    planar: bool,
+) -> *mut Texture {
+    guard(std::ptr::null_mut(), || {
+        let buf = get(buf)?;
+        let descriptor = build_texture_descriptor(get(desc)?)?;
+        let plane = IoSurfacePlane::new(offset, pitch, planar);
+        let texture = buf.new_texture_with_iosurface_plane(&descriptor, plane)
+            .map_err(|e| format!("buffer.new_iosurface_plane: {e:?}"))?;
+        Ok(boxed(texture))
     })
 }
 
@@ -688,6 +957,43 @@ pub extern "C" fn xm2v_texture_new_view(
                 slice_start..slice_start.saturating_add(slice_len),
             )
             .map_err(|e| format!("new_texture_view: {e:?}"))?;
+        Ok(boxed(view))
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_texture_new_view_with_swizzle(
+    tex: *mut Texture,
+    pixel_format: u64,
+    texture_type: u64,
+    level_start: u64,
+    level_len: u64,
+    slice_start: u64,
+    slice_len: u64,
+    red: u64,
+    green: u64,
+    blue: u64,
+    alpha: u64,
+) -> *mut Texture {
+    guard(std::ptr::null_mut(), || {
+        let swizzle = TextureSwizzleChannels::new(
+            raw_enum::<TextureSwizzle>(red, "TextureSwizzle red")?,
+            raw_enum::<TextureSwizzle>(green, "TextureSwizzle green")?,
+            raw_enum::<TextureSwizzle>(blue, "TextureSwizzle blue")?,
+            raw_enum::<TextureSwizzle>(alpha, "TextureSwizzle alpha")?,
+        );
+        let tex = get(tex)?;
+        let pf: PixelFormat = raw_enum(pixel_format, "PixelFormat")?;
+        let tt: TextureType = raw_enum(texture_type, "TextureType")?;
+        let view = tex
+            .new_texture_view_with_swizzle(
+                pf,
+                tt,
+                level_start..level_start.saturating_add(level_len),
+                slice_start..slice_start.saturating_add(slice_len),
+                swizzle,
+            )
+            .map_err(|e| format!("new_texture_view_with_swizzle: {e:?}"))?;
         Ok(boxed(view))
     })
 }
@@ -1502,6 +1808,59 @@ pub extern "C" fn xm2v_command_buffer_commit(cb: *mut CommandBuffer) -> bool {
     })
 }
 
+type ScheduledCallback = extern "C" fn(*mut c_void);
+
+struct ScheduledHandlerContext {
+    address: usize,
+    release: Option<ScheduledCallback>,
+}
+
+impl ScheduledHandlerContext {
+    fn invoke(self, callback: ScheduledCallback) {
+        callback(self.address as *mut c_void);
+    }
+}
+
+impl Drop for ScheduledHandlerContext {
+    fn drop(&mut self) {
+        if let Some(release) = self.release {
+            release(self.address as *mut c_void);
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_command_buffer_add_scheduled_handler(
+    cb: *const CommandBuffer,
+    callback: Option<ScheduledCallback>,
+    context: *mut c_void,
+    release: Option<ScheduledCallback>,
+) -> bool {
+    // Take ownership before validating the handle or the callback. The native
+    // command buffer may drop a scheduled callback without running it.
+    let context = ScheduledHandlerContext {
+        address: context as usize,
+        release,
+    };
+    guard(false, move || {
+        let callback = callback.ok_or_else(|| "missing scheduled callback".to_owned())?;
+        get(cb)?
+            .add_scheduled_handler(Box::new(move |_| context.invoke(callback)))
+            .map_err(|e| format!("add_scheduled_handler: {e:?}"))?;
+        Ok(true)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_command_buffer_wait_until_scheduled(cb: *const CommandBuffer) -> bool {
+    guard(false, || {
+        let cb = get(cb)?;
+        cb.wait_until_scheduled()
+            .map_err(|e| format!("wait_until_scheduled: {e:?}"))?;
+        Ok(cb.status() != CommandBufferStatus::Error)
+    })
+}
+
 #[no_mangle]
 pub extern "C" fn xm2v_command_buffer_wait_until_completed(
     cb: *mut CommandBuffer,
@@ -1532,6 +1891,38 @@ pub extern "C" fn xm2v_command_buffer_status(cb: *const CommandBuffer) -> u32 {
             _ => 5,
         })
     })
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_command_buffer_keep_failed_external_backing(
+    cb: *const CommandBuffer,
+    context: *mut c_void,
+    release: Option<Xm2vHostCopyReleaseFn>,
+) {
+    let Some(release) = release else {
+        return;
+    };
+    if context.is_null() {
+        return;
+    }
+    // Own the reference before checking the command handle, including on panic.
+    struct RetainedBacking(usize, Xm2vHostCopyReleaseFn);
+    impl Drop for RetainedBacking {
+        fn drop(&mut self) {
+            (self.1)(self.0 as *mut c_void);
+        }
+    }
+    let identity = context as usize;
+    let backing = Box::new(RetainedBacking(identity, release));
+    guard((), move || {
+        get(cb)?.keep_failed_external_backing(identity, backing);
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_command_buffer_error_code(cb: *const CommandBuffer) -> u64 {
+    guard(0, || Ok(get(cb)?.error().map_or(0, |error| error.metal_code())))
 }
 
 #[no_mangle]
@@ -1859,10 +2250,26 @@ pub extern "C" fn xm2v_render_encoder_new(
     cb: *mut CommandBuffer,
     desc: *const Xm2vRenderPassDesc,
 ) -> *mut RenderCommandEncoder {
+    xm2v_render_encoder_new_with_target(cb, desc, 0, 0, 0, 0)
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_render_encoder_new_with_target(
+    cb: *mut CommandBuffer,
+    desc: *const Xm2vRenderPassDesc,
+    width: u64,
+    height: u64,
+    layers: u64,
+    default_samples: u64,
+) -> *mut RenderCommandEncoder {
     guard(std::ptr::null_mut(), || {
         let cb = get(cb)?;
         let d = get(desc)?;
         let mut rpd = RenderPassDescriptor::new();
+        rpd.render_target_width = width;
+        rpd.render_target_height = height;
+        rpd.render_target_array_length = layers;
+        rpd.default_raster_sample_count = default_samples;
         let count = (d.color_attachment_count as usize).min(8);
         for i in 0..count {
             let ca = &d.color_attachments[i];
@@ -1888,9 +2295,24 @@ pub extern "C" fn xm2v_render_encoder_new(
             rpd.stencil_attachment.store_action = raw_store(d.stencil_store_action)?;
             rpd.stencil_attachment.clear_stencil = d.clear_stencil;
         }
-        let enc = cb
-            .render_command_encoder(&rpd)
-            .map_err(|e| format!("render_command_encoder: {e:?}"))?;
+        let enc = cb.render_command_encoder(&rpd).map_err(|error| {
+            let report = format!("render_command_encoder: {error:?}");
+            #[cfg(target_os = "macos")]
+            {
+                use std::sync::atomic::{AtomicU32, Ordering};
+                static REPORTS: AtomicU32 = AtomicU32::new(0);
+                let n = REPORTS.fetch_add(1, Ordering::Relaxed);
+                if n < 8 {
+                    let first = &d.color_attachments[0];
+                    metal2vulkan_runtime::yudi_diagnostics::emit(|| format!(
+                        "event=render_rejected seq={n} color0={} level={} slice={} load={} store={} depth={} stencil={} error={error:?}",
+                        !first.texture.is_null(), first.level, first.slice, first.load_action,
+                        first.store_action, !d.depth_texture.is_null(), !d.stencil_texture.is_null()
+                    ));
+                }
+            }
+            report
+        })?;
         Ok(boxed(enc))
     })
 }
@@ -1918,6 +2340,45 @@ pub extern "C" fn xm2v_render_encoder_set_depth_stencil(
         get_mut(enc)?
             .set_depth_stencil_state(s)
             .map_err(|e| format!("set_depth_stencil_state: {e:?}"))?;
+        Ok(true)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_render_encoder_set_color_store_action(
+    enc: *mut RenderCommandEncoder,
+    action: u64, index: u32,
+) -> bool {
+    guard(false, || {
+        get_mut(enc)?
+            .set_color_store_action(raw_store(action)?, index)
+            .map_err(|e| format!("set_color_store_action: {e:?}"))?;
+        Ok(true)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_render_encoder_set_depth_store_action(
+    enc: *mut RenderCommandEncoder,
+    action: u64,
+) -> bool {
+    guard(false, || {
+        get_mut(enc)?
+            .set_depth_store_action(raw_store(action)?)
+            .map_err(|e| format!("set_depth_store_action: {e:?}"))?;
+        Ok(true)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_render_encoder_set_stencil_store_action(
+    enc: *mut RenderCommandEncoder,
+    action: u64,
+) -> bool {
+    guard(false, || {
+        get_mut(enc)?
+            .set_stencil_store_action(raw_store(action)?)
+            .map_err(|e| format!("set_stencil_store_action: {e:?}"))?;
         Ok(true)
     })
 }
@@ -1990,6 +2451,78 @@ pub extern "C" fn xm2v_render_encoder_set_scissor(
                 height: h,
             })
             .map_err(|e| format!("set_scissor_rect: {e:?}"))?;
+        Ok(true)
+    })
+}
+
+// The active Metal runtime accepts up to 16 viewport indices.
+const XM2V_MAX_VIEWPORTS: usize = 16;
+
+#[repr(C)]
+pub struct Xm2vViewport {
+    pub origin_x: f64,
+    pub origin_y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub znear: f64,
+    pub zfar: f64,
+}
+
+#[repr(C)]
+pub struct Xm2vScissorRect {
+    pub x: u64,
+    pub y: u64,
+    pub width: u64,
+    pub height: u64,
+}
+
+// The C caller supplies a contiguous array of `count` initialized records.
+unsafe fn viewport_array<'a, T>(values: *const T, count: usize) -> Result<&'a [T], String> {
+    if !(1..=XM2V_MAX_VIEWPORTS).contains(&count) || values.is_null() || !values.is_aligned() {
+        return Err(format!("invalid viewport/scissor array (count={count})"));
+    }
+    Ok(unsafe { std::slice::from_raw_parts(values, count) })
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_render_encoder_set_viewports(
+    enc: *mut RenderCommandEncoder,
+    viewports: *const Xm2vViewport,
+    count: usize,
+) -> bool {
+    guard(false, || {
+        let converted: Vec<_> = unsafe { viewport_array(viewports, count) }?
+            .iter()
+            .map(|viewport| Viewport {
+                origin_x: viewport.origin_x,
+                origin_y: viewport.origin_y,
+                width: viewport.width,
+                height: viewport.height,
+                znear: viewport.znear,
+                zfar: viewport.zfar,
+            })
+            .collect();
+        get_mut(enc)?
+            .set_viewports(&converted)
+            .map_err(|error| format!("set_viewports: {error:?}"))?;
+        Ok(true)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_render_encoder_set_scissor_rects(
+    enc: *mut RenderCommandEncoder,
+    rects: *const Xm2vScissorRect,
+    count: usize,
+) -> bool {
+    guard(false, || {
+        let converted: Vec<_> = unsafe { viewport_array(rects, count) }?
+            .iter()
+            .map(|rect| ScissorRect::new(rect.x, rect.y, rect.width, rect.height))
+            .collect();
+        get_mut(enc)?
+            .set_scissor_rects(&converted)
+            .map_err(|error| format!("set_scissor_rects: {error:?}"))?;
         Ok(true)
     })
 }
@@ -2271,6 +2804,67 @@ pub extern "C" fn xm2v_render_encoder_draw_indexed_primitives(
                 base_instance as u32,
             )
             .map_err(|e| format!("draw_indexed_primitives: {e:?}"))?;
+        Ok(true)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_render_encoder_memory_barrier_scope(
+    enc: *mut RenderCommandEncoder,
+    scope: u64,
+    after_stages: u64,
+    before_stages: u64,
+) -> bool {
+    guard(false, || {
+        let scope = raw_enum::<BarrierScope>(scope, "BarrierScope")?;
+        let after = raw_enum::<RenderStages>(after_stages, "RenderStages")?;
+        let before = raw_enum::<RenderStages>(before_stages, "RenderStages")?;
+        get_mut(enc)?.memory_barrier_with_scope(scope, after, before);
+        Ok(true)
+    })
+}
+
+#[repr(C)]
+pub struct Xm2vRenderBarrierResource {
+    pub buffer: *const Buffer,
+    pub texture: *const Texture,
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_render_encoder_memory_barrier_resources(
+    enc: *mut RenderCommandEncoder,
+    resources: *const Xm2vRenderBarrierResource,
+    count: usize,
+    after_stages: u64,
+    before_stages: u64,
+) -> bool {
+    guard(false, || {
+        let after = raw_enum::<RenderStages>(after_stages, "RenderStages")?;
+        let before = raw_enum::<RenderStages>(before_stages, "RenderStages")?;
+        let enc = get_mut(enc)?;
+        if count == 0 {
+            return Ok(true);
+        }
+        if resources.is_null()
+            || !resources.is_aligned()
+            || count > isize::MAX as usize / std::mem::size_of::<Xm2vRenderBarrierResource>()
+        {
+            return Err("invalid render barrier resource array".into());
+        }
+
+        // The caller supplies initialized entries for the duration of this call.
+        let resources = unsafe { std::slice::from_raw_parts(resources, count) };
+        let mut refs = Vec::with_capacity(count);
+        for resource in resources {
+            let resource = match (resource.buffer.is_null(), resource.texture.is_null()) {
+                (false, true) => ResourceRef::Buffer(get(resource.buffer)?),
+                (true, false) => ResourceRef::Texture(get(resource.texture)?),
+                _ => return Err("render barrier requires one buffer or texture per entry".into()),
+            };
+            refs.push(resource);
+        }
+        enc.memory_barrier_with_resources(&refs, after, before)
+            .map_err(|e| format!("render memory_barrier_with_resources: {e:?}"))?;
         Ok(true)
     })
 }
@@ -2664,3 +3258,5 @@ pub extern "C" fn xm2v_fence_new(dev: *mut Device) -> *mut Fence {
 pub extern "C" fn xm2v_fence_release(f: *mut Fence) {
     release(f);
 }
+
+mod xnu_scanout;

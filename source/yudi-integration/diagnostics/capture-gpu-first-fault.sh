@@ -1,0 +1,288 @@
+#!/system/bin/sh
+set -eu
+
+# Run on the Android host as root. The active workload stays with its runner.
+# collect RUN_ID SESSION_TAG TIME_LIMIT_SECONDS
+# phase RUN_ID LABEL active|idle
+# note RUN_ID TEXT
+# guest-fault RUN_ID TEXT
+# pixels RUN_ID preflight|incident|sample LABEL
+# stop RUN_ID
+root=/data/local/tmp/xnu-native-e2e-test
+pixel_collector=$(dirname "$0")/capture-gpu-first-frame.sh
+instances=/sys/kernel/tracing/instances
+kgsl=/sys/class/kgsl/kgsl-3d0
+pool=/sys/module/yudi_dma16/parameters
+
+die() { printf '%s\n' "$*" >&2; exit 1; }
+identifier() {
+    case "$1" in ''|-*|*[!a-zA-Z0-9_-]*) die "Invalid identifier: $1";; esac
+}
+uptime_now() { cut -d ' ' -f 1 /proc/uptime; }
+
+[ "$#" -ge 2 ] || die "Usage: $0 collect|phase|note|guest-fault|pixels|stop RUN_ID ..."
+mode=$1
+id=$2
+identifier "$id"
+out=$root/first-fault/$id
+trace=$instances/yudi-first-fault-$id
+shift 2
+
+case "$mode" in
+phase)
+    [ "$#" -eq 2 ] || die 'Expected LABEL active|idle'
+    identifier "$1"
+    case "$2" in active|idle) ;; *) die 'Expected active or idle';; esac
+    [ -f "$out/ready" ] && [ ! -f "$out/finished" ] || die 'Collector is not running'
+    printf 'phase=%s expect_frames=%s\n' "$1" "$2" > "$trace/trace_marker"
+    printf '%s %s\n' "$1" "$2" > "$out/phase.next"
+    mv "$out/phase.next" "$out/phase"
+    exit
+    ;;
+note|guest-fault)
+    [ "$#" -eq 1 ] || die 'Expected a single event string'
+    [ -f "$out/ready" ] && [ ! -f "$out/finished" ] || die 'Collector is not running'
+    stamp=$(uptime_now)
+    printf '%s %s %s\n' "$stamp" "$mode" "$1" >> "$out/guest-events.log"
+    printf '%s %s\n' "$mode" "$1" > "$trace/trace_marker"
+    if [ "$mode" = guest-fault ] && (set -C; printf '%s\n' "$stamp" > "$out/guest-fault") 2>/dev/null; then
+        if [ -r "$pixel_collector" ]; then
+            nohup sh "$pixel_collector" "$out" first-frame > "$out/first-frame.launch.log" 2>&1 < /dev/null &
+        fi
+    fi
+    exit
+    ;;
+pixels)
+    case "${1:-}" in
+    preflight|incident)
+        [ "$#" -eq 1 ] || die 'Expected preflight or incident'
+        case "$1" in preflight) kind=pixel-preflight ;; incident) kind=first-frame ;; esac
+        ;;
+    sample)
+        [ "$#" -eq 2 ] || die 'Expected sample LABEL'
+        identifier "$2"
+        kind=pixel-sample-$2
+        ;;
+    *) die 'Expected preflight|incident|sample LABEL' ;;
+    esac
+    [ -f "$out/ready" ] && [ ! -f "$out/finished" ] || die 'Collector is not running'
+    [ -r "$pixel_collector" ] || die 'Pixel collector unavailable'
+    if [ "$kind" = first-frame ]; then
+        [ -f "$out/guest-fault" ] || [ -f "$out/incident" ] || die 'No incident reported'
+    fi
+    sh "$pixel_collector" "$out" "$kind"
+    cat "$out/$kind/status.log"
+    exit
+    ;;
+stop)
+    [ "$#" -eq 0 ] || die 'Unexpected stop arguments'
+    [ -f "$out/ready" ] || die 'Collector was not armed'
+    touch "$out/stop"
+    exit
+    ;;
+collect) ;;
+*) die "Unknown mode: $mode";;
+esac
+
+[ "$#" -eq 2 ] || die 'Expected SESSION_TAG TIME_LIMIT_SECONDS'
+identifier "$1"
+duration=$2
+case "$duration" in ''|*[!0-9]*) die 'Expected numeric time limit';; esac
+[ "$duration" -ge 2 ] && [ "$duration" -le 3600 ] || die 'Time limit must be between 2 and 3600 seconds'
+session=$root/visible-ab/$1
+faultcount=$kgsl/snapshot/faultcount
+
+proc_start() {
+    # The name field may contain spaces and parentheses.
+    sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | cut -d ' ' -f 20
+}
+fd_count() { ls -1 "/proc/$1/fd" 2>/dev/null | wc -l; }
+deadline_after() { awk -v t="$(uptime_now)" -v seconds="$1" 'BEGIN { print int(t + seconds) }'; }
+whole_uptime() { cut -d . -f 1 /proc/uptime; }
+
+host=$(cat "$session.host.pid")
+bridge=$(cat "$session.bridge.pid")
+case "$host:$bridge" in *[!0-9:]*|:*|*:) die 'Invalid host or bridge PID';; esac
+host_start=$(proc_start "$host")
+bridge_start=$(proc_start "$bridge")
+[ -n "$host_start" ] && [ -n "$bridge_start" ] || die 'Current host and bridge processes are required'
+[ -r "$faultcount" ] && [ -r "$session.frames.csv" ] && [ -r "$session.host.log" ] || die 'Missing host telemetry'
+mkdir -p "$root/first-fault"
+mkdir "$out" || die "Run ID already used: $id"
+mkdir "$trace" || die "Could not create trace instance: $trace"
+
+finish() {
+    printf '0\n' > "$trace/tracing_on"
+    cat "$trace/trace" > "$out/kgsl.trace"
+    for stats in "$trace"/per_cpu/cpu*/stats; do
+        [ -r "$stats" ] || continue
+        printf '%s\n' "${stats%/stats}"
+        cat "$stats"
+    done > "$out/percpu.log"
+    dmesg | tail -n 750 > "$out/kernel.tail"
+    tail -n 800 "$session.host.log" > "$out/host.tail"
+    tail -n 250 "$session.bridge.log" > "$out/bridge.tail"
+    tail -n 500 "$session.frames.csv" > "$out/frames.tail.csv"
+    logcat -b main -b system -d -t 700 -s MiuiSentinel:D MiuiSentinelService:D > "$out/sentinel.tail" 2>&1 || true
+    printf '%s\n' "$(uptime_now)" > "$out/finished"
+    # Prevent abandoned trace instances from holding kernel memory.
+    rmdir "$trace"
+}
+
+printf '0\n' > "$trace/tracing_on"
+trap 'printf "0\n" > "$trace/tracing_on" 2>/dev/null || true' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+printf '4096\n' > "$trace/buffer_size_kb"
+printf 'boot\n' > "$trace/trace_clock"
+printf '1\n' > "$trace/options/overwrite"
+printf 'idle idle\n' > "$out/phase"
+
+event() {
+    path=$trace/events/$1/$2
+    if [ ! -r "$path/format" ]; then
+        printf 'missing %s/%s\n' "$1" "$2" >> "$out/probes.log"
+        return 1
+    fi
+    if [ "$#" -eq 3 ] && ! printf '%s\n' "$3" > "$path/filter"; then
+        printf 'invalid filter %s/%s %s\n' "$1" "$2" "$3" >> "$out/probes.log"
+        return 1
+    fi
+    printf '1\n' > "$path/enable"
+    printf 'enabled %s/%s %s\n' "$1" "$2" "${3:-}" >> "$out/probes.log"
+}
+for name in kgsl_issueibcmds adreno_cmdbatch_submitted adreno_cmdbatch_retired adreno_cmdbatch_fault adreno_gpu_fault kgsl_mmu_pagefault adreno_preempt_trigger adreno_preempt_done; do
+    event kgsl "$name" || die "Required KGSL tracepoint unavailable: $name"
+done
+for name in kgsl_context_create kgsl_context_destroy adreno_cmdbatch_recovery kgsl_pwr_set_state kgsl_pwrlevel; do
+    event kgsl "$name" || true
+done
+event kgsl kgsl_gen7_irq_status 'status & 294781696' || true
+event kgsl kgsl_regwrite 'offset == 0x8a0' || true
+irq=$(awk '/kgsl_3d0_irq/ { sub(/:$/, "", $1); print $1; exit }' /proc/interrupts)
+if [ -n "$irq" ]; then
+    event irq irq_handler_entry "irq == $irq" || true
+    event irq irq_handler_exit "irq == $irq" || true
+else
+    printf 'missing kgsl_3d0_irq in /proc/interrupts\n' >> "$out/probes.log"
+fi
+event signal signal_generate "sig == 9 && (pid == $host || pid == $bridge)" || true
+event sched sched_process_exit "pid == $host || pid == $bridge" || true
+event oom mark_victim || true
+
+# These low-rate histograms expose faults before a KGSL snapshot updates.
+watch_fault_event() {
+    local path=$trace/events/kgsl/$1
+    if [ -r "$path/hist" ] && printf 'hist:keys=common_pid\n' > "$path/trigger"; then
+        printf 'enabled immediate fault counter kgsl/%s\n' "$1" >> "$out/probes.log"
+    else
+        printf 'missing immediate fault counter kgsl/%s\n' "$1" >> "$out/probes.log"
+    fi
+}
+fault_hits() {
+    local path=$trace/events/kgsl/$1/hist
+    [ -r "$path" ] || return 0
+    awk '$1 == "Hits:" { print $2; exit }' "$path"
+}
+watch_fault_event kgsl_mmu_pagefault
+watch_fault_event adreno_gpu_fault
+
+# Snapshot support is optional. One event owns the immediate pre-fault copy
+# while the live ring retains later recovery and possible IOMMU events.
+if [ -r "$trace/snapshot" ] &&
+   printf 'snapshot:1\n' > "$trace/events/kgsl/adreno_gpu_fault/trigger"; then
+    printf 'enabled first KGSL fault snapshot\n' >> "$out/probes.log"
+else
+    printf 'missing kernel snapshot; live ring kept until userspace observes fault\n' >> "$out/probes.log"
+fi
+
+baseline=$(cat "$faultcount")
+host_log_size=$(stat -c %s "$session.host.log")
+{
+    printf 'session=%s host=%s host_start=%s bridge=%s bridge_start=%s faults=%s\n' "$session" "$host" "$host_start" "$bridge" "$bridge_start" "$baseline"
+    printf 'uptime=%s host_log_offset=%s\n' "$(uptime_now)" "$host_log_size"
+    cat /proc/sys/kernel/random/boot_id "$trace/trace_clock"
+    date +%s
+} > "$out/baseline.log"
+printf '%s\n' "$session" "$bridge" "$bridge_start" > "$out/frame-source"
+if [ -r "$pixel_collector" ]; then
+    printf 'enabled first-frame capture helper, use pixels preflight to check source\n' >> "$out/probes.log"
+else
+    printf 'missing first-frame capture helper\n' >> "$out/probes.log"
+fi
+printf '1\n' > "$trace/tracing_on"
+printf 'first_fault_collector_ready %s\n' "$id" > "$trace/trace_marker"
+touch "$out/ready"
+
+deadline=$(deadline_after "$duration")
+phase=''
+last_frame=''
+last_progress=$(whole_uptime)
+reason=''
+high_fd=0
+while [ "$(whole_uptime)" -lt "$deadline" ] && [ ! -f "$out/stop" ]; do
+    stamp=$(uptime_now)
+    tick=${stamp%%.*}
+    configured_phase=$(cat "$out/phase")
+    frame=$(tail -n 1 "$session.frames.csv")
+    serial=$(printf '%s\n' "$frame" | cut -d , -f 2)
+    if [ "$phase" != "$configured_phase" ] || [ "$serial" != "$last_frame" ]; then
+        phase=$configured_phase
+        last_frame=$serial
+        last_progress=$tick
+    fi
+    faults=$(cat "$faultcount")
+    fds=$(fd_count "$host")
+    available=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
+    printf '%s phase="%s" faults=%s fd=%s available_kib=%s frame=%s\n' "$stamp" "$phase" "$faults" "$fds" "$available" "$frame" >> "$out/samples.log"
+    for kind in pool_stats scanout_pool_stats video_pool_stats; do
+        [ -r "$pool/$kind" ] || continue
+        printf '%s %s %s\n' "$stamp" "$kind" "$(cat "$pool/$kind")" >> "$out/pools.log"
+    done
+    if [ "$fds" -ge 4500 ] && [ "$high_fd" -eq 0 ]; then
+        high_fd=1
+        printf 'host_fd_high pid=%s count=%s\n' "$host" "$fds" > "$trace/trace_marker"
+        ls -l "/proc/$host/fd" > "$out/fd-high.log" 2>&1 || true
+    fi
+    if [ "$(fault_hits kgsl_mmu_pagefault)" -gt 0 ]; then
+        reason=iommu_fault
+    elif [ "$faults" != "$baseline" ] || [ "$(fault_hits adreno_gpu_fault)" -gt 0 ]; then
+        reason=kgsl_fault
+    elif [ "$(proc_start "$host")" != "$host_start" ]; then
+        reason=host_exited
+    elif [ "$(proc_start "$bridge")" != "$bridge_start" ]; then
+        reason=bridge_exited
+    elif [ -f "$out/guest-fault" ]; then
+        reason=guest_reported_fault
+    elif [ "${phase##* }" = active ] && [ "$((tick - last_progress))" -ge 8 ]; then
+        reason=presentation_stalled
+    elif [ "$(cat "$trace/tracing_on")" -ne 1 ]; then
+        reason=unexpected_trace_stop
+    fi
+    [ -z "$reason" ] || break
+    sleep 1
+done
+
+if [ -n "$reason" ]; then
+    printf '%s %s\n' "$(uptime_now)" "$reason" > "$out/incident"
+    printf 'first_fault_observed %s\n' "$reason" > "$trace/trace_marker"
+    if [ -r "$trace/snapshot" ]; then
+        cat "$trace/snapshot" > "$out/kgsl.snapshot"
+    fi
+    if [ -r "$pixel_collector" ]; then
+        nohup sh "$pixel_collector" "$out" first-frame >> "$out/first-frame.launch.log" 2>&1 < /dev/null &
+    fi
+    sleep 2
+    if [ -r "$pixel_collector" ]; then
+        for n in $(seq 1 80); do
+            [ ! -e "$out/first-frame/finished" ] || break
+            sleep .25
+        done
+        if [ ! -e "$out/first-frame/finished" ]; then
+            printf 'incomplete first-frame capture at collector finish\n' >> "$out/probes.log"
+        fi
+    fi
+fi
+finish
+trap - EXIT
+printf '%s\n' "$out"
