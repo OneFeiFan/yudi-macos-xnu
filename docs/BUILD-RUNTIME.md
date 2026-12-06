@@ -32,10 +32,14 @@ bash tools/build-host-display.sh out/upstream/anland out/upstream/virglrenderer 
 
 ## 已恢复的宿主接口
 
-守护进程现在直接编译 [display_gpu.c](../source/graphics/display-bridge/display_gpu.c)。实机 Adreno 725 用一块独立 DMA-BUF 写入四种颜色，10,240 个像素全部匹配，完成栅栏已触发，导入的图像已释放。此测试只覆盖宿主端。
+守护进程现在直接编译 [display_gpu.c](../source/graphics/display-bridge/display_gpu.c)。实机 Adreno 725 用一块独立 DMA-BUF 写入四种颜色，10,240 个像素全部匹配，完成栅栏已触发，导入的图像已释放。完成这项宿主测试后，在 ARM64 Debian 13 上从 GitHub 重新克隆提交 `5cb927d`，用公开配方编出全部四个文件。守护进程的 SHA-256 为 `d9bd3ee0c990529b549a9c5739f6c74fc6dc26c9efe22b027a650159fc25c24d`，与本轮实机启动的文件一致。
 
 可选的写入诊断接受当前客户端已登记的资源句柄（32 位），通过资源导出的 DMA-BUF 写入。旧版诊断发送页列表会收到参数错误。普通桌面呈现沿用共享帧路径。
 
 ## 访客启动条件
 
-工作盘只提供磁盘内容。设备启动器还需要版本配对的内核集合（`kc.bin`）、`trustcache.bin`、卷标识和访客图形组件。12 月 7 日从备份恢复了 50,000,000,000 字节的工作盘，候选 Android 内核进入系统，DMA16 与 scanout 模块加载成功。macOS 桌面的验收仍待完成。[安装与配套文件](INSTALL.md)
+工作盘只提供磁盘内容。设备启动器还需要版本配对的内核集合（`kc.bin`）、`trustcache.bin`、卷标识和访客图形组件。12 月 7 日从备份恢复了 50,000,000,000 字节的工作盘，候选 Android 内核进入系统，DMA16 与 scanout 模块加载成功。[安装与配套文件](INSTALL.md)
+
+用恢复工作盘启动 macOS 27.2（26B123）时，访客已运行到 loginwindow。WindowServer 加载盘内的 `XnuCpuMetal.bundle` 时报告 `have 'arm64', need 'arm64e'`，随后因找不到 Metal 设备退出。桥已建立共享池，收到的桌面内容帧为零。若遇到同一现象，先核对访客插件及其配套动态库的架构。只看到 loginwindow 进程不能确认桌面已显示。
+
+另在同一工作盘原样安装上游 v2026.12.5 的发布包。插件和四个动态库均含 `arm64e`，归档 SHA-256 与上游清单相符，访客内严格签名校验通过。WindowServer 加载时，内核仍报告 `library_validation_failure`，原因为 `mapping process is a platform binary, but mapped file is not`。显示桥收到的内容帧仍为零。在这一启动配置下，恢复桌面还需要一个符合 WindowServer 加载策略、并与 yudi 后端配套的访客图形包。[上游发布包与校验文件](https://github.com/AFK-surf/xnulinux/releases/tag/v2026.12.5)
