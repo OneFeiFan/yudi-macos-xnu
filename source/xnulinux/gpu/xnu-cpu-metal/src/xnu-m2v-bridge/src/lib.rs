@@ -32,7 +32,7 @@ use std::ffi::{c_char, c_void, CStr};
 use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 thread_local! {
@@ -3180,7 +3180,29 @@ pub extern "C" fn xm2v_blit_encoder_end(enc: *mut BlitCommandEncoder) -> bool {
 
 /* ---- Events & Fences ---- */
 
-static SHARED_EVENT_LISTENER: OnceLock<SharedEventListener> = OnceLock::new();
+static SHARED_EVENT_LISTENER: AtomicPtr<SharedEventListener> = AtomicPtr::new(std::ptr::null_mut());
+
+fn shared_event_listener() -> &'static SharedEventListener {
+    let existing = SHARED_EVENT_LISTENER.load(Ordering::Acquire);
+    if !existing.is_null() {
+        return unsafe { &*existing };
+    }
+
+    let candidate = Box::into_raw(Box::new(SharedEventListener::new()));
+    let listener = match SHARED_EVENT_LISTENER.compare_exchange(
+        std::ptr::null_mut(),
+        candidate,
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    ) {
+        Ok(_) => candidate,
+        Err(existing) => {
+            drop(unsafe { Box::from_raw(candidate) });
+            existing
+        }
+    };
+    unsafe { &*listener }
+}
 
 #[no_mangle]
 pub extern "C" fn xm2v_event_new(dev: *mut Device) -> *mut Event {
@@ -3264,7 +3286,7 @@ pub extern "C" fn xm2v_shared_event_notify(
     guard(false, || {
         let ev = get(ev)?;
         let cb = cb.ok_or_else(|| "null notify callback".to_string())?;
-        let listener = SHARED_EVENT_LISTENER.get_or_init(SharedEventListener::new);
+        let listener = shared_event_listener();
         let ctx_addr = ctx as usize;
         ev.notify_listener(
             listener,
