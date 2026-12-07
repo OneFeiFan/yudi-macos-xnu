@@ -44,7 +44,7 @@ if [[ $mode == components ]]; then
     archive="$work/xnu-m2v-bridge/target/arm64e-apple-darwin/release/libxnu_m2v.a"
     xcrun clang -arch arm64e -dynamiclib -Wl,-force_load,"$archive" -liconv -lSystem \
         -install_name @rpath/libxnu_m2v.dylib -o "$libs/libxnu_m2v.dylib"
-    lipo -verify_arch arm64e "$libs/libxnu_m2v.dylib"
+    lipo "$libs/libxnu_m2v.dylib" -verify_arch arm64e
 
     xcrun clang++ -arch arm64e -bundle -O2 -std=c++20 -fobjc-arc -isysroot "$SDKROOT" \
         -F"$SDKROOT/System/Library/PrivateFrameworks" -I"$thin" "$thin/XnuCpuMetalPlugin.mm" \
