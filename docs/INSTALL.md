@@ -14,7 +14,7 @@
 
 ## 1. 安装 yudi 专用 Android 内核
 
-**原厂 Android 内核无法直接启动这套 macOS。** 需要启用内置 `CONFIG_FKI=y` 的 yudi 5.10.272 构建，以及和该内核 ABI 匹配的 `xnu.ko`、`yudi_dma16.ko` 与原厂 `msm_kgsl.ko`。
+**原厂 Android 内核无法直接启动这套 macOS。** 需要启用内置 `CONFIG_FKI=y` 的 yudi 5.10.272 构建，以及和该内核 ABI 匹配的 `xnu.ko`、`yudi_dma16.ko`、`yudi_scanout.ko` 与原厂 `msm_kgsl.ko`。
 
 1. 在当前 Android 开启 USB 调试，用电脑核对设备并记录固件与当前活动槽位。
 
@@ -86,7 +86,7 @@ fastboot reboot
 
 | 组件 | 用途 |
 | --- | --- |
-| FKI 对应的 `xnu.ko`、`yudi_dma16.ko` 和匹配的原厂 KGSL | 在 Android 加载访客，提供共享缓冲和 GPU 接口。 |
+| FKI 对应的 `xnu.ko`、`yudi_dma16.ko`、`yudi_scanout.ko` 和匹配的原厂 KGSL | 在 Android 加载访客，提供共享缓冲和 GPU 接口。三个项目模块按 DMA16、scanout、writer 的顺序加载，构建入口见[运行组件教程](BUILD-RUNTIME.md)。 |
 | `kc.bin`、`trustcache.bin`、该工作盘的 APFS 卷标识 | 用对应 XNU 配方启动这份工作盘。启动器里的 UUID 必须从所用工作盘得到。 |
 | 装好配套 Metal2Vulkan、Turnip 等库的可写工作盘 | 为访客提供对应的图形组件。 |
 | Android 上的宿主 chroot、renderer、daemon、显示桥和启动脚本 | 建立宿主 GPU 服务和 Android 显示链路。Anland 与启动器应使用同一个配置的 socket。 |

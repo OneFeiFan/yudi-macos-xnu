@@ -61,7 +61,7 @@ Android 内核模块按上文的内核配方编译。顶层工作流没有把这
   set -eu
   contents=XnuCpuMetal.bundle/Contents
   for file in MacOS/XnuCpuMetal Frameworks/libxnu_m2v.dylib Frameworks/libvulkan.1.dylib Frameworks/libvulkan_virtio.dylib; do
-    lipo -verify_arch arm64e "$contents/$file"
+    lipo "$contents/$file" -verify_arch arm64e
   done
 )
 ```
