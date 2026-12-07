@@ -38,6 +38,10 @@
 #include <unordered_map>
 #include <vector>
 
+#if __has_feature(ptrauth_calls)
+#include <ptrauth.h>
+#endif
+
 #include "xnu_m2v.h"
 #include "XnuCpuMetalShim.h"
 #include "iosurface-writeback.h"
@@ -112,6 +116,18 @@ static uint64_t xcmConstantBytes(uint64_t type) {
 
 typedef void (^XcmCodeGenReply)(int32_t status, const void *reply, size_t length, const char *message);
 
+template <typename Function>
+static Function xcmLoadFunction(void *library, const char *name) {
+    void *symbol = library ? dlsym(library, name) : nullptr;
+    if (!symbol) return nullptr;
+#if __has_feature(ptrauth_calls)
+    return reinterpret_cast<Function>(
+        ptrauth_sign_unauthenticated(symbol, ptrauth_key_function_pointer, 0));
+#else
+    return reinterpret_cast<Function>(symbol);
+#endif
+}
+
 static void *xcmRunBlock(void *block) {
     @autoreleasepool { ((__bridge void (^)(void))block)(); }
     return nullptr;
@@ -175,10 +191,10 @@ static NSData *xcmCodeGenRequest(uint32_t type, const std::vector<uint8_t> &requ
                 lib = dlopen(path.c_str(), RTLD_NOW);
             }
         }
-        auto create = lib ? (void *(*)(const char *))dlsym(lib, "MTLCodeGenServiceCreate") : nullptr;
-        build = lib ? (void (*)(void *, void *, uint32_t, const void *, size_t, XcmCodeGenReply))
-                          dlsym(lib, "MTLCodeGenServiceBuildRequest")
-                    : nullptr;
+        using Create = void *(*)(const char *);
+        using Build = void (*)(void *, void *, uint32_t, const void *, size_t, XcmCodeGenReply);
+        auto create = xcmLoadFunction<Create>(lib, "MTLCodeGenServiceCreate");
+        build = xcmLoadFunction<Build>(lib, "MTLCodeGenServiceBuildRequest");
         service = (create && build) ? create("xnu-cpu-metal") : nullptr;
     });
     if (!service) {
