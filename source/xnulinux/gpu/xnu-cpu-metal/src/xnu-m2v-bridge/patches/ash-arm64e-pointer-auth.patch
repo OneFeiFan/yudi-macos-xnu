@@ -1,0 +1,135 @@
+diff --git a/src/device.rs b/src/device.rs
+index 0b24fee..e789b18 100644
+--- a/src/device.rs
++++ b/src/device.rs
+@@ -21,7 +21,10 @@ pub struct Device {
+ impl Device {
+     pub unsafe fn load(instance_fn: &crate::InstanceFnV1_0, device: vk::Device) -> Self {
+         Self::load_with(
+-            |name| mem::transmute((instance_fn.get_device_proc_addr)(device, name.as_ptr())),
++            |name| {
++                let address = (instance_fn.get_device_proc_addr)(device, name.as_ptr());
++                mem::transmute(crate::ptr_auth::strip_authentication(address))
++            },
+             device,
+         )
+     }
+diff --git a/src/entry.rs b/src/entry.rs
+index 3a26b18..32ee4ac 100644
+--- a/src/entry.rs
++++ b/src/entry.rs
+@@ -160,10 +160,8 @@ impl Entry {
+     /// by Vulkan 1.0, which must remain valid for at least the lifetime of the returned [`Entry`].
+     pub unsafe fn from_static_fn(static_fn: crate::StaticFn) -> Self {
+         let load_fn = move |name: &ffi::CStr| {
+-            mem::transmute((static_fn.get_instance_proc_addr)(
+-                vk::Instance::null(),
+-                name.as_ptr(),
+-            ))
++            let address = (static_fn.get_instance_proc_addr)(vk::Instance::null(), name.as_ptr());
++            mem::transmute(crate::ptr_auth::strip_authentication(address))
+         };
+ 
+         Self::from_parts_1_1(
+@@ -222,10 +220,9 @@ impl Entry {
+     pub unsafe fn try_enumerate_instance_version(&self) -> VkResult<Option<u32>> {
+         let enumerate_instance_version: Option<vk::PFN_vkEnumerateInstanceVersion> = {
+             let name = ffi::CStr::from_bytes_with_nul_unchecked(b"vkEnumerateInstanceVersion\0");
+-            mem::transmute((self.static_fn.get_instance_proc_addr)(
+-                vk::Instance::null(),
+-                name.as_ptr(),
+-            ))
++            let address =
++                (self.static_fn.get_instance_proc_addr)(vk::Instance::null(), name.as_ptr());
++            mem::transmute(crate::ptr_auth::strip_authentication(address))
+         };
+         if let Some(enumerate_instance_version) = enumerate_instance_version {
+             let mut api_version = mem::MaybeUninit::uninit();
+@@ -294,7 +291,8 @@ impl Entry {
+         instance: vk::Instance,
+         p_name: *const ffi::c_char,
+     ) -> vk::PFN_vkVoidFunction {
+-        (self.static_fn.get_instance_proc_addr)(instance, p_name)
++        let address = (self.static_fn.get_instance_proc_addr)(instance, p_name);
++        crate::ptr_auth::strip_authentication(address)
+     }
+ }
+ 
+@@ -334,7 +332,7 @@ impl crate::StaticFn {
+         Ok(Self {
+             get_instance_proc_addr: unsafe {
+                 let cname = ffi::CStr::from_bytes_with_nul_unchecked(b"vkGetInstanceProcAddr\0");
+-                let val = _f(cname);
++                let val = crate::ptr_auth::strip_authentication(_f(cname));
+                 if val.is_null() {
+                     return Err(MissingEntryPoint);
+                 } else {
+diff --git a/src/instance.rs b/src/instance.rs
+index 79995e1..a43177a 100644
+--- a/src/instance.rs
++++ b/src/instance.rs
+@@ -22,7 +22,10 @@ pub struct Instance {
+ impl Instance {
+     pub unsafe fn load(static_fn: &crate::StaticFn, instance: vk::Instance) -> Self {
+         Self::load_with(
+-            |name| mem::transmute((static_fn.get_instance_proc_addr)(instance, name.as_ptr())),
++            |name| {
++                let address = (static_fn.get_instance_proc_addr)(instance, name.as_ptr());
++                mem::transmute(crate::ptr_auth::strip_authentication(address))
++            },
+             instance,
+         )
+     }
+@@ -383,7 +386,8 @@ impl Instance {
+         device: vk::Device,
+         p_name: *const ffi::c_char,
+     ) -> vk::PFN_vkVoidFunction {
+-        (self.instance_fn_1_0.get_device_proc_addr)(device, p_name)
++        let address = (self.instance_fn_1_0.get_device_proc_addr)(device, p_name);
++        crate::ptr_auth::strip_authentication(address)
+     }
+ 
+     /// <https://registry.khronos.org/vulkan/specs/1.3-extensions/man/html/vkDestroyInstance.html>
+diff --git a/src/lib.rs b/src/lib.rs
+index 2f829d1..75f2a1b 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -66,6 +66,7 @@ mod device;
+ mod entry;
+ mod extensions_generated;
+ mod instance;
++mod ptr_auth;
+ pub mod prelude;
+ mod tables;
+ pub mod util;
+diff --git a/src/ptr_auth.rs b/src/ptr_auth.rs
+new file mode 100644
+index 0000000..ce70965
+--- /dev/null
++++ b/src/ptr_auth.rs
+@@ -0,0 +1,25 @@
++/// Rust does not yet emit pointer-authentication calls for this arm64e target.
++///
++/// macOS returns authenticated function pointers from `dlsym` and Vulkan's
++/// `vkGet*ProcAddr`. Rust's indirect calls use the unauthenticated `blr`
++/// instruction, so normalize those addresses before storing them as callable
++/// function pointers. `xpaci` also leaves an already-unauthenticated address
++/// unchanged.
++#[inline(always)]
++pub(crate) unsafe fn strip_authentication<T: Copy>(value: T) -> T {
++    #[cfg(all(target_arch = "aarch64", target_os = "macos", target_feature = "paca"))]
++    {
++        let mut address = core::mem::transmute_copy::<T, usize>(&value);
++        core::arch::asm!(
++            "xpaci {address}",
++            address = inout(reg) address,
++            options(nostack, preserves_flags)
++        );
++        core::mem::transmute_copy::<usize, T>(&address)
++    }
++
++    #[cfg(not(all(target_arch = "aarch64", target_os = "macos", target_feature = "paca")))]
++    {
++        value
++    }
++}

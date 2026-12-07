@@ -8,6 +8,8 @@ edition = "2021"
 name = "xnu_m2v"
 crate-type = ["cdylib", "staticlib"]
 
+[workspace]
+
 [dependencies]
 metal2vulkan = { path = "../m2v-vendor-local/crates/metal2vulkan", features = ["ash"] }
 metal2vulkan-runtime = { path = "../m2v-vendor-local/crates/metal2vulkan-runtime" }
