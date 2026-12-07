@@ -122,7 +122,7 @@ static Function xcmLoadFunction(void *library, const char *name) {
      * dlsym returns an unauthenticated address, while arm64e calls through a
      * function pointer with blraaz and therefore require an IA-key signature.
      */
-    __asm__ volatile("paciza %0" : "+r"(function));
+    __asm__ volatile("xpaci %0\n\tpaciza %0" : "+r"(function));
     return function;
 #else
     return reinterpret_cast<Function>(symbol);
