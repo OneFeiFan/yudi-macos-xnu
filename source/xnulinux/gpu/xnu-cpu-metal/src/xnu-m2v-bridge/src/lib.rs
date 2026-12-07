@@ -31,6 +31,7 @@ use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CStr};
 use std::path::PathBuf;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -331,17 +332,34 @@ fn webkit_gpu_loss_sink() -> Option<metal2vulkan_runtime::MessageSink> {
     use metal2vulkan_runtime::{MessageSeverity, MessageSink};
 
     // Use one sink identity so the device and instance cache still reuse
-    // devices made with equal options, including after recovery.
-    static SINK: OnceLock<Option<MessageSink>> = OnceLock::new();
-    SINK.get_or_init(|| {
-        let executable = std::env::current_exe().ok()?;
-        if executable.file_name()? != "com.apple.WebKit.GPU" {
-            return None;
-        }
+    // devices made with equal options, including after recovery. A raw atomic
+    // pointer avoids std::sync::OnceLock's TLS-backed slow path on hosted XNU.
+    static SINK: AtomicPtr<MessageSink> = AtomicPtr::new(std::ptr::null_mut());
 
-        Some(MessageSink::new(report_vulkan_device_loss).with_least_severity(MessageSeverity::Warning))
-    })
-    .clone()
+    let existing = SINK.load(Ordering::Acquire);
+    if !existing.is_null() {
+        return Some(unsafe { (*existing).clone() });
+    }
+
+    let executable = std::env::current_exe().ok()?;
+    if executable.file_name()? != "com.apple.WebKit.GPU" {
+        return None;
+    }
+    let candidate = Box::into_raw(Box::new(
+        MessageSink::new(report_vulkan_device_loss).with_least_severity(MessageSeverity::Warning),
+    ));
+    match SINK.compare_exchange(
+        std::ptr::null_mut(),
+        candidate,
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    ) {
+        Ok(_) => Some(unsafe { (*candidate).clone() }),
+        Err(existing) => {
+            drop(unsafe { Box::from_raw(candidate) });
+            Some(unsafe { (*existing).clone() })
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -449,12 +467,12 @@ pub extern "C" fn xm2v_device_open_direct(
         let device = res?;
         #[cfg(target_os = "macos")]
         if opts.messages.is_some() {
-            static REGISTERED: std::sync::Once = std::sync::Once::new();
-            REGISTERED.call_once(|| {
+            static REGISTERED: AtomicBool = AtomicBool::new(false);
+            if !REGISTERED.swap(true, Ordering::AcqRel) {
                 metal2vulkan_runtime::yudi_diagnostics::emit(|| {
                     "event=vulkan_device_loss_messenger_ready".to_owned()
                 });
-            });
+            }
         }
         Ok(boxed(device))
     })
