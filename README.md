@@ -1,6 +1,8 @@
 # Yudi macOS 开发预览
 
-在小米 Pad 6 Max 14（`yudi`）上运行 macOS 27.2。已配置好的实机曾完成 Safari、多窗口、4K 视频和锁屏解锁组合测试。宿主图形守护进程已从公开源码重建并在平板启动。12 月 7 日的恢复工作盘启动到了 loginwindow，WindowServer 未能加载访客 Metal 插件，屏幕仍无桌面内容帧。开始安装前，请确认工作盘、启动包与访客图形组件相互配套。[实机验证记录](docs/VERIFIED-GRAPHICS-20261206.md) · [干净构建记录](docs/BUILD-RUNTIME.md)
+在小米 Pad 6 Max 14（`yudi`）上运行 macOS 27.2。已配置好的实机曾完成 Safari、多窗口、4K 视频和锁屏解锁组合测试。宿主图形守护进程已从公开源码重建并在平板启动。12 月 7 日使用 GitHub 构建的宿主和访客图形包部署到恢复工作盘，启动到了 loginwindow。WindowServer 仍因平台库验证拒绝插件，屏幕无桌面内容帧。开始安装前，请确认工作盘、启动包与访客图形组件相互配套。[实机验证记录](docs/VERIFIED-GRAPHICS-20261206.md) · [干净构建记录](docs/BUILD-RUNTIME.md)
+
+本轮从公开源码运行了 GitHub Actions，构建结果、实际下载产物与仍需配套的安装环节见[复现记录](docs/REPRODUCIBILITY.md)。
 
 ## 从哪里开始
 
