@@ -42,12 +42,34 @@ thread_local! {
 #[cfg(target_os = "macos")]
 fn record_windowserver_failure(message: &str) {
     use std::io::Write;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
-    static WINDOWSERVER: OnceLock<bool> = OnceLock::new();
-    if !*WINDOWSERVER.get_or_init(|| {
-        std::env::current_exe().ok().is_some_and(|path| path.file_name().is_some_and(|name| name == "WindowServer"))
-    }) {
+    const UNKNOWN: u8 = 0;
+    const WINDOWSERVER: u8 = 1;
+    const OTHER: u8 = 2;
+    static PROCESS_KIND: AtomicU8 = AtomicU8::new(UNKNOWN);
+    let is_windowserver = loop {
+        match PROCESS_KIND.load(Ordering::Acquire) {
+            UNKNOWN => {
+                let detected = std::env::current_exe().ok().is_some_and(|path| {
+                    path.file_name().is_some_and(|name| name == "WindowServer")
+                });
+                let detected_kind = if detected { WINDOWSERVER } else { OTHER };
+                match PROCESS_KIND.compare_exchange(
+                    UNKNOWN,
+                    detected_kind,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => break detected,
+                    Err(_) => continue,
+                }
+            }
+            WINDOWSERVER => break true,
+            _ => break false,
+        }
+    };
+    if !is_windowserver {
         return;
     }
     static COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -397,20 +419,20 @@ pub extern "C" fn xm2v_device_open(
     icd_json_path: *const c_char,
     cache_dir: *const c_char,
 ) -> *mut Device {
-    xm2v_device_open_direct(loader_path, std::ptr::null_mut(), icd_json_path, cache_dir)
+    xm2v_device_open_direct(loader_path, 0, icd_json_path, cache_dir)
 }
 
 #[no_mangle]
 pub extern "C" fn xm2v_device_open_direct(
     loader_path: *const c_char,
-    direct_driver_pfn: *mut c_void,
+    direct_driver_pfn: usize,
     icd_json_path: *const c_char,
     cache_dir: *const c_char,
 ) -> *mut Device {
     guard(std::ptr::null_mut(), || {
         #[cfg(target_os = "macos")]
         metal2vulkan_runtime::yudi_diagnostics::set_sink(log_gpu_diagnostic);
-        let use_direct = !direct_driver_pfn.is_null();
+        let use_direct = direct_driver_pfn != 0;
         let prev_icd = std::env::var_os("VK_ICD_FILENAMES");
         let prev_drv = std::env::var_os("VK_DRIVER_FILES");
         let icd_opt = if use_direct {
@@ -433,7 +455,7 @@ pub extern "C" fn xm2v_device_open_direct(
             opts.loader = Some(PathBuf::from(loader));
         }
         if use_direct {
-            opts.direct_driver_pfn = Some(direct_driver_pfn as usize);
+            opts.direct_driver_pfn = Some(direct_driver_pfn);
         }
         if let Some(cache) = cstr_opt(cache_dir) {
             let mut sc = ShaderCacheOptions::in_directory(cache);
