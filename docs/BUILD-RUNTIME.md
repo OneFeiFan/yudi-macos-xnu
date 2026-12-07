@@ -30,6 +30,8 @@ bash tools/build-host-display.sh out/upstream/anland out/upstream/virglrenderer 
 
 脚本按提交号导出固定版本，叠加本仓库的 KGSL 和显示桥源码。产物为 `display-bridge`、`libdisplay_producer.so`、`libvirglrenderer.so.1` 和 `vgpu-daemon-m2v-fence`。这四个文件应配套部署。[宿主构建脚本](../tools/build-host-display.sh)
 
+[GitHub ARM64 构建与下载](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/host-display.yml)上传 `yudi-host-display-linux-arm64`，包含四个运行文件的压缩归档、SHA-256 和源码提交号。产物运行于 ARM64 Linux chroot，所需动态库可用 `ldd -r` 核对。
+
 ## 已恢复的宿主接口
 
 守护进程现在直接编译 [display_gpu.c](../source/graphics/display-bridge/display_gpu.c)。实机 Adreno 725 用一块独立 DMA-BUF 写入四种颜色，10,240 个像素全部匹配，完成栅栏已触发，导入的图像已释放。完成这项宿主测试后，在 ARM64 Debian 13 上从 GitHub 重新克隆提交 `5cb927d`，用公开配方编出全部四个文件。守护进程的 SHA-256 为 `d9bd3ee0c990529b549a9c5739f6c74fc6dc26c9efe22b027a650159fc25c24d`，与本轮实机启动的文件一致。
@@ -66,6 +68,8 @@ Android 内核模块按上文的内核配方编译。顶层工作流没有把这
 )
 ```
 
+[GitHub Metal 构建与下载](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/guest-metal.yml)中完整成品名为 `yudi-guest-metal-arm64e`，内含 bundle 归档和 SHA256SUMS。`yudi-metal-components-arm64e` 是中间产物，安装时使用完整成品。
+
 这个检查只确认架构。实际加载结果和平台签名限制见下节。
 
 ## 访客启动条件
@@ -75,3 +79,5 @@ Android 内核模块按上文的内核配方编译。顶层工作流没有把这
 用恢复工作盘启动 macOS 27.2（26B123）时，访客已运行到 loginwindow。WindowServer 加载盘内的 `XnuCpuMetal.bundle` 时报告 `have 'arm64', need 'arm64e'`，随后因找不到 Metal 设备退出。桥已建立共享池，收到的桌面内容帧为零。若遇到同一现象，先核对访客插件及其配套动态库的架构。只看到 loginwindow 进程不能确认桌面已显示。
 
 另在同一工作盘原样安装上游 v2026.12.5 的发布包。插件和四个动态库均含 `arm64e`，归档 SHA-256 与上游清单相符，访客内严格签名校验通过。WindowServer 加载时，内核仍报告 `library_validation_failure`，原因为 `mapping process is a platform binary, but mapped file is not`。显示桥收到的内容帧仍为零。在这一启动配置下，恢复桌面还需要一个符合 WindowServer 加载策略、并与 yudi 后端配套的访客图形包。[上游发布包与校验文件](https://github.com/AFK-surf/xnulinux/releases/tag/v2026.12.5)
+
+12 月 7 日完整 yudi Metal 包的 GitHub 构建已成功，实机安装后仍在恢复配置的 WindowServer 平台库验证处被拒绝。[云端构建和部署结果](REPRODUCIBILITY.md)
