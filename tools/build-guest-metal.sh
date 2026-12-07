@@ -28,7 +28,7 @@ SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
 export SDKROOT
 export MACOSX_DEPLOYMENT_TARGET=14.0
 src="$root/source/xnulinux/gpu/xnu-cpu-metal/src"
-thin="$root/source/graphics/metal2vulkan"
+plugin="$src/xnu-cpu-metal-bundle"
 bundle="$work/XnuCpuMetal.bundle"
 contents="$bundle/Contents"
 libs="$contents/Frameworks"
@@ -47,7 +47,8 @@ if [[ $mode == components ]]; then
     lipo "$libs/libxnu_m2v.dylib" -verify_arch arm64e
 
     xcrun clang++ -arch arm64e -bundle -O2 -std=c++20 -fobjc-arc -isysroot "$SDKROOT" \
-        -F"$SDKROOT/System/Library/PrivateFrameworks" -I"$thin" "$thin/XnuCpuMetalPlugin.mm" \
+        -F"$SDKROOT/System/Library/PrivateFrameworks" \
+        -I"$plugin" -I"$src/xnu-m2v-bridge/include" "$plugin/XnuCpuMetalPlugin.mm" \
         -L"$libs" -lxnu_m2v -Wl,-rpath,@loader_path/../Frameworks \
         -framework Foundation -framework Metal -framework IOKit -framework IOSurface -framework IOGPU \
         -o "$contents/MacOS/XnuCpuMetal"
