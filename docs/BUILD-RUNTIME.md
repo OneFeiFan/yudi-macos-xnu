@@ -43,11 +43,12 @@ bash tools/build-host-display.sh out/upstream/anland out/upstream/virglrenderer 
 | 工作流 | 运行条件 | 产物与覆盖范围 |
 | --- | --- | --- |
 | Build public components | PR、匹配路径的推送或手动运行 | Linux Anland 守护进程和 Magisk 模块；盘装配测试使用合成输入 |
+| Build yudi host display stack | 匹配路径的 main 推送或手动运行 | ARM64 Linux 上构建 renderer、GPU daemon、显示桥和 producer，上传归档与源码提交号 |
 | Build patched Anland Android app | 匹配路径的 main 推送或手动运行 | 未签名的 Android APK |
 | Build macOS base disk on a self-hosted runner | 私有仓库默认分支上手动运行，需专用 Linux runner | 在该机器上下载、校验和装配基础盘；公开仓库用户按[本地教程](BUILD-IMAGE.md)操作 |
 | Build yudi Metal guest bundle (arm64e) | 匹配路径的 main 推送或手动运行 | 先上传插件前端、Rust 桥及 Vulkan loader 的中间产物；配套 Turnip 编译成功且单架构校验通过后才上传完整 bundle |
 
-项目另有宿主显示栈和 Android 内核模块的本地配方，见上文。顶层工作流没有把这些产物、配套 KC 和基础盘装成可启动的 yudi 工作盘。
+Android 内核模块按上文的内核配方编译。顶层工作流没有把这些产物、配套 KC 和基础盘装成可启动的 yudi 工作盘。
 
 在 Apple Silicon Mac 上，使用工作流列出的 Xcode、Rust 和构建依赖，也可在仓库根目录依次运行 `bash tools/build-guest-metal.sh components out-arm64e` 和 `bash tools/build-guest-metal.sh bundle out-arm64e`。第一次调用使用新目录，第二次复用已生成的组件。流程对四个 Mach-O 逐一要求仅含 `arm64e`；归档及 SHA-256 文件供构建复核使用。平台加载和画面呈现须另行验收。
 

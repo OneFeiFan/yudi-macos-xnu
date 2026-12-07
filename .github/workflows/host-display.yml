@@ -1,0 +1,47 @@
+name: Build yudi host display stack
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/host-display.yml'
+      - 'tools/build-host-display.sh'
+      - 'tools/virgl-kgsl-meson.patch'
+      - 'source/graphics/host/**'
+      - 'source/graphics/display-bridge/**'
+permissions:
+  contents: read
+jobs:
+  host-display:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: SuperTurtleDev/anland
+          ref: c1f3916fc10f1c13b862e0672b7d2ed5c7d7b80d
+          path: out/upstream/anland
+      - uses: actions/checkout@v4
+        with:
+          repository: Droid-VM/virglrenderer
+          ref: 24ce0a629971fd8cb71a8bdb6aa8a4f11b5239de
+          path: out/upstream/virglrenderer
+      - name: Install native ARM64 build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential git patch cmake meson ninja-build pkg-config python3-mako libdrm-dev libgbm-dev libegl-dev libepoxy-dev libvulkan-dev libpipewire-0.3-dev
+      - name: Build the renderer, daemon, bridge and producer
+        run: bash tools/build-host-display.sh out/upstream/anland out/upstream/virglrenderer out/display
+      - name: Package the runtime components and source revision
+        run: |
+          mkdir out/host-dist
+          git rev-parse HEAD > out/host-dist/SOURCE-REVISION
+          tar -czf out/host-dist/yudi-host-display-linux-arm64.tar.gz -C out/display display-bridge libdisplay_producer.so libvirglrenderer.so.1 vgpu-daemon-m2v-fence
+          cd out/host-dist
+          sha256sum yudi-host-display-linux-arm64.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yudi-host-display-linux-arm64
+          path: out/host-dist/
+          if-no-files-found: error
