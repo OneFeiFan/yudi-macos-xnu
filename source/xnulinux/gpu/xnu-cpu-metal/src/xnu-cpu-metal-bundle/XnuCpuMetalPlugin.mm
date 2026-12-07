@@ -116,7 +116,7 @@ template <typename Function>
 static Function xcmLoadFunction(void *library, const char *name) {
     void *symbol = library ? dlsym(library, name) : nullptr;
     if (!symbol) return nullptr;
-#if __has_feature(ptrauth_calls)
+#if defined(__arm64e__)
     Function function = reinterpret_cast<Function>(symbol);
     /*
      * dlsym returns an unauthenticated address, while arm64e calls through a
