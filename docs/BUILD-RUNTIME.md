@@ -51,7 +51,9 @@ bash tools/build-host-display.sh out/upstream/anland out/upstream/virglrenderer 
 
 在 Apple Silicon Mac 上，使用工作流列出的 Xcode、Rust 和构建依赖，也可在仓库根目录依次运行 `bash tools/build-guest-metal.sh components out-arm64e` 和 `bash tools/build-guest-metal.sh bundle out-arm64e`。第一次调用使用新目录，第二次复用已生成的组件。流程对四个 Mach-O 逐一要求仅含 `arm64e`；归档及 SHA-256 文件供构建复核使用。平台加载和画面呈现须另行验收。
 
-已在 Linux 上用 Apple SDK 交叉编出插件主源文件及 Rust 桥的 `arm64e` 目标代码。此配方在 macOS 上使用 Xcode 链接器生成最终 Mach-O。Turnip 使用 Droid-VM 锁定的 Mesa 提交和 Darwin 补丁序列，再覆盖此仓库的 yudi 源码和 ABI 头。公开源码中现有 yudi 的 `tu_knl_darwin_virtgpu.h`，仍缺配套的 `tu_knl_darwin_virtgpu.cc`。Droid-VM 上游实现未提供该头声明的 `dwv_publish_command_bytes` 等接口。候选流程在这一边界报告缺失文件，中间产物不能直接安装。完整 bundle 尚无干净 runner 构建成功的记录。拿到候选包后，可在有 Xcode 命令行工具的 macOS 上逐项检查 WindowServer 所需切片（从包含该 bundle 的目录执行）：
+已在 Linux 上用 Apple SDK 交叉编出插件主源文件及 Rust 桥的 `arm64e` 目标代码。此配方在 macOS 上使用 Xcode 链接器生成最终 Mach-O。Turnip 使用 Droid-VM 锁定的 Mesa 提交和 Darwin 补丁序列，再覆盖此仓库的 yudi 源码和 ABI 头。已从 12 月 6 日清理前的源码备份中恢复传输层及配套 XnuDrm 客户端，归档中的传输头与本仓库逐字节一致。恢复的 `tu_knl_darwin_virtgpu.cc` 的 SHA-256 是 `b147fd16f2238d35b94a04577a6eeebff83fdbb2710670e5954c1bd062ff90c2`。构建时一起编译 `yudi_xnudrm.c`，并在打包前检查驱动导出的 Vulkan 入口和未解析的传输符号。12 月 7 日在 WSL 中用 macOS 26.1 SDK、Clang 21 和 ld64 956.6 链接得到仅含 `arm64e` 的 Turnip 动态库。13 个 `dwv_*` 调用及 3 个 XnuDrm 客户端调用均有定义，最终库导出了 `vk_icdGetInstanceProcAddr`。这次验收覆盖驱动构建与链接。[传输层源码](../source/graphics/turnip/tu_knl_darwin_virtgpu.cc) · [XnuDrm 客户端](../source/graphics/turnip/yudi_xnudrm.c)
+
+拿到候选包后，可在有 Xcode 命令行工具的 macOS 上逐项检查 WindowServer 所需切片（从包含该 bundle 的目录执行）：
 
 ```sh
 (

@@ -11,10 +11,6 @@ case "$mode" in
 esac
 output=$(cd "$output" && pwd)
 driver="$root/source/graphics/turnip"
-if [[ $mode == bundle && ! -f "$driver/tu_knl_darwin_virtgpu.cc" ]]; then
-    echo "Missing yudi Turnip transport source: $driver/tu_knl_darwin_virtgpu.cc" >&2
-    exit 1
-fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
@@ -86,7 +82,10 @@ python3 -c 'import json,sys; print(*json.load(open(sys.argv[1]))["patches"], sep
 while IFS= read -r patch; do
     git -C mesa apply "$work/droid-refs/$patch"
 done < patch-list
-cp "$driver"/tu_*.{cc,h} "$driver"/tu_*.inc mesa/src/freedreno/vulkan/
+git -C mesa apply "$driver/meson-xnudrm.patch"
+# The upstream transport uses a different ABI; both yudi translation units are required.
+test -s "$driver/tu_knl_darwin_virtgpu.cc"
+cp "$driver/yudi_xnudrm.c" "$driver"/tu_*.{cc,h} "$driver"/tu_*.inc mesa/src/freedreno/vulkan/
 cat > darwin.ini <<'CROSS'
 [binaries]
 c = ['xcrun', 'clang', '-arch', 'arm64e']
@@ -107,7 +106,15 @@ meson setup mesa-build mesa --cross-file darwin.ini --buildtype=release \
     -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dllvm=disabled -Dxmlconfig=disabled \
     -Dtools= -Dbuild-tests=false -Dvideo-codecs= -Dvulkan-layers= -Dlibunwind=disabled -Dlmsensors=disabled
 ninja -C mesa-build src/freedreno/vulkan/libvulkan_freedreno.dylib
-cp mesa-build/src/freedreno/vulkan/libvulkan_freedreno.dylib "$libs/libvulkan_virtio.dylib"
+built_driver=mesa-build/src/freedreno/vulkan/libvulkan_freedreno.dylib
+nm -uj "$built_driver" > "$work/undefined-symbols"
+if grep -E 'dwv_|yudi_xnudrm_' "$work/undefined-symbols" >&2; then
+    echo "Turnip has unresolved yudi transport symbols" >&2
+    exit 1
+fi
+nm -gjU "$built_driver" > "$work/exported-symbols"
+grep -Fxq '_vk_icdGetInstanceProcAddr' "$work/exported-symbols"
+cp "$built_driver" "$libs/libvulkan_virtio.dylib"
 install_name_tool -id @rpath/libvulkan_virtio.dylib "$libs/libvulkan_virtio.dylib"
 for path in ../Frameworks ../../../Frameworks; do
     manifest="$contents/Resources/virtio_icd.aarch64.json"
