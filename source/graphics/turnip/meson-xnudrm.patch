@@ -1,0 +1,10 @@
+--- a/src/freedreno/vulkan/meson.build
++++ b/src/freedreno/vulkan/meson.build
+@@ -140,6 +140,7 @@
+ if freedreno_kmds.contains('darwin')
+   tu_flags += '-DTU_HAS_DARWIN'
+   libtu_files += files('tu_knl_darwin.cc', 'tu_knl_darwin_virtgpu.cc', 'tu_builtin_cache.cc')
++  libtu_files += files('yudi_xnudrm.c')
+   tu_flags += '-DTU_BUILTIN_SOURCE_ID="' + get_option('tu-builtin-source-id') + '"'
+   if get_option('tu-builtin-pack-header') != ''
+     tu_flags += '-DTU_BUILTIN_PACK_HEADER="' + get_option('tu-builtin-pack-header') + '"'
