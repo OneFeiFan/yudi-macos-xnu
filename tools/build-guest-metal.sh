@@ -39,6 +39,15 @@ if [[ $mode == components ]]; then
     fetch_source steelbrain/metal2vulkan d9236a8a11d3b90a1aa27b54e2d74d3891c4d2e5 m2v-vendor-local
     cp -R "$src/m2v-vendor-local/." m2v-vendor-local/
     cp -R "$src/xnu-m2v-bridge" .
+    fetch_source ash-rs/ash 0.38.0 ash-source
+    patch -d ash-source/ash -p1 < "$src/xnu-m2v-bridge/patches/ash-arm64e-pointer-auth.patch"
+    cat >> xnu-m2v-bridge/Cargo.toml <<EOF
+
+[patch.crates-io]
+ash = { path = "$work/ash-source/ash" }
+EOF
+    cargo +nightly-2026-11-24 update -p ash --precise 0.38.0 \
+        --manifest-path xnu-m2v-bridge/Cargo.toml
     cargo +nightly-2026-11-24 rustc --crate-type staticlib --locked --release -Zbuild-std=std,panic_unwind \
         --manifest-path xnu-m2v-bridge/Cargo.toml --target arm64e-apple-darwin
     archive="$work/xnu-m2v-bridge/target/arm64e-apple-darwin/release/libxnu_m2v.a"

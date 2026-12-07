@@ -153,7 +153,7 @@ const char *xm2v_last_error(void);
 
 /* Device */
 Xm2vDevice *xm2v_device_open(const char *loader_path, const char *icd_json_path, const char *cache_dir);
-Xm2vDevice *xm2v_device_open_direct(const char *loader_path, void *direct_driver_pfn,
+Xm2vDevice *xm2v_device_open_direct(const char *loader_path, uintptr_t direct_driver_pfn,
                                     const char *icd_json_path, const char *cache_dir);
 void xm2v_device_release(Xm2vDevice *dev);
 /* Metadata only. UINT64_MAX means no valid device handle. */
