@@ -38,10 +38,6 @@
 #include <unordered_map>
 #include <vector>
 
-#if __has_feature(ptrauth_calls)
-#include <ptrauth.h>
-#endif
-
 #include "xnu_m2v.h"
 #include "XnuCpuMetalShim.h"
 #include "iosurface-writeback.h"
@@ -121,8 +117,13 @@ static Function xcmLoadFunction(void *library, const char *name) {
     void *symbol = library ? dlsym(library, name) : nullptr;
     if (!symbol) return nullptr;
 #if __has_feature(ptrauth_calls)
-    return reinterpret_cast<Function>(
-        ptrauth_sign_unauthenticated(symbol, ptrauth_key_function_pointer, 0));
+    Function function = reinterpret_cast<Function>(symbol);
+    /*
+     * dlsym returns an unauthenticated address, while arm64e calls through a
+     * function pointer with blraaz and therefore require an IA-key signature.
+     */
+    __asm__ volatile("paciza %0" : "+r"(function));
+    return function;
 #else
     return reinterpret_cast<Function>(symbol);
 #endif
@@ -5323,18 +5324,20 @@ static void *xcmLoadDirectDriver(const std::string &dylibPath) {
     // VK_LUNARG_direct_driver_loading requires ICD loader interface version >= 7
     // (Mesa lavapipe and Venus support v7; older ICDs like MoltenVK 1.4.2 report v5
     // and fall back to manifest-based loading).
+    using Negotiate = int32_t (*)(uint32_t *);
+    using GetInstanceProcAddr = void *(*)(void *, const char *);
     uint32_t ver = 7;
-    auto negotiate = (int32_t (*)(uint32_t *))dlsym(handle, "vk_icdNegotiateLoaderICDInterfaceVersion");
+    auto negotiate = xcmLoadFunction<Negotiate>(handle, "vk_icdNegotiateLoaderICDInterfaceVersion");
     if (!negotiate || negotiate(&ver) != 0 || ver < 7) {
         return nullptr;
     }
-    void *pfn = dlsym(handle, "vk_icdGetInstanceProcAddr");
-    if (!pfn) {
+    auto getInstanceProcAddr = xcmLoadFunction<GetInstanceProcAddr>(handle, "vk_icdGetInstanceProcAddr");
+    if (!getInstanceProcAddr) {
         os_log_error(OS_LOG_DEFAULT, "XnuCpuMetal: dlsym(vk_icdGetInstanceProcAddr) in %{public}s failed",
                      dylibPath.c_str());
         return nullptr;
     }
-    return pfn;
+    return reinterpret_cast<void *>(getInstanceProcAddr);
 }
 
 static std::string xcmResolveIcdLibraryPath(const std::string &icdJsonPath) {
