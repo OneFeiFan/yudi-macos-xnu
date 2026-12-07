@@ -5312,32 +5312,40 @@ static void fillBaseLimits(id device) {
     }
 }
 
-static void *xcmLoadDirectDriver(const std::string &dylibPath) {
-    if (dylibPath.empty()) return nullptr;
+static uintptr_t xcmLoadDirectDriver(const std::string &dylibPath) {
+    if (dylibPath.empty()) return 0;
     void *handle = dlopen(dylibPath.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!handle) {
         const char *err = dlerror();
         os_log_error(OS_LOG_DEFAULT, "XnuCpuMetal: dlopen(%{public}s) failed: %{public}s",
                      dylibPath.c_str(), err ?: "?");
-        return nullptr;
+        return 0;
     }
     // VK_LUNARG_direct_driver_loading requires ICD loader interface version >= 7
     // (Mesa lavapipe and Venus support v7; older ICDs like MoltenVK 1.4.2 report v5
     // and fall back to manifest-based loading).
     using Negotiate = int32_t (*)(uint32_t *);
-    using GetInstanceProcAddr = void *(*)(void *, const char *);
     uint32_t ver = 7;
     auto negotiate = xcmLoadFunction<Negotiate>(handle, "vk_icdNegotiateLoaderICDInterfaceVersion");
     if (!negotiate || negotiate(&ver) != 0 || ver < 7) {
-        return nullptr;
+        return 0;
     }
+    /*
+     * The Vulkan loader calls this callback with `blraaz`, so preserve its IA
+     * signature. Carry it as integer bits to avoid a function/data pointer ABI
+     * conversion dropping or reinterpreting the signature in Rust.
+     */
+    using GetInstanceProcAddr = void *(*)(void *, const char *);
     auto getInstanceProcAddr = xcmLoadFunction<GetInstanceProcAddr>(handle, "vk_icdGetInstanceProcAddr");
     if (!getInstanceProcAddr) {
         os_log_error(OS_LOG_DEFAULT, "XnuCpuMetal: dlsym(vk_icdGetInstanceProcAddr) in %{public}s failed",
                      dylibPath.c_str());
-        return nullptr;
+        return 0;
     }
-    return reinterpret_cast<void *>(getInstanceProcAddr);
+    uintptr_t bits = 0;
+    static_assert(sizeof(bits) == sizeof(getInstanceProcAddr));
+    memcpy(&bits, &getInstanceProcAddr, sizeof(bits));
+    return bits;
 }
 
 static std::string xcmResolveIcdLibraryPath(const std::string &icdJsonPath) {
@@ -5357,7 +5365,7 @@ static std::string xcmResolveIcdLibraryPath(const std::string &icdJsonPath) {
     return full.fileSystemRepresentation;
 }
 
-extern "C" id xnu_cpu_metal_open_device_direct(const char *loader, void *direct_driver_pfn,
+extern "C" id xnu_cpu_metal_open_device_direct(const char *loader, uintptr_t direct_driver_pfn,
                                                const char *icd_json, const char *cache_dir, unsigned port) {
     if (gSingletonDevice) return gSingletonDevice;
     gXm2vDevice = xm2v_device_open_direct(loader, direct_driver_pfn, icd_json, cache_dir);
@@ -5382,7 +5390,7 @@ extern "C" id xnu_cpu_metal_open_device_direct(const char *loader, void *direct_
 }
 
 extern "C" id xnu_cpu_metal_open_device(const char *loader, const char *icd_json, const char *cache_dir, unsigned port) {
-    return xnu_cpu_metal_open_device_direct(loader, nullptr, icd_json, cache_dir, port);
+    return xnu_cpu_metal_open_device_direct(loader, 0, icd_json, cache_dir, port);
 }
 
 /* ======================== Bundle Principal Class ======================== */
@@ -5536,7 +5544,7 @@ extern "C" id xnu_cpu_metal_open_device(const char *loader, const char *icd_json
 
     if (!customDriver && !useVenus) configureLavapipeEnv();
 
-    void *directPfn = directDylib.empty() ? nullptr : xcmLoadDirectDriver(directDylib);
+    uintptr_t directPfn = directDylib.empty() ? 0 : xcmLoadDirectDriver(directDylib);
     id dev = nil;
     if (directPfn || !icdJson.empty()) {
         dev = xnu_cpu_metal_open_device_direct(loader.c_str(), directPfn, icdJson.c_str(), cacheDir, port);
@@ -5545,7 +5553,7 @@ extern "C" id xnu_cpu_metal_open_device(const char *loader, const char *icd_json
         os_log_error(OS_LOG_DEFAULT, "XnuCpuMetal: Venus backend open failed (%{public}s), falling back to lavapipe",
                      xm2v_last_error() ?: "?");
         configureLavapipeEnv();
-        void *lvpPfn = xcmLoadDirectDriver(lvpDylib);
+        uintptr_t lvpPfn = xcmLoadDirectDriver(lvpDylib);
         dev = xnu_cpu_metal_open_device_direct(loader.c_str(), lvpPfn, lvpIcd.c_str(), cacheDir, port);
     }
     return dev;
