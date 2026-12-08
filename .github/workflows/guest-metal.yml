@@ -34,10 +34,20 @@ jobs:
           if-no-files-found: error
       - name: Build matching Turnip transport and verify complete bundle
         run: bash tools/build-guest-metal.sh bundle "$RUNNER_TEMP/guest-dist"
+      - name: Prepare on-device release assets
+        run: |
+          bash tools/prepare-release-assets.sh \
+            "$RUNNER_TEMP/guest-dist/XnuCpuMetal-arm64e.bundle.tar.gz" \
+            "$RUNNER_TEMP/guest-dist/release"
       - uses: actions/upload-artifact@v4
         with:
           name: yudi-guest-metal-arm64e
           path: |
             ${{ runner.temp }}/guest-dist/XnuCpuMetal-arm64e.bundle.tar.gz
             ${{ runner.temp }}/guest-dist/SHA256SUMS
+            ${{ runner.temp }}/guest-dist/release/yudi-payload.img
+            ${{ runner.temp }}/guest-dist/release/guest-install.sh
+            ${{ runner.temp }}/guest-dist/release/MANIFEST.json
+            ${{ runner.temp }}/guest-dist/release/yudi-on-device-tools.tar.gz
+            ${{ runner.temp }}/guest-dist/release/SHA256SUMS
           if-no-files-found: error

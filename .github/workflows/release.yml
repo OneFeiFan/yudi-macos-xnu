@@ -1,0 +1,70 @@
+name: Publish guest metal release assets
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'guest-metal workflow run id to publish'
+        required: true
+      tag:
+        description: 'release tag to create or update, e.g. v2026.12.8'
+        required: true
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      INPUT_RUN_ID: ${{ github.event.inputs.run_id }}
+      INPUT_TAG: ${{ github.event.inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve the run and tag
+        id: resolve
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_RUN_ID:-}" ]; then
+            run=$INPUT_RUN_ID
+          else
+            run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow guest-metal.yml \
+              --commit "$GITHUB_SHA" --limit 20 --json databaseId,conclusion \
+              --jq '[.[] | select(.conclusion == "success")][0].databaseId')
+            [ -n "$run" ] && [ "$run" != "null" ] || {
+              echo "no successful guest-metal run for $GITHUB_SHA; dispatch that workflow first" >&2
+              exit 1
+            }
+          fi
+          tag=${INPUT_TAG:-$GITHUB_REF_NAME}
+          echo "run_id=$run" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Download the built bundle and on-device assets
+        run: |
+          gh run download "${{ steps.resolve.outputs.run_id }}" \
+            --repo "$GITHUB_REPOSITORY" -n yudi-guest-metal-arm64e -D dist
+          find dist -maxdepth 2 -type f | sort
+      - name: Collect release files
+        run: |
+          set -euo pipefail
+          mkdir release
+          cp dist/release/yudi-payload.img dist/release/guest-install.sh \
+             dist/release/MANIFEST.json dist/release/yudi-on-device-tools.tar.gz release/
+          cp dist/XnuCpuMetal-arm64e.bundle.tar.gz release/
+          cd release
+          sha256sum yudi-payload.img guest-install.sh MANIFEST.json \
+            yudi-on-device-tools.tar.gz XnuCpuMetal-arm64e.bundle.tar.gz \
+            > RELEASE-SHA256SUMS
+      - name: Create or update the release
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+          RUN_ID: ${{ steps.resolve.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "$TAG" \
+              --notes "Guest metal bundle built by Actions run $RUN_ID. Install instructions: docs/INSTALL-ON-DEVICE.md."
+          gh release upload "$TAG" release/* \
+            --repo "$GITHUB_REPOSITORY" --clobber
