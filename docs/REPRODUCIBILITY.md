@@ -55,8 +55,11 @@
 - 修复：构建时从 `arm64e-apple-darwin` 派生一个只把 `abi` 和 `llvm-abiname`
   改为 `pauthtest` 的自定义 target JSON，保持 `llvm-target =
   arm64e-apple-macosx`，再用 `-Zjson-target-spec
-  -Zpointer-authentication=+return-addresses` 重编 std 和桥接库。本地验证：
-  同一个探测库从 0 条 PAC 指令变为 2375 条 `pacibsp` + 2105 条 `retab`。
+  -Zpointer-authentication=-init-fini` 重编 std 和桥接库。pauthtest 目标下所有
+  指针认证选项默认开启，只关 `init-fini`（dyld 自己签 Mach-O 初始化指针），
+  与 DVM 的 `build-metal-bridge-macos.py` 配方一致。本地验证：同一个探测库从
+  0 条 PAC 指令变为 2375 条 `pacibsp` + 2105 条 `retab` + 78 条
+  `blraa/braa` + 17 条 `paciza`，即 clang 的 arm64e ABI。
 - 状态：构建修复已提交到 `fix/arm64e-dlsym-ptrauth` 并触发 Actions 重建；
   实机桌面验收（bridge `source=ready`、`presented > 0`、可见桌面）尚未完成，
   不能据此宣称修复完成。
