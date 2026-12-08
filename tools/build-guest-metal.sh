@@ -65,7 +65,11 @@ spec['abi'] = 'pauthtest'
 spec['llvm-abiname'] = 'pauthtest'
 json.dump(spec, open(path, 'w'), indent=1)
 PY
-    RUSTFLAGS="-Zpointer-authentication=+return-addresses" \
+    # pauthtest defaults every pointer-authentication option to on; init-fini is
+    # turned off because dyld signs Mach-O initializer pointers itself. This is
+    # DVM's proven configuration (build-metal-bridge-macos.py) and reproduces
+    # clang's arm64e ABI: pacibsp/retab returns, blraaz calls, paciza pointers.
+    RUSTFLAGS="-Zpointer-authentication=-init-fini" \
         cargo +nightly-2026-11-24 rustc -Zjson-target-spec --crate-type staticlib --locked --release \
         -Zbuild-std=std,panic_unwind --manifest-path xnu-m2v-bridge/Cargo.toml --target "$target_json"
     archive="$work/xnu-m2v-bridge/target/arm64e-pauthtest/release/libxnu_m2v.a"
