@@ -73,6 +73,13 @@ PY
         cargo +nightly-2026-11-24 rustc -Zjson-target-spec --crate-type staticlib --locked --release \
         -Zbuild-std=std,panic_unwind --manifest-path xnu-m2v-bridge/Cargo.toml --target "$target_json"
     archive="$work/xnu-m2v-bridge/target/arm64e-pauthtest/release/libxnu_m2v.a"
+    # The pauthtest target requires dynamic linking and rustc refuses to bundle
+    # native static libraries, so the C diagnostics helper stays separate. Add
+    # its object to the archive that we link into the dylib ourselves.
+    helper_object=$(find "$work/xnu-m2v-bridge/target/arm64e-pauthtest/release/build" \
+        -name yudi_m2v_os_log.o -print | head -n 1)
+    test -n "$helper_object"
+    ar rcs "$archive" "$helper_object"
     xcrun clang -arch arm64e -dynamiclib -Wl,-force_load,"$archive" -liconv -lSystem \
         -install_name @rpath/libxnu_m2v.dylib -o "$libs/libxnu_m2v.dylib"
     lipo "$libs/libxnu_m2v.dylib" -verify_arch arm64e
