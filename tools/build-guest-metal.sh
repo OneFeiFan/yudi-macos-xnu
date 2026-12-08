@@ -48,9 +48,27 @@ ash = { path = "$work/ash-source/ash" }
 EOF
     cargo +nightly-2026-11-24 update -p ash --precise 0.38.0 \
         --manifest-path xnu-m2v-bridge/Cargo.toml
-    cargo +nightly-2026-11-24 rustc --crate-type staticlib --locked --release -Zbuild-std=std,panic_unwind \
-        --manifest-path xnu-m2v-bridge/Cargo.toml --target arm64e-apple-darwin
-    archive="$work/xnu-m2v-bridge/target/arm64e-apple-darwin/release/libxnu_m2v.a"
+    # The pinned nightly enables -Zpointer-authentication only when the target's
+    # cfg(target_abi) is `pauthtest` (compiler/rustc_session/src/session.rs checks
+    # CfgAbi::Pauthtest). Derive that target spec from arm64e-apple-darwin without
+    # changing its LLVM triple, so the Rust runtime gets the same arm64e return
+    # address signing that clang applies to the plugin and the Vulkan loader.
+    # Without it the system dyld TLV machinery faults with PAC_EXCEPTION.
+    target_json="$work/arm64e-pauthtest.json"
+    rustc +nightly-2026-11-24 -Z unstable-options --print target-spec-json \
+        --target arm64e-apple-darwin > "$target_json"
+    python3 - "$target_json" <<'PY'
+import json, sys
+path = sys.argv[1]
+spec = json.load(open(path))
+spec['abi'] = 'pauthtest'
+spec['llvm-abiname'] = 'pauthtest'
+json.dump(spec, open(path, 'w'), indent=1)
+PY
+    RUSTFLAGS="-Zpointer-authentication=+return-addresses" \
+        cargo +nightly-2026-11-24 rustc -Zjson-target-spec --crate-type staticlib --locked --release \
+        -Zbuild-std=std,panic_unwind --manifest-path xnu-m2v-bridge/Cargo.toml --target "$target_json"
+    archive="$work/xnu-m2v-bridge/target/arm64e-pauthtest/release/libxnu_m2v.a"
     xcrun clang -arch arm64e -dynamiclib -Wl,-force_load,"$archive" -liconv -lSystem \
         -install_name @rpath/libxnu_m2v.dylib -o "$libs/libxnu_m2v.dylib"
     lipo "$libs/libxnu_m2v.dylib" -verify_arch arm64e
