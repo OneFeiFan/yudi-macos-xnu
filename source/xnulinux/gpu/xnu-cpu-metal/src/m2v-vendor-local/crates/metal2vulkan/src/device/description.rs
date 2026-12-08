@@ -282,8 +282,29 @@ impl FormatSupport {
     /// PVRTC blocks; `vk::Format::exposure`), and a physical device may be asked about those only
     /// where it supports them: query [`queries_for`](FormatSupport::queries_for).
     pub fn queries() -> &'static [vk::Format] {
-        static QUERIES: std::sync::OnceLock<Vec<vk::Format>> = std::sync::OnceLock::new();
-        QUERIES.get_or_init(crate::metal::format::queried_formats)
+        static QUERIES: std::sync::atomic::AtomicPtr<Vec<vk::Format>> =
+            std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+        let existing = QUERIES.load(std::sync::atomic::Ordering::Acquire);
+        let queries = if existing.is_null() {
+            let candidate = Box::into_raw(Box::new(crate::metal::format::queried_formats()));
+            match QUERIES.compare_exchange(
+                std::ptr::null_mut(),
+                candidate,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            ) {
+                Ok(_) => candidate,
+                Err(existing) => {
+                    drop(unsafe { Box::from_raw(candidate) });
+                    existing
+                }
+            }
+        } else {
+            existing
+        };
+
+        unsafe { (*queries).as_slice() }
     }
 
     /// The formats of [`queries`](FormatSupport::queries) a device of effective version `api`
