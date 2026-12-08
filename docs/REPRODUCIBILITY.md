@@ -2,6 +2,19 @@
 
 本轮使用公开仓库的源码和 GitHub Actions 产物，磁盘复用已经从本地备份恢复的独立工作盘。基础盘的 OCI 下载与装配沿用[已有教程](BUILD-IMAGE.md)，本轮跳过下载。
 
+## 复现状态总览（2026-12-08）
+
+| 环节 | 来源 | 状态 |
+| --- | --- | --- |
+| 访客 Metal bundle 构建 | `guest-metal.yml` Action（arm64e + 指针认证） | 已覆盖；2026-12-08 实机桌面验收通过 |
+| 平板上安装 bundle | `tools/on-device` + Release 资产（`release.yml`） | 已覆盖，见[在平板上安装访客图形 bundle](INSTALL-ON-DEVICE.md) |
+| 桌面启动链 | `tools/device-launch`（验收时实际运行的脚本） | 已收入仓库；校验值按当次构建固定 |
+| 宿主显示组件 | `host-display.yml` Action | 构建已覆盖；设备侧部署仍需手工或脚本 |
+| Anland Android 应用 | `anland.yml` Action | 构建成功；APK 需用户签名 |
+| Android 内核与 boot 镜像 | 独立内核仓库预发布 | 可用预发布镜像；逐字节重建仍待验证 |
+| KC / trust cache | 从 IPSW 提取，见 [KERNEL](KERNEL.md) | 未自动化 |
+| macOS 基础盘 | [BUILD-IMAGE](BUILD-IMAGE.md)，本地约 130 GB | 未在 Actions 覆盖 |
+
 | 环节 | 证据与当前结果 |
 | --- | --- |
 | Linux 启动守护进程和 Magisk 模块 | [公开组件 Action](https://github.com/OneFeiFan/yudi-macos-xnu/actions/runs/47722337679) 成功，产物已下载。 |
