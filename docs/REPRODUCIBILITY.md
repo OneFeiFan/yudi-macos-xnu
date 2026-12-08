@@ -7,7 +7,7 @@
 | 环节 | 来源 | 状态 |
 | --- | --- | --- |
 | 访客 Metal bundle 构建 | `guest-metal.yml` Action（arm64e + 指针认证） | 已覆盖；2026-12-08 实机桌面验收通过 |
-| 平板上安装 bundle | `tools/on-device` + Release 资产（`release.yml`） | 已覆盖，见[在平板上安装访客图形 bundle](INSTALL-ON-DEVICE.md) |
+| 平板上安装 bundle | `tools/on-device` + Release 资产（`release.yml`） | 已覆盖；2026-12-09 平板端脚本实测：安装、幂等重复安装、自动重启和桌面启动均通过，见[在平板上安装访客图形 bundle](INSTALL-ON-DEVICE.md) |
 | 桌面启动链 | `tools/device-launch`（验收时实际运行的脚本） | 已收入仓库；校验值按当次构建固定 |
 | 宿主显示组件 | `host-display.yml` Action | 构建已覆盖；设备侧部署仍需手工或脚本 |
 | Anland Android 应用 | `anland.yml` Action | 构建成功；APK 需用户签名 |
