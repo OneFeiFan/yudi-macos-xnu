@@ -60,11 +60,14 @@ jobs:
         env:
           TAG: ${{ steps.resolve.outputs.tag }}
           RUN_ID: ${{ steps.resolve.outputs.run_id }}
+          MANUAL_TAG: ${{ github.event.inputs.tag }}
         run: |
           set -euo pipefail
+          target=()
+          [ -z "${MANUAL_TAG:-}" ] || target=(--target "$GITHUB_SHA")
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
-              --title "$TAG" \
+              "${target[@]}" --title "$TAG" \
               --notes "Guest metal bundle built by Actions run $RUN_ID. Install instructions: docs/INSTALL-ON-DEVICE.md."
           gh release upload "$TAG" release/* \
             --repo "$GITHUB_REPOSITORY" --clobber
