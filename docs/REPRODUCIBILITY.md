@@ -14,12 +14,20 @@
 
 宿主归档 SHA-256 为 `9b8cf0e53ae88a0f71356d722046baa30e5a100e762898c0d779dfa9e8fdc542`，源码提交为 `4c8eeccca6776f64320a54f78c3f9e62937cb1ce`。本次使用既有 Debian chroot 核对动态链接，不能据此确认全新 Android 环境已经自动配好。
 
-历史成功记录与恢复测试使用同一份 KC 和原厂静态 trust cache，启动器中的开发配置存在差异。旧记录验证了当时的整套开发配置。新包使用 ad hoc 签名；归档校验和签名格式验证只覆盖文件完整性，WindowServer 的实际加载仍以运行回执为准。安装时应原样暂存整个 bundle，设置 `root:wheel` 并严格核对签名，随后使用对应 KC 的启动配置。[上游插件安装前提](https://github.com/AFK-surf/xnulinux/blob/v2026.12.5/gpu/xnu-cpu-metal/README.md)
-
 完整访客归档 SHA-256 为 `28cd709d398e70afc21476964e1f2804a8178246d812036af591809a9a3edffb`，对应源码提交 `519b3e23011da5f322a5b457ad7049c5d4243a2b`。组件下载入口见[GitHub Actions](https://github.com/OneFeiFan/yudi-macos-xnu/actions)。
 
 ## 实机部署结果
 
 12 月 7 日 08:50（中国标准时间），完整 GitHub bundle 已安装到本地备份恢复的工作盘，归档 SHA-256、`root:wheel` 属主和 `codesign --verify --deep --strict` 均通过。进程映射确认加载的是本轮 GitHub 构建的四个 host 组件。08:50:35，WindowServer PID 413 加载插件时遭 Library Validation 拒绝，内核与同 PID 的 CFBundle 记录均指向平台进程映射非平台插件。新插件 UUID 为 `AC09693E-944C-3F05-954D-01B664FDC46D`，显示桥收到的共享内容帧为零。
 
-这次验收沿用 12 月 7 日恢复启动配置；历史开发启动参数并未作为本次桌面通过的前提。联合采集已锁存这一首次异常。公开构建已产出宿主和访客图形组件，在这套恢复配置下仍无法启动到可见桌面。新用户从基础盘部署还需补齐 KC、信任与启动配置、chroot 和设备启动器的生成及安装步骤。
+本轮联合采集已锁存首次异常。最小 WindowServer 加载验收待完成。新用户从基础盘部署还需补齐 KC、trust cache、chroot 和设备启动器的生成及安装步骤。
+
+随后一轮启动到达 launcher ready，但 pixel preflight 没有记录 `source_fd`、共享帧对和更新帧；工作盘仍载入旧插件，所以这不构成候选插件的 WindowServer 加载验收；这次重试没有安装候选包，仍使用旧插件。设备上没有适配 Android 5.10.272 的现成 APFS 写入工具。唯一找到的 APFS 内核模块面向 WSL 6.18.58.1，在设备上因 `Exec format error` 无法加载；匹配设备内核的现存 XNU 模块不是 APFS 文件系统驱动，已有 APFS 访问工具也仅支持只读。这次重试没有向工作盘写入候选插件，也没有替换当前旧插件。访客已通过 `sync` 和 `stop_run` 正常停止，Android 模块恢复到本轮测试前状态。
+
+## Android 控制的访客 APFS 写入验证
+
+该流程由 Android 的 `xnu.ko` 提供文件支持的虚拟磁盘。主工作盘通过 `disk=` 传给 macOS 访客，访客的 `XnuDisk` 将其发布为内部磁盘并由访客 APFS 挂载。单独的 `hostdisk=payload.img hostdisk_rw=0` 提供只读 payload 盘，访客从 `/dev/md0` 用 `dd` 读取 payload，再写入 APFS Data 卷。[XnuDisk 实现](../source/xnulinux/kexts/XnuDisk/XnuDisk.cpp) · [Android 磁盘读写入口](../source/xnulinux/xnu-ko/xnu_main.c)
+
+2026-12-07 的最小验证在 50 GB 工作盘副本上完成。访客单用户模式中将 `/dev/disk3s5` 以可写方式挂载到 `/System/Volumes/Data`，再用 `dd if=/dev/md0 of=/System/Volumes/Data/var/tmp/apfs-write-repro/payload-head.bin bs=1m count=16` 写入 16 MiB。写入文件的 SHA-256 与 Android payload 源文件前 16 MiB 一致。停止并重新启动访客后只读挂载该 Data 卷，读回 SHA-256 仍一致。临时副本已删除，原始 `mac2.img` 未写入。
+
+执行 `rmmod xnu` 后 ADB 断连，设备约 38 秒后恢复。重启后 pstore 为空，boot reason 只报告 `reboot`，具体原因未确定。设备恢复后确认没有加载 XNU 或 APFS 模块，并恢复了测试前的 firmware 搜索路径。
