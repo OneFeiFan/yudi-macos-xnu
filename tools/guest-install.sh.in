@@ -61,7 +61,22 @@ else
 fi
 
 [ -d "$ACTIVE" ] || { echo YUDI_INSTALL_FAIL no-active; exit 16; }
-[ ! -e "$BK" ] || { echo "YUDI_INSTALL_FAIL backup-exists $BK"; exit 17; }
+
+# Reinstalling the same build is a verified no-op.
+ax=$(/usr/bin/shasum -a 256 "$ACTIVE/Contents/MacOS/XnuCpuMetal" | /usr/bin/awk '{print $1}')
+am=$(/usr/bin/shasum -a 256 "$ACTIVE/Contents/Frameworks/libxnu_m2v.dylib" | /usr/bin/awk '{print $1}')
+if [ "$ax" = "$XNU_MAIN_SHA256" ] && [ "$am" = "$M2V_SHA256" ] \
+   && /usr/bin/codesign --verify --deep --strict "$ACTIVE" >/dev/null 2>&1; then
+    /bin/rm -rf "$STAGE"
+    echo "YUDI_INSTALL_OK $ax $am ${vh:-} already-current"
+    exit 0
+fi
+
+n=1
+while [ -e "$BK" ]; do
+    BK="$D/.yudi-install-backup-$BACKUP_TAG-$n"
+    n=$((n + 1))
+done
 /bin/mv "$ACTIVE" "$BK"
 echo YUDI_BACKUP_RENAMED
 

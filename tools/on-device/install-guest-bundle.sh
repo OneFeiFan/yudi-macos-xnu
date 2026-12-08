@@ -64,6 +64,14 @@ feed() {
     sleep 0.5
 }
 
+# /private/var/tmp lives on the Data volume; mount it before writing the
+# transaction file. These are the same commands the single-user banner lists.
+feed '/sbin/mount -P 1'
+feed '/usr/libexec/init_data_protection'
+feed '/sbin/mount -P 2'
+feed '/sbin/mount -uw /System/Volumes/Data'
+sleep 2
+
 feed "/bin/cat > /private/var/tmp/yudi-install.sh <<'YUDI_EOF'"
 while IFS= read -r line; do
     feed "$line"
@@ -74,7 +82,8 @@ feed '/bin/echo YUDI_INSTALL_RC=$?'
 
 result=""
 for i in $(seq 1 240); do
-    result=$(dmesg | grep -a 'YUDI_INSTALL_RC=' | tail -1 || true)
+    # Only the executed result has a digit; the typed line echoes '=$?'.
+    result=$(dmesg | grep -a 'YUDI_INSTALL_RC=[0-9]' | tail -1 || true)
     [ -n "$result" ] && break
     sleep 2
 done
