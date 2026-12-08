@@ -39,3 +39,26 @@
 2026-12-07 的最小验证在 50 GB 工作盘副本上完成。访客单用户模式中将 `/dev/disk3s5` 以可写方式挂载到 `/System/Volumes/Data`，再用 `dd if=/dev/md0 of=/System/Volumes/Data/var/tmp/apfs-write-repro/payload-head.bin bs=1m count=16` 写入 16 MiB。写入文件的 SHA-256 与 Android payload 源文件前 16 MiB 一致。停止并重新启动访客后只读挂载该 Data 卷，读回 SHA-256 仍一致。临时副本已删除，原始 `mac2.img` 未写入。
 
 执行 `rmmod xnu` 后 ADB 断连，设备约 38 秒后恢复。重启后 pstore 为空，boot reason 只报告 `reboot`，具体原因未确定。设备恢复后确认没有加载 XNU 或 APFS 模块，并恢复了测试前的 firmware 搜索路径。
+
+## 2026-12-08：arm64e Rust 运行时缺少返回地址签名
+
+- 症状：run 47955756150 的 arm64e 候选安装到工作盘后，WindowServer 反复以
+  PAC_EXCEPTION 退出。崩溃报告（2026-12-08 14:05–14:10）中故障线程的栈为
+  `OnceLock<Vec<metal2vulkan::metal::format::Repr>>::initialize` →
+  `metal::format::repr::TABLE` → `_tlv_get_addr`，异常地址带 PAC 签名位
+  （`0x003900018c6afb08`，去掉高位后落在系统共享缓存）。
+- 定位：直接对比候选里的四个 Mach-O：C++ 插件有 585 条 PAC 指令
+  （`pacibsp/autibsp/retab`），Rust 的 `libxnu_m2v.dylib` 只有 2 条。rustc 的
+  `arm64e-apple-darwin` 目标默认不生成 PAC 代码；`-Z pointer-authentication`
+  在 `compiler/rustc_session/src/session.rs` 中由 `cfg_abi == Pauthtest` 门禁，
+  其他目标只会得到 "not supported ... and will be ignored" 警告。
+- 修复：构建时从 `arm64e-apple-darwin` 派生一个只把 `abi` 和 `llvm-abiname`
+  改为 `pauthtest` 的自定义 target JSON，保持 `llvm-target =
+  arm64e-apple-macosx`，再用 `-Zjson-target-spec
+  -Zpointer-authentication=+return-addresses` 重编 std 和桥接库。本地验证：
+  同一个探测库从 0 条 PAC 指令变为 2375 条 `pacibsp` + 2105 条 `retab`。
+- 状态：构建修复已提交到 `fix/arm64e-dlsym-ptrauth` 并触发 Actions 重建；
+  实机桌面验收（bridge `source=ready`、`presented > 0`、可见桌面）尚未完成，
+  不能据此宣称修复完成。
+- 安装流程缺陷（`awk '{print $NF}'` 取到文件名、交互控制台无 fail-fast、
+  无空间预检、回滚后未核验）已按[安装文档](INSTALL-GUEST-BUNDLE.md)修正。

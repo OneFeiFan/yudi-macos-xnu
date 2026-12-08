@@ -4,7 +4,7 @@
 `/Library/GPUBundles/XnuCpuMetal.bundle` 的可重复安装流程。它修改 APFS
 Data 卷，只应在停止访客后的可丢弃工作盘或已经备份的工作盘上执行。
 
-## 1. 准备产物和回滚副本
+## 1. 准备产物、清单和回滚副本
 
 从 `Build yudi Metal guest bundle (arm64e)` 下载
 `yudi-guest-metal-arm64e`，并使用其中的：
@@ -12,8 +12,14 @@ Data 卷，只应在停止访客后的可丢弃工作盘或已经备份的工作
 - `XnuCpuMetal-arm64e.bundle.tar.gz`
 - `SHA256SUMS`
 
-先保留当前访客 bundle。若工作盘中已有同名备份，记录其路径与 SHA-256。不要把
-50 GB 工作盘、KC、trust cache 或 Apple SDK 上传到公开仓库。
+`SHA256SUMS` 通常只列出归档本身的哈希。每个组件（主程序、`libxnu_m2v.dylib`、
+`libvulkan.1.dylib` 等）的 SHA-256 必须从"归档哈希已核对"的同一次构建中提取计算，
+并把归档哈希和组件哈希一起写进部署记录；不能沿用其他构建的组件哈希。
+
+首次安装前必须保留当前访客 bundle。安装脚本在发现没有备份时，会把现有
+`XnuCpuMetal.bundle` 在同一 APFS 卷内重命名为备份（不额外占用空间）；备份步骤
+不可跳过，备份不可删除。不要把 50 GB 工作盘、KC、trust cache 或 Apple SDK
+上传到公开仓库。
 
 在 Linux/WSL 中把归档压成 4096 字节对齐的 hostdisk payload：
 
@@ -56,8 +62,12 @@ adb shell stat -c %s /data/local/tmp/yudi-install/payload.img
 
 ## 4. 在访客中写盘
 
-在单用户 shell 中执行。`PAYLOAD_BLOCKS`、`PAYLOAD_SHA256` 和
-`BUNDLE_MAIN_SHA256` 必须来自本次下载和 `SHA256SUMS`，不能沿用其他构建。
+在单用户 shell 中执行。`PAYLOAD_BLOCKS`、`PAYLOAD_SHA256` 以及每个组件的
+`XNU_MAIN_SHA256`、`M2V_SHA256` 必须来自本次下载和清单，不能沿用其他构建。
+
+整段事务要写进访客里的脚本文件，再用 `/bin/sh -eu` 执行。不要逐行敲进交互
+控制台：交互 shell 没有 fail-fast，某一步校验失败后，后面的删除和切换仍然会
+继续执行。
 
 ```sh
 if ! /sbin/mount | /usr/bin/grep -q ' on /System/Volumes/Data '; then
@@ -65,44 +75,66 @@ if ! /sbin/mount | /usr/bin/grep -q ' on /System/Volumes/Data '; then
 fi
 /sbin/mount -uw /System/Volumes/Data
 
-d=$(/usr/bin/mktemp -d /private/var/tmp/yudi-install.XXXXXX)
-/bin/dd if=/dev/md0 of="$d/payload.tar.gz" bs=4096 count=PAYLOAD_BLOCKS
-h=$(/usr/bin/shasum -a 256 "$d/payload.tar.gz" | /usr/bin/awk '{print $NF}')
-/bin/echo "PAYLOAD_SHA256=$h"
-test "$h" = PAYLOAD_SHA256
-
-/bin/mkdir "$d/payload"
-/usr/bin/tar -xzf "$d/payload.tar.gz" -C "$d/payload"
-test "$(/usr/bin/shasum -a 256 \
-  "$d/payload/XnuCpuMetal.bundle/Contents/MacOS/XnuCpuMetal" |
-  /usr/bin/awk '{print $NF}')" = BUNDLE_MAIN_SHA256
-/usr/bin/codesign --verify --deep --strict "$d/payload/XnuCpuMetal.bundle"
-```
-
-确认目标 backup 已存在且可读后，替换 active bundle：
-
-```sh
-active=/Library/GPUBundles/XnuCpuMetal.bundle
-backup=/Library/GPUBundles/BACKUP_BUNDLE_NAME
-test -d "$backup"
-/bin/rm -rf "$active"
-if ! /usr/bin/ditto "$d/payload/XnuCpuMetal.bundle" "$active"; then
-  /bin/rm -rf "$active"
-  /usr/bin/ditto "$backup" "$active"
+/bin/cat > /private/var/tmp/yudi-install.sh <<'YUDI_EOF'
+#!/bin/sh
+set -eu
+D=/Library/GPUBundles
+ACTIVE=$D/XnuCpuMetal.bundle
+BACKUP=$D/.XnuCpuMetal.bundle.before-install
+STAGE=/private/var/tmp/yudi-install.$$
+PAYLOAD_BLOCKS=PAYLOAD_BLOCKS
+PAYLOAD_SHA256=PAYLOAD_SHA256
+XNU_MAIN_SHA256=XNU_MAIN_SHA256
+M2V_SHA256=M2V_SHA256
+/bin/mkdir "$STAGE"
+/bin/dd if=/dev/md0 of="$STAGE/payload.tar.gz" bs=4096 count="$PAYLOAD_BLOCKS"
+h=$(/usr/bin/shasum -a 256 "$STAGE/payload.tar.gz" | /usr/bin/awk '{print $1}')
+[ "$h" = "$PAYLOAD_SHA256" ] || { echo "YUDI_INSTALL_FAIL payload $h"; exit 1; }
+/bin/mkdir "$STAGE/payload"
+/usr/bin/tar -xzf "$STAGE/payload.tar.gz" -C "$STAGE/payload"
+P="$STAGE/payload/XnuCpuMetal.bundle"
+xh=$(/usr/bin/shasum -a 256 "$P/Contents/MacOS/XnuCpuMetal" | /usr/bin/awk '{print $1}')
+mh=$(/usr/bin/shasum -a 256 "$P/Contents/Frameworks/libxnu_m2v.dylib" | /usr/bin/awk '{print $1}')
+[ "$xh" = "$XNU_MAIN_SHA256" ] || { echo "YUDI_INSTALL_FAIL xnu $xh"; exit 1; }
+[ "$mh" = "$M2V_SHA256" ] || { echo "YUDI_INSTALL_FAIL m2v $mh"; exit 1; }
+/usr/bin/codesign --verify --deep --strict "$P"
+avail=$(/bin/df -k /System/Volumes/Data | /usr/bin/awk 'NR==2{print $4}')
+[ "$avail" -ge 262144 ] || { echo "YUDI_INSTALL_FAIL space ${avail}KB"; exit 1; }
+[ -d "$ACTIVE" ] || { echo YUDI_INSTALL_FAIL no-active; exit 1; }
+if [ -e "$BACKUP" ]; then
+  echo "YUDI_INSTALL_BACKUP_EXISTS $BACKUP"
+else
+  /bin/mv "$ACTIVE" "$BACKUP"
+fi
+if /usr/bin/ditto "$P" "$ACTIVE" && /usr/sbin/chown -R 0:0 "$ACTIVE" \
+   && [ "$(/usr/bin/shasum -a 256 "$ACTIVE/Contents/MacOS/XnuCpuMetal" | /usr/bin/awk '{print $1}')" = "$xh" ] \
+   && [ "$(/usr/bin/shasum -a 256 "$ACTIVE/Contents/Frameworks/libxnu_m2v.dylib" | /usr/bin/awk '{print $1}')" = "$mh" ] \
+   && /usr/bin/codesign --verify --deep --strict "$ACTIVE"; then
+  /bin/rm -rf "$STAGE"
+  /bin/sync
+  echo "YUDI_INSTALL_OK $xh $mh"
+else
+  /bin/rm -rf "$ACTIVE"
+  [ -d "$BACKUP" ] || { echo YUDI_INSTALL_FAIL no-backup; exit 1; }
+  /usr/bin/ditto "$BACKUP" "$ACTIVE"
+  /usr/sbin/chown -R 0:0 "$ACTIVE"
+  /usr/bin/codesign --verify --deep --strict "$ACTIVE" \
+    || { echo YUDI_INSTALL_FAIL rollback-codesign; exit 1; }
+  echo YUDI_INSTALL_ROLLED_BACK_AND_VERIFIED
   exit 1
 fi
-/usr/sbin/chown -R 0:0 "$active"
-if ! /usr/bin/codesign --verify --deep --strict "$active"; then
-  /bin/rm -rf "$active"
-  /usr/bin/ditto "$backup" "$active"
-  exit 1
-fi
-/bin/rm -rf "$d"
-/bin/sync
+YUDI_EOF
+
+/bin/sh -eu /private/var/tmp/yudi-install.sh
 ```
 
-再次核对 active bundle 的主程序和动态库哈希，然后停止访客。下一次正常启动必须
-使用同一工作盘、KC、trust cache、Android 内核和启动参数。
+脚本成功时输出 `YUDI_INSTALL_OK <主程序哈希> <m2v 哈希>`。失败时先恢复备份，
+并对恢复后的 bundle 重新做 `codesign --verify`；全部通过才输出
+`YUDI_INSTALL_ROLLED_BACK_AND_VERIFIED`。
+
+不要把"进入了回滚分支"当作回滚成功：回滚后的哈希和 `codesign --verify` 也必须
+通过。安装成功后再核对一次 active bundle 的主程序和动态库哈希，然后停止访客。
+下一次正常启动必须使用同一工作盘、KC、trust cache、Android 内核和启动参数。
 
 ## 5. 正常启动验收
 
@@ -119,6 +151,7 @@ fi
 
 ## 回滚
 
-停止访客后，进入单用户 shell，删除失败的 active bundle，再用第 4 步相同的
-`ditto` 方法恢复 backup。恢复后验证签名和哈希，再正常启动。不要覆盖原厂
+停止访客后，进入单用户 shell，删除失败的 active bundle，把备份重命名回
+`XnuCpuMetal.bundle`（同一卷内 `mv`，避免额外复制占用空间）。恢复后必须验证
+组件哈希和 `codesign --verify --deep --strict`，再正常启动。不要覆盖原厂
 `mac2.img` 或唯一备份工作盘。
