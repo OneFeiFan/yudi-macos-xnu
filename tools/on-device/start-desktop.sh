@@ -23,7 +23,8 @@ launch=${XNU_LAUNCH_DIR:-$boot/github-47723555518}
 e2e=${XNU_E2E_DIR:-/data/local/tmp/xnu-native-e2e-test}
 
 test ! -d /sys/module/xnu || { echo "xnu module is already loaded" >&2; exit 4; }
-test -x "$launch/start.sh" || { echo "launcher missing: $launch/start.sh" >&2; exit 5; }
+# Scripts copied through /sdcard often lose the execute bit; invoke with sh.
+test -r "$launch/start.sh" || { echo "launcher missing: $launch/start.sh" >&2; exit 5; }
 
 setenforce 0
 insmod "$boot/yudi_dma16.ko"
