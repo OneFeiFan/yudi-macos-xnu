@@ -4,6 +4,11 @@
 `/Library/GPUBundles/XnuCpuMetal.bundle` 的可重复安装流程。它修改 APFS
 Data 卷，只应在停止访客后的可丢弃工作盘或已经备份的工作盘上执行。
 
+如果希望全程不借助电脑、直接在平板上完成同一套事务安装，请使用
+[在平板上安装访客图形 bundle](INSTALL-ON-DEVICE.md)：它消费 Actions 生成的
+`yudi-payload.img` 和 `guest-install.sh`，与本文共用同一套哈希校验、备份和
+回滚核验逻辑。
+
 ## 1. 准备产物、清单和回滚副本
 
 从 `Build yudi Metal guest bundle (arm64e)` 下载

@@ -13,6 +13,7 @@
 | 需要生成基础盘 | [在 Linux 或 WSL2 上下载镜像并装配](docs/BUILD-IMAGE.md)，预留约 130 GB |
 | 想从源码编译工具 | [准备工具链并分组件编译](docs/BUILD-RUNTIME.md) |
 | 已有完整设备运行包 | [安装 Anland](docs/INSTALL.md#3-安装-anland-并接入-magisk)，[安装访客图形 bundle](docs/INSTALL-GUEST-BUNDLE.md)，再[配置 Magisk 手动启动](docs/MAGISK.md) |
+| 只想在平板上更新访客包（不用电脑） | 在平板上下载 Release 或 Actions 产物，按[在平板上安装访客图形 bundle](docs/INSTALL-ON-DEVICE.md) 完成事务安装并启动桌面 |
 
 ## 可以从源码构建什么
 

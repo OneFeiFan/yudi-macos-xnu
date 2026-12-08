@@ -1,0 +1,86 @@
+#!/bin/sh
+# Guest-side transactional installer for the XnuCpuMetal bundle.
+# Rendered from tools/guest-install.sh.in by tools/prepare-release-assets.sh:
+# every placeholder below is replaced with the identity of one build.
+# Run it inside the macOS single-user shell as root, with the padded payload
+# image exposed as /dev/md0 (xnu.ko hostdisk=...), e.g. through the console:
+#   /bin/sh -eu /private/var/tmp/yudi-install.sh
+set -eu
+
+PAYLOAD_BLOCKS=@@PAYLOAD_BLOCKS@@
+PAYLOAD_SHA256=@@PAYLOAD_SHA256@@
+XNU_MAIN_SHA256=@@XNU_MAIN_SHA256@@
+M2V_SHA256=@@M2V_SHA256@@
+VULKAN_SHA256=@@VULKAN_SHA256@@
+BACKUP_TAG=@@BACKUP_TAG@@
+
+D=/Library/GPUBundles
+ACTIVE=$D/XnuCpuMetal.bundle
+BK=$D/.yudi-install-backup-$BACKUP_TAG
+STAGE=/private/var/tmp/yudi-install-$BACKUP_TAG
+P=$STAGE/payload/XnuCpuMetal.bundle
+
+echo YUDI_INSTALL_START
+
+# Mount the Data volume if the single-user session has not done it yet.
+if ! /sbin/mount | /usr/bin/grep -q ' on /System/Volumes/Data '; then
+    /sbin/mount -P 1 || true
+    /usr/libexec/init_data_protection || true
+    /sbin/mount -P 2 || true
+fi
+/sbin/mount -uw /System/Volumes/Data
+
+avail=$(/bin/df -k /System/Volumes/Data | /usr/bin/awk 'NR==2{print $4}')
+[ "$avail" -ge 262144 ] || { echo "YUDI_INSTALL_FAIL space ${avail}KB"; exit 10; }
+
+/bin/mkdir -p "$STAGE"
+/bin/dd if=/dev/md0 of="$STAGE/payload.tar.gz" bs=4096 count="$PAYLOAD_BLOCKS"
+
+h=$(/usr/bin/shasum -a 256 "$STAGE/payload.tar.gz" | /usr/bin/awk '{print $1}')
+[ "$h" = "$PAYLOAD_SHA256" ] || { echo "YUDI_INSTALL_FAIL payload $h"; exit 11; }
+
+/bin/mkdir "$STAGE/payload"
+/usr/bin/tar -xzf "$STAGE/payload.tar.gz" -C "$STAGE/payload"
+
+xh=$(/usr/bin/shasum -a 256 "$P/Contents/MacOS/XnuCpuMetal" | /usr/bin/awk '{print $1}')
+mh=$(/usr/bin/shasum -a 256 "$P/Contents/Frameworks/libxnu_m2v.dylib" | /usr/bin/awk '{print $1}')
+[ "$xh" = "$XNU_MAIN_SHA256" ] || { echo "YUDI_INSTALL_FAIL xnu $xh"; exit 12; }
+[ "$mh" = "$M2V_SHA256" ] || { echo "YUDI_INSTALL_FAIL m2v $mh"; exit 13; }
+if [ -n "$VULKAN_SHA256" ]; then
+    vh=$(/usr/bin/shasum -a 256 "$P/Contents/Frameworks/libvulkan.1.dylib" | /usr/bin/awk '{print $1}')
+    [ "$vh" = "$VULKAN_SHA256" ] || { echo "YUDI_INSTALL_FAIL vulkan $vh"; exit 14; }
+fi
+echo YUDI_PAYLOAD_OK
+
+if /usr/bin/codesign --verify --deep --strict "$P" >/dev/null 2>&1; then
+    echo YUDI_CODESIGN_PAYLOAD=ok
+else
+    echo YUDI_CODESIGN_PAYLOAD=fail
+    echo YUDI_INSTALL_FAIL payload-codesign
+    exit 15
+fi
+
+[ -d "$ACTIVE" ] || { echo YUDI_INSTALL_FAIL no-active; exit 16; }
+[ ! -e "$BK" ] || { echo "YUDI_INSTALL_FAIL backup-exists $BK"; exit 17; }
+/bin/mv "$ACTIVE" "$BK"
+echo YUDI_BACKUP_RENAMED
+
+if /usr/bin/ditto "$P" "$ACTIVE" && /usr/sbin/chown -R 0:0 "$ACTIVE" \
+   && [ "$(/usr/bin/shasum -a 256 "$ACTIVE/Contents/MacOS/XnuCpuMetal" | /usr/bin/awk '{print $1}')" = "$xh" ] \
+   && [ "$(/usr/bin/shasum -a 256 "$ACTIVE/Contents/Frameworks/libxnu_m2v.dylib" | /usr/bin/awk '{print $1}')" = "$mh" ] \
+   && /usr/bin/codesign --verify --deep --strict "$ACTIVE" >/dev/null 2>&1; then
+    echo YUDI_CODESIGN_ACTIVE=ok
+    /bin/rm -rf "$STAGE"
+    /bin/sync
+    echo "YUDI_INSTALL_OK $xh $mh ${vh:-}"
+else
+    /bin/rm -rf "$ACTIVE"
+    /usr/bin/ditto "$BK" "$ACTIVE"
+    /usr/sbin/chown -R 0:0 "$ACTIVE"
+    if /usr/bin/codesign --verify --deep --strict "$ACTIVE" >/dev/null 2>&1; then
+        echo YUDI_INSTALL_ROLLED_BACK_AND_VERIFIED
+    else
+        echo YUDI_INSTALL_FAIL rollback-codesign
+    fi
+    exit 20
+fi
