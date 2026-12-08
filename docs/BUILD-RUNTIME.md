@@ -82,4 +82,4 @@ Android 内核模块按上文的内核配方编译。顶层工作流没有把这
 
 另在同一工作盘原样安装上游 v2026.12.5 的发布包。插件和四个动态库均含 `arm64e`，归档 SHA-256 与上游清单相符，访客内严格签名校验通过。WindowServer 加载时，内核报告 `library_validation_failure`，原因是平台进程拒绝非平台插件。回查启动脚本后确认该轮自定义探针也覆盖了通用启动器默认值，并漏传 `amfi_get_out_of_my_way=1`，所以该结果不能证明插件在历史开发启动配置下不可加载。[上游发布包与校验文件](https://github.com/AFK-surf/xnulinux/releases/tag/v2026.12.5)
 
-本项目 XNU 补丁在 `amfi_get_out_of_my_way=1` 时跳过 Library Validation。`lp-sip0=2` 只开放 `/Library/GPUBundles` 的 SIP 路径权限。当前通用启动器默认传入 `amfi_get_out_of_my_way=1 lp-sip0=2050`，但自定义 `BOOTARGS` 会整体替换默认值，必须显式保留所需参数。AMFI 参数会广泛放宽签名、库加载和 JIT 检查，只用于个人开发测试。12 月 7 日完整 yudi Metal 包的 GitHub 构建成功，补回参数后的最小加载验收待完成。[云端构建和部署结果](REPRODUCIBILITY.md)
+本项目 XNU 补丁在 `amfi_get_out_of_my_way=1` 时跳过 Library Validation。`lp-sip0=2` 只开放 `/Library/GPUBundles` 的 SIP 路径权限。当前通用启动器默认传入 `amfi_get_out_of_my_way=1 lp-sip0=2050`，但自定义 `BOOTARGS` 会整体替换默认值，必须显式保留所需参数。AMFI 参数会广泛放宽签名、库加载和 JIT 检查，只用于个人开发测试。12 月 7 日完整 yudi Metal 包的 GitHub 构建成功；补回参数后的最小加载验收在 2026-12-08 随 arm64e 指针认证修复一起完成，显示桥以共享单拷贝呈现帧。[云端构建和部署结果](REPRODUCIBILITY.md)

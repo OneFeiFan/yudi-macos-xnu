@@ -28,7 +28,7 @@
 
 12 月 7 日 08:50（中国标准时间），完整 GitHub bundle 已安装到本地备份恢复的工作盘，归档 SHA-256、`root:wheel` 属主和 `codesign --verify --deep --strict` 均通过。进程映射确认加载的是本轮 GitHub 构建的四个 host 组件。08:50:35，WindowServer PID 413 加载插件时遭 Library Validation 拒绝，内核与同 PID 的 CFBundle 记录均指向平台进程映射非平台插件。新插件 UUID 为 `AC09693E-944C-3F05-954D-01B664FDC46D`，显示桥收到的共享内容帧为零。
 
-本轮联合采集已锁存首次异常。失败运行使用的自定义探针遗漏了历史成功配置中的 AMFI 开发参数，因此这次结果不能说明 GitHub bundle 在原开发启动配置下仍会被拒载。补回参数后的最小 WindowServer 加载验收待完成。新用户从基础盘部署还需补齐 KC、trust cache、chroot 和设备启动器的生成及安装步骤。
+本轮联合采集已锁存首次异常。失败运行使用的自定义探针遗漏了历史成功配置中的 AMFI 开发参数，因此这次结果不能说明 GitHub bundle 在原开发启动配置下仍会被拒载。补回参数后的最小 WindowServer 加载验收已于 2026-12-08 完成（见下文 arm64e 一节）。新用户从基础盘部署仍需补齐 KC、trust cache 和 chroot 的生成步骤；设备启动链已收入 `tools/device-launch`，平板侧安装见[在平板上安装访客图形 bundle](INSTALL-ON-DEVICE.md)。
 
 随后补回参数的一轮启动到达 launcher ready，但 pixel preflight 没有记录 `source_fd`、共享帧对和更新帧；工作盘仍载入旧插件，所以这不构成候选插件的 WindowServer 加载验收；这次参数修正后的重试没有安装候选包，仍使用旧插件。设备上没有适配 Android 5.10.272 的现成 APFS 写入工具。唯一找到的 APFS 内核模块面向 WSL 6.18.58.1，在设备上因 `Exec format error` 无法加载；匹配设备内核的现存 XNU 模块不是 APFS 文件系统驱动，已有 APFS 访问工具也仅支持只读。这次重试没有向工作盘写入候选插件，也没有替换当前旧插件。访客已通过 `sync` 和 `stop_run` 正常停止，Android 模块恢复到本轮测试前状态。采集记录保存在本机 `amfi-load-20261207-2200`。
 
@@ -74,3 +74,7 @@
   dlsym/vkGetInstanceProcAddr 返回的指针签名剥掉，只适用于无指针认证的
   Rust 代码；现在由编译器按 discriminator 0 完成认证。DVM 的
   `build-metal-bridge-macos.py` 同样使用未打补丁的 ash。
+- 交付物：`guest-metal` Action 现在额外生成 4K 对齐的 `yudi-payload.img`
+  和已填好哈希的 `guest-install.sh`；`release.yml` 在推送 `v*` 标签或手动
+  指定运行号时，把这些资产连同工具包发布为公开 Release，平板可免登录
+  下载。平板侧安装步骤见[在平板上安装访客图形 bundle](INSTALL-ON-DEVICE.md)。
