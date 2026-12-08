@@ -65,3 +65,7 @@
   不能据此宣称修复完成。
 - 安装流程缺陷（`awk '{print $NF}'` 取到文件名、交互控制台无 fail-fast、
   无空间预检、回滚后未核验）已按[安装文档](INSTALL-GUEST-BUNDLE.md)修正。
+- 启用完整 ABI 后不再给 ash 打 `ash-arm64e-pointer-auth.patch`：该补丁把
+  dlsym/vkGetInstanceProcAddr 返回的指针签名剥掉，只适用于无指针认证的
+  Rust 代码；现在由编译器按 discriminator 0 完成认证。DVM 的
+  `build-metal-bridge-macos.py` 同样使用未打补丁的 ash。

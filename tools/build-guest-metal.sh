@@ -40,7 +40,12 @@ if [[ $mode == components ]]; then
     cp -R "$src/m2v-vendor-local/." m2v-vendor-local/
     cp -R "$src/xnu-m2v-bridge" .
     fetch_source ash-rs/ash 0.38.0 ash-source
-    patch -d ash-source/ash -p1 < "$src/xnu-m2v-bridge/patches/ash-arm64e-pointer-auth.patch"
+    # Do not patch ash with ash-arm64e-pointer-auth.patch here: that patch strips
+    # the signature from dlsym/vkGetInstanceProcAddr results, which was needed
+    # while the Rust side was compiled without pointer authentication. With the
+    # pauthtest ABI the compiler authenticates those discriminator-0 pointers
+    # itself; stripping them first would make every call fail authentication.
+    # DVM's build-metal-bridge-macos.py uses unpatched ash for the same reason.
     cat >> xnu-m2v-bridge/Cargo.toml <<EOF
 
 [patch.crates-io]
