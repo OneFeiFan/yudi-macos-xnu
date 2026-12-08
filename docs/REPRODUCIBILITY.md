@@ -60,9 +60,14 @@
   与 DVM 的 `build-metal-bridge-macos.py` 配方一致。本地验证：同一个探测库从
   0 条 PAC 指令变为 2375 条 `pacibsp` + 2105 条 `retab` + 78 条
   `blraa/braa` + 17 条 `paciza`，即 clang 的 arm64e ABI。
-- 状态：构建修复已提交到 `fix/arm64e-dlsym-ptrauth` 并触发 Actions 重建；
-  实机桌面验收（bridge `source=ready`、`presented > 0`、可见桌面）尚未完成，
-  不能据此宣称修复完成。
+- 实机验收：重建后的完整 bundle 来自 [run 48089814635](https://github.com/OneFeiFan/yudi-macos-xnu/actions/runs/48089814635)
+  （归档 SHA-256 `78e993c375387de83db06ffc3ab4e3e126e64cafa4538cdbf80bedb42e4e174c`），
+  事务安装输出 `YUDI_INSTALL_OK`（组件哈希与 `codesign --verify --deep --strict` 均通过）。
+  桌面会话 `zero-diag-ptrauthfix-20261208-01` 的显示桥记录 `source=shared`、
+  `presented=188`、`host_uploads=0`，帧记录全部为 `shared,1,0`；本轮启动后
+  `/Library/Logs/DiagnosticReports` 没有新的 WindowServer 报告（最新一份仍是
+  修复前 15:01 的旧报告），WindowServer 进程稳定，并抓到可见桌面截图。
+  这是一次针对本次修改的最小验收；没有运行压力测试，也没有宣称覆盖全部场景。
 - 安装流程缺陷（`awk '{print $NF}'` 取到文件名、交互控制台无 fail-fast、
   无空间预检、回滚后未核验）已按[安装文档](INSTALL-GUEST-BUNDLE.md)修正。
 - 启用完整 ABI 后不再给 ash 打 `ash-arm64e-pointer-auth.patch`：该补丁把

@@ -1,0 +1,31 @@
+{
+  "date": "2026-12-08",
+  "device": "yudi",
+  "workload": [
+    "single desktop boot validation after the arm64e pointer-authentication fix",
+    "no stress tests were run"
+  ],
+  "actions_run": 48089814635,
+  "session": "zero-diag-ptrauthfix-20261208-01",
+  "observations": {
+    "bridge_source": "shared",
+    "presented": 188,
+    "host_uploads": 0,
+    "windowserver_new_crash_reports": 0,
+    "visible_desktop": true
+  },
+  "binary_sha256": {
+    "bundle_archive": "78e993c375387de83db06ffc3ab4e3e126e64cafa4538cdbf80bedb42e4e174c",
+    "hostdisk_payload": "7bf0d798514b3688a7314fc21e94fdced369f2713d65005cd7762188323087ca",
+    "guest_metal": "d63051cd56d5702ca7aa3c9a3567b2392ed8c0ab2d36787ef850e98e2e8fb8ed",
+    "rust_runtime": "fcc7e5a314381de066c9850a78a85de2745e8f17ad0b8575e463b319d61f3dff",
+    "vulkan_loader": "16de948982afda3e8cd383df29b9f1c7d7f573d608f7bccb1e5eec12e5968277"
+  },
+  "source_commit": "c16a6ae",
+  "notes": [
+    "Rust runtime built with the derived pauthtest target spec and -Zpointer-authentication=-init-fini",
+    "PAC instruction counts in libxnu_m2v.dylib: 34477 pacibsp, 30756 retab, 2261 paciza, 4330 blraa/braa",
+    "the bundle was installed with the transactional installer and reported YUDI_INSTALL_OK",
+    "WindowServer stayed alive and the newest crash report predates this boot"
+  ]
+}
