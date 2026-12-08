@@ -70,6 +70,8 @@ Android 内核模块按上文的内核配方编译。顶层工作流没有把这
 
 [GitHub Metal 构建与下载](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/guest-metal.yml)中完整成品名为 `yudi-guest-metal-arm64e`，内含 bundle 归档和 SHA256SUMS。`yudi-metal-components-arm64e` 是中间产物，安装时使用完整成品。
 
+安装到现有工作盘时，先用 [`prepare-hostdisk-payload.py`](../tools/prepare-hostdisk-payload.py) 把 bundle 归档转换成按 4096 字节补齐的 hostdisk payload，再按[访客 bundle 安装流程](INSTALL-GUEST-BUNDLE.md)执行签名校验、替换和回滚。只复制归档到 Android 存储不会改变访客中的 `/Library/GPUBundles/XnuCpuMetal.bundle`。
+
 这个检查只确认架构。实际加载结果和平台签名限制见下节。
 
 ## 访客启动条件
@@ -78,6 +80,6 @@ Android 内核模块按上文的内核配方编译。顶层工作流没有把这
 
 用恢复工作盘启动 macOS 27.2（26B123）时，访客已运行到 loginwindow。WindowServer 加载盘内的 `XnuCpuMetal.bundle` 时报告 `have 'arm64', need 'arm64e'`，随后因找不到 Metal 设备退出。桥已建立共享池，收到的桌面内容帧为零。若遇到同一现象，先核对访客插件及其配套动态库的架构。只看到 loginwindow 进程不能确认桌面已显示。
 
-另在同一工作盘原样安装上游 v2026.12.5 的发布包。插件和四个动态库均含 `arm64e`，归档 SHA-256 与上游清单相符，访客内严格签名校验通过。WindowServer 加载时，内核仍报告 `library_validation_failure`，原因为 `mapping process is a platform binary, but mapped file is not`。显示桥收到的内容帧仍为零。在这一启动配置下，恢复桌面还需要一个符合 WindowServer 加载策略、并与 yudi 后端配套的访客图形包。[上游发布包与校验文件](https://github.com/AFK-surf/xnulinux/releases/tag/v2026.12.5)
+另在同一工作盘原样安装上游 v2026.12.5 的发布包。插件和四个动态库均含 `arm64e`，归档 SHA-256 与上游清单相符，访客内严格签名校验通过。WindowServer 加载时，内核报告 `library_validation_failure`，原因是平台进程拒绝非平台插件。回查启动脚本后确认该轮自定义探针也覆盖了通用启动器默认值，并漏传 `amfi_get_out_of_my_way=1`，所以该结果不能证明插件在历史开发启动配置下不可加载。[上游发布包与校验文件](https://github.com/AFK-surf/xnulinux/releases/tag/v2026.12.5)
 
-12 月 7 日完整 yudi Metal 包的 GitHub 构建已成功，实机安装后仍在恢复配置的 WindowServer 平台库验证处被拒绝。[云端构建和部署结果](REPRODUCIBILITY.md)
+本项目 XNU 补丁在 `amfi_get_out_of_my_way=1` 时跳过 Library Validation。`lp-sip0=2` 只开放 `/Library/GPUBundles` 的 SIP 路径权限。当前通用启动器默认传入 `amfi_get_out_of_my_way=1 lp-sip0=2050`，但自定义 `BOOTARGS` 会整体替换默认值，必须显式保留所需参数。AMFI 参数会广泛放宽签名、库加载和 JIT 检查，只用于个人开发测试。12 月 7 日完整 yudi Metal 包的 GitHub 构建成功，补回参数后的最小加载验收待完成。[云端构建和部署结果](REPRODUCIBILITY.md)

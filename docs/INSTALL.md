@@ -12,6 +12,23 @@
 
 电脑同时连着多台 Android 设备时，先运行 `adb devices -l`。把当前终端的 `ANDROID_SERIAL` 设为 yudi 的实际序列号，用 `adb shell getprop ro.product.device` 确认输出为 `yudi`。Linux / WSL 使用 `export ANDROID_SERIAL=实际序列号`，PowerShell 使用 `$env:ANDROID_SERIAL="实际序列号"`。
 
+## 安装包清单
+
+一次可以启动的安装不能只包含 macOS `disk.raw`。把下面这些同一次发布或同一次验证记录中的文件放进独立 release 目录，记录每个文件的 SHA-256，并且不要把 Apple 系统镜像、KC、trust cache、厂商固件或个人配置推到公开仓库。
+
+| 文件 | 公开来源或生成方式 | 设备目标 |
+| --- | --- | --- |
+| Android FKI `boot.img` | `gki-kernel-5.10-xiaomi-pad6max` 的匹配固件预发布，见 [内核教程](KERNEL.md) | 对应 boot 槽 |
+| `yudi_dma16.ko`、`yudi_scanout.ko`、`xnu.ko` | [`tools/build-kmods.sh`](../tools/build-kmods.sh) | 私有设备 runtime 目录，按 DMA16、scanout、writer 顺序加载 |
+| `yudi-host-display-linux-arm64.tar.gz` | `Build yudi host display stack` 的 `yudi-host-display-linux-arm64` artifact | ARM64 Debian chroot 内同一个版本目录 |
+| `XnuCpuMetal-arm64e.bundle.tar.gz` 和 `SHA256SUMS` | `Build yudi Metal guest bundle (arm64e)` 的 `yudi-guest-metal-arm64e` artifact | 访客 `/Library/GPUBundles/XnuCpuMetal.bundle`，步骤见[访客 bundle 安装](INSTALL-GUEST-BUNDLE.md) |
+| `yudi-macos-magisk.zip`、`anland-daemon-linux-arm64.tar.gz` | `Build public components` 的 `yudi-open-components` artifact | Magisk 模块与设备 daemon |
+| Anland APK | `Build patched Anland Android app` 的 `anland-yudi-unsigned-apk` artifact | 用长期保留的密钥签名后安装到 Android |
+| `disk.raw`、`kc.bin`、`trustcache.bin`、APFS UUID | 按[基础盘教程](BUILD-IMAGE.md)和对应 XNU 配方在本地生成 | 私有工作盘和启动器 |
+| `start.sh`、`active.conf` | 使用本设备的 disk、KC、trust cache、chroot 和显示进程路径配置 | `/data/adb/yudi-macos` 运行根目录 |
+
+`yudi-metal-components-arm64e` 只是 Metal 构建的中间产物，不要拿它代替完整访客 bundle。Anland 未签名 APK 也不能直接覆盖使用其他签名的现有安装。
+
 ## 1. 安装 yudi 专用 Android 内核
 
 **原厂 Android 内核无法直接启动这套 macOS。** 需要启用内置 `CONFIG_FKI=y` 的 yudi 5.10.272 构建，以及和该内核 ABI 匹配的 `xnu.ko`、`yudi_dma16.ko`、`yudi_scanout.ko` 与原厂 `msm_kgsl.ko`。
@@ -88,10 +105,19 @@ fastboot reboot
 | --- | --- |
 | FKI 对应的 `xnu.ko`、`yudi_dma16.ko`、`yudi_scanout.ko` 和匹配的原厂 KGSL | 在 Android 加载访客，提供共享缓冲和 GPU 接口。三个项目模块按 DMA16、scanout、writer 的顺序加载，构建入口见[运行组件教程](BUILD-RUNTIME.md)。 |
 | `kc.bin`、`trustcache.bin`、该工作盘的 APFS 卷标识 | 用对应 XNU 配方启动这份工作盘。启动器里的 UUID 必须从所用工作盘得到。 |
+| 当前开发版 XNU 启动参数 | 对 ad hoc 签名的本项目 Metal 插件，传入 `amfi_get_out_of_my_way=1 lp-sip0=0x802`。通用启动器默认使用等价的 `lp-sip0=2050`。自定义启动脚本若覆盖默认参数，必须显式保留它们。 |
 | 装好配套 Metal2Vulkan、Turnip 等库的可写工作盘 | 为访客提供对应的图形组件。 |
 | Android 上的宿主 chroot、renderer、daemon、显示桥和启动脚本 | 建立宿主 GPU 服务和 Android 显示链路。Anland 与启动器应使用同一个配置的 socket。 |
 
 [源码清单](SOURCE-MANIFEST.md)列出了早期实机基线的已知摘要和源码。公开构建当前覆盖基础盘、部分开放组件和 FKI 补丁。**从新生成的基础盘自动补齐访客 overlay、KC、设备启动配置，仍没有已经验收的一键安装包。** 如果没有这一套配件，先完成电脑端基础盘与源码构建。其余步骤适用于已有匹配运行包、准备在自己设备上安装的用户。
+
+`amfi_get_out_of_my_way=1` 会广泛放宽 AMFI 的代码签名、库加载和 JIT 检查。它是当前个人开发版的启动配置，只在自己的测试系统中使用。生产方案仍需完成专用签名和自有 trust cache。
+
+APFS 文件写入有主机挂载和访客写盘两种路径。旧版 Runbook 记录 Linux/WSL 主机用匹配内核的 `apfs.ko` 配合 loop 挂载 APFS 卷后写入。Android 侧的 `stage_to_image.sh` 也留有直接挂载尝试，但设备上的 `/data/local/tmp/xnu/apfs.ko` 是 x86-64、针对 WSL `6.18.58.1-microsoft-standard-WSL2` 的构建，不能加载到当前 ARM64 `5.10.272` 内核。对该 Android 内核试编外置 APFS 模块时，GKI `modpost` 因缺少所需 VFS 导出符号而失败，因此 Android Linux 自身挂载 APFS 的路径尚未验证。
+
+项目已有 Android 控制的访客写盘路径。`xnu.ko` 将 `disk=` 指向的工作盘文件作为可写虚拟磁盘提供给 macOS 访客，访客中的 `XnuDisk` 再让 APFS 挂载卷。`hostdisk=payload.img hostdisk_rw=0` 提供另一块只读 payload 盘，访客可从 `/dev/md0` 用 `dd` 读出 payload，再通过 APFS 写入 Data 卷。2026-12-07，我在可丢弃磁盘副本上完成了 16 MiB 的最小写入，停止并重启访客后只读挂载读回，SHA-256 与源 payload 一致。[XnuDisk 实现](../source/xnulinux/kexts/XnuDisk/XnuDisk.cpp) · [旧版 Linux/WSL 盘准备 Runbook](../source/yudi-integration/macos27/docs/RUNBOOK.md#8-盘准备)
+
+完整访客图形 bundle 的安装步骤、payload 对齐、签名校验、覆盖与回滚命令见[通过 XnuDisk 安装访客图形 bundle](INSTALL-GUEST-BUNDLE.md)。该流程只操作工作盘副本，不能替代与本机匹配的 KC、trust cache 和启动器。
 
 把已准备好的工作盘推到设备上有足够空间的新路径。下列示例使用 `/data/local/tmp/yudi-macos-preview`。把该路径和工作盘的启动参数同步到自己的设备启动器，勿覆盖在用盘。
 
