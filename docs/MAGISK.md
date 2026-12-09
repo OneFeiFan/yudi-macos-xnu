@@ -43,6 +43,6 @@ sh /data/adb/modules/yudi.macos.launcher/launch.sh --check "$runtime"
 
 ## 2. 手动启动
 
-打开 Anland，确认已经进入就绪的显示界面。再进入 Magisk 模块卡，找到 **Yudi macOS Launcher**，点「操作」。模块检查设备代号、启动器版本和 SHA-256，再执行设备启动器。该模块入口的实机端到端接入仍待验收。 [Magisk 官方模块指南](https://topjohnwu.github.io/Magisk/guides.html#magisk-modules)
+打开 Anland，确认已经进入就绪的显示界面。再进入 Magisk 模块卡，找到 **Yudi macOS Launcher**，点「操作」。模块检查设备代号、启动器版本和 SHA-256，再执行设备启动器。该模块入口已在 2026-12-09 实机验收：运行包从 `releases/<revision>/` 的 `bin/`、`lib/`、`share/` 启动（无 chroot），桌面走共享帧呈现（`source=shared`，`presented` 持续增长）。 [Magisk 官方模块指南](https://topjohnwu.github.io/Magisk/guides.html#magisk-modules)
 
 如果只换启动版本，可以在访客正常关机后还原旧的 `active.conf` 和对应运行包。更换工作盘、刷 Android 内核和切换 Magisk 启动版本是三项独立操作。

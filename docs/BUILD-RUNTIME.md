@@ -30,7 +30,9 @@ bash tools/build-host-display.sh out/upstream/anland out/upstream/virglrenderer 
 
 脚本按提交号导出固定版本，叠加本仓库的 KGSL 和显示桥源码。产物为 `display-bridge`、`libdisplay_producer.so`、`libvirglrenderer.so.1` 和 `vgpu-daemon-m2v-fence`。这四个文件应配套部署。[宿主构建脚本](../tools/build-host-display.sh)
 
-[GitHub ARM64 构建与下载](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/host-display.yml)上传 `yudi-host-display-linux-arm64`，包含四个运行文件的压缩归档、SHA-256 和源码提交号。产物运行于 ARM64 Linux chroot，所需动态库可用 `ldd -r` 核对。
+[GitHub ARM64 构建与下载](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/host-display.yml)上传两个归档。`yudi-host-display-linux-arm64` 包含四个运行文件、SHA-256 和源码提交号，供 ARM64 Linux chroot 使用，所需动态库可用 `ldd -r` 核对。`yudi-host-runtime-linux-arm64` 是自包含运行包（[tools/package-runtime-bundle.sh](../tools/package-runtime-bundle.sh)）：`bin/` 两个程序、`lib/` glibc loader 与全部依赖、`share/` Vulkan ICD 清单，直接以 `ld-linux --library-path` 启动，不需要 chroot。
+
+运行包内的 Turnip 固定为 [lfdevs mesa-for-android-container](https://github.com/lfdevs/mesa-for-android-container) 的 `mesa-27.0.0-devel-20261025-r2` Debian trixie 构建（整包 SHA-256 `79e1aaf5a49e204fae68a5c87c76248701ba723f4349bda87d310f456c5705cf`）。Debian 官方源的 freedreno 在实机上 `vkEnumeratePhysicalDevices` 返回 `VK_ERROR_INITIALIZATION_FAILED`，不能替代该构建。
 
 ## 已恢复的宿主接口
 
@@ -45,7 +47,7 @@ bash tools/build-host-display.sh out/upstream/anland out/upstream/virglrenderer 
 | 工作流 | 运行条件 | 产物与覆盖范围 |
 | --- | --- | --- |
 | Build public components | PR、匹配路径的推送或手动运行 | Linux Anland 守护进程和 Magisk 模块；盘装配测试使用合成输入 |
-| Build yudi host display stack | 匹配路径的 main 推送或手动运行 | ARM64 Linux 上构建 renderer、GPU daemon、显示桥和 producer，上传归档与源码提交号 |
+| Build yudi host display stack | 匹配路径的 main 推送或手动运行 | ARM64 Linux 上构建 renderer、GPU daemon、显示桥和 producer，上传 chroot 组件归档与自包含运行包（含 glibc 与 lfdevs Turnip） |
 | Build patched Anland Android app | 匹配路径的 main 推送或手动运行 | 未签名的 Android APK |
 | Build macOS base disk on a self-hosted runner | 私有仓库默认分支上手动运行，需专用 Linux runner | 在该机器上下载、校验和装配基础盘；公开仓库用户按[本地教程](BUILD-IMAGE.md)操作 |
 | Build yudi Metal guest bundle (arm64e) | 匹配路径的 main 推送或手动运行 | 先上传插件前端、Rust 桥及 Vulkan loader 的中间产物；配套 Turnip 编译成功且单架构校验通过后才上传完整 bundle |
