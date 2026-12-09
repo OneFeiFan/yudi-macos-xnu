@@ -24,8 +24,6 @@ for file in vgpu-daemon-m2v-fence display-bridge libvirglrenderer.so.1 libdispla
     [[ -f $host/$file ]] || { echo "Missing host component: $file" >&2; exit 1; }
 done
 
-mesa_version=25.0.7-2+deb13u1
-mesa_url="https://deb.debian.org/debian/pool/main/m/mesa/mesa-vulkan-drivers_${mesa_version}_arm64.deb"
 runtime=$out/runtime
 work=$(mktemp -d "$out/package.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -59,11 +57,19 @@ while ((${#queue[@]})); do
              awk '$2 == "=>" && $3 ~ /^\// { print $3 }')
 done
 
-# Debian's mesa-vulkan-drivers, the Turnip the device was validated with.
-curl -fsSL -o "$work/mesa.deb" "$mesa_url"
-dpkg-deb -x "$work/mesa.deb" "$work/mesa"
+# lfdevs' mesa-for-android-container build, the Turnip the device was
+# validated with (Mesa 27.0.0-devel, KGSL-capable; Debian's stock freedreno
+# does not initialize on this device).
+lfdevs_release=mesa-27.0.0-devel-20261025-r2
+lfdevs_asset=mesa-for-android-container_27.0.0-devel-20261025-r2_debian_trixie_arm64.tar.gz
+lfdevs_sha=79e1aaf5a49e204fae68a5c87c76248701ba723f4349bda87d310f456c5705cf
+lfdevs_url="https://github.com/lfdevs/mesa-for-android-container/releases/download/${lfdevs_release}/${lfdevs_asset}"
+curl -fsSL -o "$work/mesa.tar.gz" "$lfdevs_url"
+printf '%s  %s\n' "$lfdevs_sha" "$work/mesa.tar.gz" | sha256sum -c -
+mkdir "$work/mesa"
+tar -xzf "$work/mesa.tar.gz" -C "$work/mesa"
 turnip=$work/mesa/usr/lib/aarch64-linux-gnu/libvulkan_freedreno.so
-[[ -f $turnip ]] || { echo "Turnip is missing from the Debian package" >&2; exit 1; }
+[[ -f $turnip ]] || { echo "Turnip is missing from the lfdevs package" >&2; exit 1; }
 install -m644 "$turnip" "$runtime/lib/libvulkan_freedreno.so"
 
 # Turnip's own dependencies, resolved with the package's library directory.
