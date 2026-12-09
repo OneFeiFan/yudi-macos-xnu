@@ -439,6 +439,13 @@ impl Line {
         // Its queues idle, each under its lock: a wait on a lost device returns in finite time
         // (vkspec 5.2.3), and on one the test hook marked lost waits for the work it ran.
         old.drain_queues();
+        // The lost generation serves past before the next VkDevice is made: each carried
+        // object's parts are let go of as its carry registers them (`carry.rs`), not once every
+        // object is rebuilt, so the recovery holds one generation's memory at its peak, not two.
+        // Two made the new VkDevice's making refuse with `VK_ERROR_OUT_OF_DEVICE_MEMORY` on the
+        // device. Nothing goes here yet: `taken` is unset until `carry_to` takes its objects,
+        // and a making that fails leaves them to the generation's own drop.
+        old.shared().carry.served_past(old.shared());
         let made = match &self.recipe {
             #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
             Some(_) if self.hooks.making_fails.swap(false, Ordering::AcqRel) => {
@@ -485,9 +492,6 @@ impl Line {
         };
         self.lineage.recoveries.fetch_add(1, Ordering::AcqRel);
         self.changed.notify_all();
-        // The lost generation lets go of the carried objects' parts and its device-level objects
-        // of work once none of its command buffers records (`carry.rs`).
-        old.shared().carry.served_past(old.shared());
         let culprit = match previous {
             State::Lost { culprit, .. } => culprit,
             _ => None,
