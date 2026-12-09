@@ -4,6 +4,11 @@ s=/data/local/tmp/xnu-native-e2e-test
 r=$s/visible-ab
 c=/data/local/chroots/debian-arm64/rootfs
 repair=/data/local/tmp/yudi-redeploy-20261207/github-47723555518
+runtime_dir=${YUDI_RUNTIME_DIR:-}
+here=$(cd "$(dirname "$0")" && pwd)
+# A release directory carries the startup helpers beside this script; the
+# temporary deploy path stays the fallback for the historical layout.
+if [ -f "$here/run-startup-worker.sh" ]; then repair=$here; fi
 tag=${1:-}
 mode=${2:-observe}
 consumer=com.anland.consumer.yudisafefence
@@ -49,11 +54,19 @@ trap finish EXIT
 record "event=launcher_start pid=$$ boot_id=$(cat /proc/sys/kernel/random/boot_id)"
 require 'xnu module is already loaded' test ! -d /sys/module/xnu
 require 'session start file already exists' test ! -e "$base.start"
-require 'renderer checksum mismatch' test "$(toybox sha256sum "$c/tmp/yudi-github-20261207/libvirglrenderer.so.1" | cut -d ' ' -f 1)" = b6b2f16f0e032c475c146cf4eb140992b664191de2d3f4d81d7c6a3cb32d4c59
-require 'host executable is missing' test -x "$c/tmp/yudi-github-20261207/vgpu-daemon-m2v-fence"
-require 'host checksum mismatch' test "$(toybox sha256sum "$c/tmp/yudi-github-20261207/vgpu-daemon-m2v-fence" | cut -d ' ' -f 1)" = f0c3d8691955b4b3cb96e215ba704bc1034c4dbaaccbb6d8756450ff657cc1a2
 require 'page-group provider is unavailable' test -r /sys/module/yudi_dma16/parameters/pressure_epoch
-require 'display bridge is missing' test -x "$c/tmp/yudi-github-20261207/display-bridge"
+if [ -n "$runtime_dir" ]; then
+    require 'runtime directory is missing' test -d "$runtime_dir"
+    require 'runtime host executable is missing' test -x "$runtime_dir/bin/vgpu-daemon-m2v-fence"
+    require 'runtime bridge executable is missing' test -x "$runtime_dir/bin/display-bridge"
+    require 'runtime host launcher is missing' test -x "$here/host-runtime.sh"
+    require 'runtime bridge launcher is missing' test -x "$here/bridge-runtime.sh"
+else
+    require 'renderer checksum mismatch' test "$(toybox sha256sum "$c/tmp/yudi-github-20261207/libvirglrenderer.so.1" | cut -d ' ' -f 1)" = b6b2f16f0e032c475c146cf4eb140992b664191de2d3f4d81d7c6a3cb32d4c59
+    require 'host executable is missing' test -x "$c/tmp/yudi-github-20261207/vgpu-daemon-m2v-fence"
+    require 'host checksum mismatch' test "$(toybox sha256sum "$c/tmp/yudi-github-20261207/vgpu-daemon-m2v-fence" | cut -d ' ' -f 1)" = f0c3d8691955b4b3cb96e215ba704bc1034c4dbaaccbb6d8756450ff657cc1a2
+    require 'display bridge is missing' test -x "$c/tmp/yudi-github-20261207/display-bridge"
+fi
 record "event=disk_identity value=$(stat -c '%i,%s,%Y' "/data/local/tmp/yudi-redeploy-20261207/work-disk.img")"
 stage=consumer
 record event=stage_start
@@ -118,7 +131,11 @@ record event=stage_start
 host_ready=0
 for attempt in 1 2; do
     record "event=host_attempt attempt=$attempt"
-    launch host "$base.host.log" sh /data/local/tmp/yudi-redeploy-20261207/github-47723555518/host.sh host
+    if [ -n "$runtime_dir" ]; then
+        launch host "$base.host.log" sh "$here/host-runtime.sh" "$runtime_dir" host
+    else
+        launch host "$base.host.log" sh "$repair/host.sh" host
+    fi
     hp=$(cat "$base.host.pid")
     for tick in $(seq 1 300); do
         kill -0 "$hp" 2>/dev/null || break
@@ -130,7 +147,11 @@ done
 require 'host did not become ready' test "$host_ready" = 1
 stage=bridge
 record event=stage_start
-launch bridge "$base.bridge.log" sh "/data/local/tmp/yudi-redeploy-20261207/github-47723555518/bridge.sh" "$tag"
+if [ -n "$runtime_dir" ]; then
+    launch bridge "$base.bridge.log" sh "$here/bridge-runtime.sh" "$runtime_dir" "$tag"
+else
+    launch bridge "$base.bridge.log" sh "$repair/bridge.sh" "$tag"
+fi
 stage=network
 case "${YUDI_RECOVERED_NETWORK:-1}" in
     1) launch net "$base.net.log" sh "$repair/start-network.sh" ;;
