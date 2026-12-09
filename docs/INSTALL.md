@@ -21,11 +21,12 @@
 | Android FKI `boot.img` | `gki-kernel-5.10-xiaomi-pad6max` 的匹配固件预发布，见 [内核教程](KERNEL.md) | 对应 boot 槽 |
 | `yudi_dma16.ko`、`yudi_scanout.ko`、`xnu.ko` | [`tools/build-kmods.sh`](../tools/build-kmods.sh) | 私有设备 runtime 目录，按 DMA16、scanout、writer 顺序加载 |
 | `yudi-host-display-linux-arm64.tar.gz` | `Build yudi host display stack` 的 `yudi-host-display-linux-arm64` artifact | ARM64 Debian chroot 内同一个版本目录 |
+| `yudi-host-runtime-linux-arm64.tar.gz` | `Build yudi host display stack` 的 `yudi-host-runtime-linux-arm64` artifact | `/data/adb/yudi-macos/releases/<revision>/`（自包含运行包：`bin/`、`lib/`、`share/`，不依赖 chroot） |
 | `XnuCpuMetal-arm64e.bundle.tar.gz` 和 `SHA256SUMS` | `Build yudi Metal guest bundle (arm64e)` 的 `yudi-guest-metal-arm64e` artifact | 访客 `/Library/GPUBundles/XnuCpuMetal.bundle`，步骤见[访客 bundle 安装](INSTALL-GUEST-BUNDLE.md) |
 | `yudi-macos-magisk.zip`、`anland-daemon-linux-arm64.tar.gz` | `Build public components` 的 `yudi-open-components` artifact | Magisk 模块与设备 daemon |
 | Anland APK | `Build patched Anland Android app` 的 `anland-yudi-unsigned-apk` artifact | 用长期保留的密钥签名后安装到 Android |
 | `disk.raw`、`kc.bin`、`trustcache.bin`、APFS UUID | 按[基础盘教程](BUILD-IMAGE.md)和对应 XNU 配方在本地生成 | 私有工作盘和启动器 |
-| `start.sh`、`active.conf` | 使用本设备的 disk、KC、trust cache、chroot 和显示进程路径配置 | `/data/adb/yudi-macos` 运行根目录 |
+| `start.sh`、`active.conf` | 使用本设备的 disk、KC、trust cache 和显示进程路径配置；bundle 模式直接使用同目录的 `bin/`、`lib/`、`share/` | `/data/adb/yudi-macos` 运行根目录（`releases/<revision>/start.sh` 与运行包同目录） |
 
 `yudi-metal-components-arm64e` 只是 Metal 构建的中间产物，不要拿它代替完整访客 bundle。Anland 未签名 APK 也不能直接覆盖使用其他签名的现有安装。
 
