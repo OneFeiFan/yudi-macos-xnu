@@ -21,6 +21,7 @@ consumer=com.anland.consumer.yudisafefence
 case "$tag" in zero-diag-[a-z]*) : ;; *) printf '%s\n' 'STARTUP_FAILED invalid session tag' >&2; exit 2 ;; esac
 case "$tag" in *[!a-zA-Z0-9_-]*) printf '%s\n' 'STARTUP_FAILED invalid tag characters' >&2; exit 2 ;; esac
 case "$mode" in observe|stop-on-gpu) : ;; *) printf '%s\n' 'STARTUP_FAILED invalid observation mode' >&2; exit 2 ;; esac
+mkdir -p "$s" "$r"
 base=$r/$tag
 test ! -e "$base.launcher.status" || { printf '%s\n' 'STARTUP_FAILED session tag already used' >&2; exit 2; }
 exec 9>"$r/.start-live.lock"
