@@ -30,6 +30,16 @@
 
 `yudi-metal-components-arm64e` 只是 Metal 构建的中间产物，不要拿它代替完整访客 bundle。Anland 未签名 APK 也不能直接覆盖使用其他签名的现有安装。
 
+运行包（`yudi-host-runtime-linux-arm64.tar.gz`）是自包含的：解包到 `/data/adb/yudi-macos/releases/<revision>/` 后，`start.sh` 直接使用同目录的 `bin/`、`lib/`、`share/`，不需要 chroot。启动脚本随运行包一起分发，两者版本配对。设备端安装：
+
+```sh
+adb push yudi-host-runtime-linux-arm64.tar.gz /data/local/tmp/
+adb push tools/device-launch/install-runtime.sh /data/local/tmp/
+adb shell su -c 'sh /data/local/tmp/install-runtime.sh /data/local/tmp/yudi-host-runtime-linux-arm64.tar.gz 0.1.0-alpha.1'
+```
+
+第三个参数可选，给出已解压的 Magisk 模块目录（`Build public components` 的 `yudi-macos-magisk.zip` 解开）时一并安装到 `/data/adb/modules/yudi.macos.launcher`。安装脚本统一属主与权限、写入 `active.conf`（含 `start.sh` 的 SHA-256）并执行 `launch.sh --check` 校验；随后在 Magisk 模块卡点「操作」启动。
+
 ## 1. 安装 yudi 专用 Android 内核
 
 **原厂 Android 内核无法直接启动这套 macOS。** 需要启用内置 `CONFIG_FKI=y` 的 yudi 5.10.272 构建，以及和该内核 ABI 匹配的 `xnu.ko`、`yudi_dma16.ko`、`yudi_scanout.ko` 与原厂 `msm_kgsl.ko`。

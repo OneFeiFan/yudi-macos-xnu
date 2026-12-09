@@ -10,8 +10,8 @@
 # validated with (25.0.7-2+deb13u1).
 set -euo pipefail
 
-if [[ $# -lt 2 || $# -gt 3 ]]; then
-    echo "Usage: $0 HOST_COMPONENTS_DIR OUTPUT_DIR [SOURCE_REVISION]" >&2
+if [[ $# -lt 2 || $# -gt 4 ]]; then
+    echo "Usage: $0 HOST_COMPONENTS_DIR OUTPUT_DIR [SOURCE_REVISION] [LAUNCH_SCRIPTS_DIR]" >&2
     exit 2
 fi
 
@@ -19,6 +19,7 @@ host=$(cd "$1" && pwd)
 mkdir -p "$2"
 out=$(cd "$2" && pwd)
 revision=${3:-}
+launch_dir=${4:-}
 
 for file in vgpu-daemon-m2v-fence display-bridge libvirglrenderer.so.1 libdisplay_producer.so; do
     [[ -f $host/$file ]] || { echo "Missing host component: $file" >&2; exit 1; }
@@ -102,6 +103,17 @@ for file in "$runtime"/bin/* "$runtime"/lib/libvirglrenderer.so.1 "$runtime"/lib
         exit 1
     fi
 done
+
+# The launch scripts travel with the bundle they start, so the two cannot
+# pair with the wrong release.
+if [[ -n $launch_dir ]]; then
+    for script in start.sh host-runtime.sh bridge-runtime.sh run-startup-worker.sh \
+                  capture-startup-kernel.sh watch-iosurface-import.sh boot-probe.sh \
+                  start-network.sh pool-watch.sh; do
+        [[ -f $launch_dir/$script ]] || { echo "Missing launch script: $script" >&2; exit 1; }
+        install -m755 "$launch_dir/$script" "$runtime/$script"
+    done
+fi
 
 [[ -n $revision ]] && printf '%s\n' "$revision" > "$runtime/SOURCE-REVISION"
 

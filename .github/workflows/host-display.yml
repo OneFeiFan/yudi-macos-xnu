@@ -42,7 +42,7 @@ jobs:
           sha256sum yudi-host-display-linux-arm64.tar.gz > SHA256SUMS
       - name: Package the self-contained runtime bundle
         run: |
-          bash tools/package-runtime-bundle.sh out/display out/runtime-dist "$(git rev-parse HEAD)"
+          bash tools/package-runtime-bundle.sh out/display out/runtime-dist "$(git rev-parse HEAD)" tools/device-launch
       - uses: actions/upload-artifact@v4
         with:
           name: yudi-host-display-linux-arm64
