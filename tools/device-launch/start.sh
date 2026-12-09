@@ -5,6 +5,7 @@ r=$s/visible-ab
 c=/data/local/chroots/debian-arm64/rootfs
 repair=/data/local/tmp/yudi-redeploy-20261207/github-47723555518
 runtime_dir=${YUDI_RUNTIME_DIR:-}
+modules_dir=${YUDI_MODULES_DIR:-/data/local/tmp/yudi-redeploy-20261207}
 here=$(cd "$(dirname "$0")" && pwd)
 # A release directory carries the startup helpers beside this script; the
 # temporary deploy path stays the fallback for the historical layout.
@@ -59,6 +60,12 @@ trap finish EXIT
 record "event=launcher_start pid=$$ boot_id=$(cat /proc/sys/kernel/random/boot_id)"
 require 'xnu module is already loaded' test ! -d /sys/module/xnu
 require 'session start file already exists' test ! -e "$base.start"
+if [ ! -d /sys/module/yudi_dma16 ]; then
+    insmod "$modules_dir/yudi_dma16.ko" || fail 'display module yudi_dma16 failed to load'
+fi
+if [ ! -d /sys/module/yudi_scanout ]; then
+    insmod "$modules_dir/yudi_scanout.ko" || fail 'display module yudi_scanout failed to load'
+fi
 require 'page-group provider is unavailable' test -r /sys/module/yudi_dma16/parameters/pressure_epoch
 if [ -n "$runtime_dir" ]; then
     require 'runtime directory is missing' test -d "$runtime_dir"
