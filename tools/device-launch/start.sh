@@ -9,7 +9,12 @@ here=$(cd "$(dirname "$0")" && pwd)
 # A release directory carries the startup helpers beside this script; the
 # temporary deploy path stays the fallback for the historical layout.
 if [ -f "$here/run-startup-worker.sh" ]; then repair=$here; fi
-tag=${1:-}
+# A release directory also carries the runtime bundle itself (bin/ and lib/),
+# so start.sh runs without a chroot there unless YUDI_RUNTIME_DIR says otherwise.
+if [ -z "$runtime_dir" ] && [ -x "$here/bin/vgpu-daemon-m2v-fence" ] && [ -d "$here/lib" ]; then
+    runtime_dir=$here
+fi
+tag=${1:-zero-diag-launcher-$(cut -c1-8 /proc/sys/kernel/random/boot_id)}
 mode=${2:-observe}
 consumer=com.anland.consumer.yudisafefence
 case "$tag" in zero-diag-[a-z]*) : ;; *) printf '%s\n' 'STARTUP_FAILED invalid session tag' >&2; exit 2 ;; esac
