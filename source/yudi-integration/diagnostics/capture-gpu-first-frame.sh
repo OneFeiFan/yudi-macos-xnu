@@ -53,8 +53,8 @@ read_buffers() {
     fi
     # Fixed-shared bridge: executable, socket, raw fallback, width, height, input.
     geometry=$(tr '\000' '\n' < "/proc/$bridge/cmdline" | awk '
-        NR==1 && $0 ~ /(^|\/)(mac-anland-fixed-shared([_-].*)?|mac-anland-wait-input-or-target)$/ {known=1}
-        NR==4 {w=$0} NR==5 {h=$0}
+        $0 ~ /(^|\/)(mac-anland-fixed-shared([_-].*)?|mac-anland-wait-input-or-target|display-bridge)$/ {known=1; executable=NR}
+        known && NR==executable+3 {w=$0} known && NR==executable+4 {h=$0}
         END {
             if (known && w ~ /^[0-9]+$/ && h ~ /^[0-9]+$/ && w>0 && h>0 && w*h*4<=67108864)
                 printf "%d %d %.0f\n", w, h, w*h*4

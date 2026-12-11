@@ -1,0 +1,72 @@
+from copy import deepcopy
+from decimal import Decimal
+import importlib.util
+from pathlib import Path
+import unittest
+
+path = Path(__file__).resolve().parents[1] / "tools/guest-tests/verify-host-receipt.py"
+spec = importlib.util.spec_from_file_location("host_receipt", path)
+tool = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tool)
+
+
+def event(seq, time, op, handle=0, reply_id=0, size=0, client=30):
+    return dict(seq=seq, begin=Decimal(str(time)), end=Decimal(str(time)) + Decimal(".01"),
+                op=op, client=client, handle=handle, reply_id=reply_id, size=size, rc=0)
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        self.windows = dict(begin="0", connect="1", allocate="2", release="3", finish="4", end="5",
+                            transport="xnu-hostcall", session="test", host_starttime="100",
+                            kc_sha256="a" * 64, guest_pid=42)
+        self.output = "\n".join("pid=42 " + line for line in [
+            "awaiting=connect", "awaiting=allocate",
+            "bytes=16384 allocation_bytes=16384 type=1",
+            "step=MAP vk_result=0", "step=readback matched_bytes=16384",
+            "awaiting=release", "step=UNMAP vk_result=0",
+            "awaiting=finish", "user_api=PASS"])
+        self.events = [
+            event(1, "1.1", tool.OPEN),
+            event(2, "1.2", tool.MAP, handle=10, reply_id=7, size=16384),
+            event(3, "1.3", tool.CLOSE),
+            event(4, "1.4", tool.OPEN),
+            event(5, "2.1", tool.MAP, handle=20, reply_id=7, size=16384),
+            event(6, "3.1", tool.UNMAP, handle=7),
+            event(7, "4.1", tool.CLOSE),
+        ]
+
+    def test_closed_probe_and_reused_numeric_id(self):
+        result = tool.check(self.events, self.windows, self.output)
+        self.assertEqual(result["result"], "PASS")
+        self.assertEqual(result["open_seq"], 4)
+        self.assertEqual(result["map_seq"], 5)
+        self.assertEqual(result["unmap_seq"], 6)
+        self.assertEqual(result["closed_probe_generations"], 1)
+
+    def test_unmap_from_closed_generation_is_rejected(self):
+        rows = deepcopy(self.events)
+        rows.insert(2, event(8, "1.25", tool.UNMAP, handle=7))
+        rows = [row for row in rows if row["seq"] != 6]
+        with self.assertRaises(ValueError):
+            tool.check(rows, self.windows, self.output)
+
+    def test_missing_unmap_is_rejected(self):
+        with self.assertRaises(ValueError):
+            tool.check([r for r in self.events if r["op"] != tool.UNMAP], self.windows, self.output)
+
+    def test_duplicate_target_map_is_rejected(self):
+        rows = deepcopy(self.events)
+        rows.insert(5, event(8, "2.2", tool.MAP, handle=21, reply_id=8, size=16384))
+        with self.assertRaises(ValueError):
+            tool.check(rows, self.windows, self.output)
+
+    def test_unclosed_concurrent_client_is_rejected(self):
+        rows = deepcopy(self.events)
+        rows.insert(4, event(8, "1.5", tool.OPEN, client=31))
+        with self.assertRaises(ValueError):
+            tool.check(rows, self.windows, self.output)
+
+
+if __name__ == "__main__":
+    unittest.main()
