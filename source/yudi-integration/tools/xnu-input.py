@@ -11,10 +11,11 @@
       scroll N          wheel N notches (negative: down)
       type TEXT         type TEXT (US layout)
       key NAME...       press and release keys together (e.g. key cmd space, key return)
+      release-all       release modifiers and pointer buttons
       sleep SECONDS
 Several commands can follow one another: xnu-input.py click 640 400 type hello key return
 """
-import struct, sys, time
+import signal, struct, sys, time
 
 EV_SYN, EV_KEY, EV_REL, EV_ABS = 0, 1, 2, 3
 BTN = {'left': 0x110, 'right': 0x111, 'middle': 0x112}
@@ -37,15 +38,21 @@ SHIFTED = {'!': '1', '@': '2', '#': '3', '$': '4', '%': '5', '^': '6', '&': '7',
 
 
 class Input:
-    def __init__(self, path, width, height):
+    def __init__(self, path, width, height, interval=0.02):
         self.out, self.w, self.h = open(path, 'ab', buffering=0), width, height
+        self.interval = interval
 
     def ev(self, t, c, v):
         self.out.write(struct.pack('<HHi', t, c, v))
 
     def syn(self):
         self.ev(EV_SYN, 0, 0)
-        time.sleep(0.02)
+        time.sleep(self.interval)
+
+    def release_all(self):
+        for code in (29, 42, 56, 125, 97, 54, 100, 126, 272, 273, 274):
+            self.ev(EV_KEY, code, 0)
+        self.syn()
 
     def move(self, x, y):
         self.ev(EV_ABS, 0, int(x * 32767 / (self.w - 1)))
@@ -77,7 +84,7 @@ class Input:
 
 
 def main(argv):
-    path, screen = '/var/tmp/xnu-input', '1280x800'
+    path, screen, interval = '/var/tmp/xnu-input', '1280x800', 0.02
     while argv and argv[0].startswith('--'):
         opt, value = argv[0], argv[1]
         argv = argv[2:]
@@ -85,37 +92,53 @@ def main(argv):
             path = value
         elif opt == '--screen':
             screen = value
+        elif opt == '--interval':
+            interval = float(value)
+            if not 0.001 <= interval <= 2:
+                sys.exit('--interval must be between 0.001 and 2 seconds')
     w, h = (int(v) for v in screen.split('x'))
-    d = Input(path, w, h)
-    i = 0
-    while i < len(argv):
-        cmd = argv[i]; i += 1
-        if cmd == 'move':
-            d.move(float(argv[i]), float(argv[i + 1])); i += 2
-        elif cmd in ('click', 'rclick'):
-            if i + 1 < len(argv) and argv[i].replace('.', '').isdigit():
+    d = Input(path, w, h, interval)
+    def terminate(signum, _frame):
+        raise SystemExit(128 + signum)
+    previous_term = signal.signal(signal.SIGTERM, terminate)
+    try:
+        i = 0
+        while i < len(argv):
+            cmd = argv[i]; i += 1
+            if cmd == 'move':
                 d.move(float(argv[i]), float(argv[i + 1])); i += 2
-            b = 'left' if cmd == 'click' else 'right'
-            d.button(b, True); d.button(b, False)
-        elif cmd == 'drag':
-            x1, y1, x2, y2 = (float(v) for v in argv[i:i + 4]); i += 4
-            d.move(x1, y1); d.button('left', True)
-            for s in range(1, 11):
-                d.move(x1 + (x2 - x1) * s / 10, y1 + (y2 - y1) * s / 10)
-            d.button('left', False)
-        elif cmd == 'scroll':
-            d.ev(EV_REL, 8, int(argv[i])); d.syn(); i += 1
-        elif cmd == 'type':
-            d.type(argv[i]); i += 1
-        elif cmd == 'key':
-            names = []
-            while i < len(argv) and argv[i] in KEYS:
-                names.append(KEYS[argv[i]]); i += 1
-            d.keys(names)
-        elif cmd == 'sleep':
-            time.sleep(float(argv[i])); i += 1
-        else:
-            sys.exit(f'unknown command {cmd}')
+            elif cmd in ('click', 'rclick'):
+                if i + 1 < len(argv) and argv[i].replace('.', '').isdigit():
+                    d.move(float(argv[i]), float(argv[i + 1])); i += 2
+                b = 'left' if cmd == 'click' else 'right'
+                d.button(b, True); d.button(b, False)
+            elif cmd == 'drag':
+                x1, y1, x2, y2 = (float(v) for v in argv[i:i + 4]); i += 4
+                d.move(x1, y1); d.button('left', True)
+                for s in range(1, 11):
+                    d.move(x1 + (x2 - x1) * s / 10, y1 + (y2 - y1) * s / 10)
+                d.button('left', False)
+            elif cmd == 'scroll':
+                d.ev(EV_REL, 8, int(argv[i])); d.syn(); i += 1
+            elif cmd == 'type':
+                d.type(argv[i]); i += 1
+            elif cmd == 'key':
+                names = []
+                while i < len(argv) and argv[i] in KEYS:
+                    names.append(KEYS[argv[i]]); i += 1
+                d.keys(names)
+            elif cmd == 'release-all':
+                d.release_all()
+            elif cmd == 'sleep':
+                time.sleep(float(argv[i])); i += 1
+            else:
+                sys.exit(f'unknown command {cmd}')
+    except BaseException:
+        d.release_all()
+        raise
+    finally:
+        signal.signal(signal.SIGTERM, previous_term)
+
 
 
 if __name__ == '__main__':
