@@ -27,7 +27,8 @@ Anland 消费端应用、以及一个已经按 [INSTALL](INSTALL.md) 配置好�
   - `yudi-payload.img`
   - `guest-install.sh`
   - `yudi-on-device-tools.tar.gz`
-  - `SHA256SUMS`、`MANIFEST.json`
+  - `guest-metal.trustcache`、`guest-metal-trustcache.json`
+  - `RELEASE-SHA256SUMS`、`SHA256SUMS`、`MANIFEST.json`
 
   在平板浏览器里直接下载到 `Download` 目录。
 - **Actions 产物（需在平板浏览器登录 GitHub）**：打开对应
@@ -38,6 +39,31 @@ Anland 消费端应用、以及一个已经按 [INSTALL](INSTALL.md) 配置好�
 产物由 Actions 在同一轮构建里生成：`yudi-payload.img` 是补齐到 4096 字节
 的 hostdisk 镜像，`guest-install.sh` 已经把本次构建的归档、payload 和各组件
 SHA-256 写死，安装时逐个校验。
+
+同一轮还会从最终签名后的 bundle 提取每个 Mach-O 的 CodeDirectory 哈希，
+生成 `guest-metal.trustcache` 和逐文件清单 `guest-metal-trustcache.json`。
+`MANIFEST.json` 记录缓存的 SHA-256、条目数和各组件的 CodeDirectory 哈希。
+`codesign --verify` 成功证明文件签名结构有效，桌面启动还要求访客加载的
+开发信任缓存覆盖这组实际二进制。
+
+这个补充缓存只包含本轮 bundle 的组件。首次准备和每次更新 bundle 时，
+需要在构建主机或已配好 Python 3 的终端环境中，用随工具包提供的脚本
+将它们配入这份工作盘的完整启动缓存。以解压的最终 bundle 为输入：
+
+```sh
+python3 tools/build-guest-trustcache.py \
+    --base firmware-current/trustcache.bin \
+    --output firmware-next/trustcache.bin \
+    --manifest firmware-next/trustcache-manifest.json \
+    XnuCpuMetal.bundle
+```
+
+先建立独立的 `firmware-next` 目录，保留当前固件目录供回滚。脚本保留原缓存
+的全部条目，对新条目排序、去重，并从签名中的 CodeDirectory 计算哈希。
+更新启动器对应版本的固件路径和缓存摘要，使 KC、完整缓存和 bundle 配套。
+已有启动器会核对固定摘要，文件名相同并不能证明已经加载了新缓存。
+启动时还需有加载成功回执，并核对 WindowServer 实际加载的插件身份。
+
 
 ## 2. 在平板上准备
 

@@ -50,11 +50,13 @@ jobs:
           set -euo pipefail
           mkdir release
           cp dist/release/yudi-payload.img dist/release/guest-install.sh \
-             dist/release/MANIFEST.json dist/release/yudi-on-device-tools.tar.gz release/
+             dist/release/MANIFEST.json dist/release/yudi-on-device-tools.tar.gz \
+             dist/release/guest-metal.trustcache dist/release/guest-metal-trustcache.json release/
           cp dist/XnuCpuMetal-arm64e.bundle.tar.gz release/
           cd release
           sha256sum yudi-payload.img guest-install.sh MANIFEST.json \
             yudi-on-device-tools.tar.gz XnuCpuMetal-arm64e.bundle.tar.gz \
+            guest-metal.trustcache guest-metal-trustcache.json \
             > RELEASE-SHA256SUMS
       - name: Create or update the release
         env:

@@ -26,7 +26,7 @@ jobs:
           sudo apt-get install -y gcc-aarch64-linux-gnu liblz4-1
       - name: Validate manifest and module
         run: python3 tools/build.py verify
-      - name: Test base disk assembly with synthetic inputs
+      - name: Test packaging, guest cache and base disk assembly
         run: python3 -B -m unittest discover -s tests -v
       - name: Build redistributable components
         run: python3 tools/build.py components --output out

@@ -6,6 +6,9 @@ on:
     paths:
       - '.github/workflows/guest-metal.yml'
       - 'tools/build-guest-metal.sh'
+      - 'tools/prepare-release-assets.sh'
+      - 'tools/build-guest-trustcache.py'
+      - 'tools/guest-install.sh.in'
       - 'source/graphics/metal2vulkan/**'
       - 'source/graphics/turnip/**'
       - 'source/xnulinux/gpu/xnu-cpu-metal/src/**'
@@ -48,6 +51,8 @@ jobs:
             ${{ runner.temp }}/guest-dist/release/yudi-payload.img
             ${{ runner.temp }}/guest-dist/release/guest-install.sh
             ${{ runner.temp }}/guest-dist/release/MANIFEST.json
+            ${{ runner.temp }}/guest-dist/release/guest-metal.trustcache
+            ${{ runner.temp }}/guest-dist/release/guest-metal-trustcache.json
             ${{ runner.temp }}/guest-dist/release/yudi-on-device-tools.tar.gz
             ${{ runner.temp }}/guest-dist/release/SHA256SUMS
           if-no-files-found: error
