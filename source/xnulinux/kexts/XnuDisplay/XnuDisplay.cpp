@@ -1410,7 +1410,8 @@ bool XnuDisplay::copySharedBgra(const uint8_t *pixels, uint64_t stride, uint32_t
                 else
                     ranges[count++] = {phys, YUDI_SCANOUT_GROUP_BYTES};
             }
-            const IOOptionBits opts = kIODirectionOut | kIOMemoryTypePhysical64 | kIOMemoryMapperNone;
+            const IOOptionBits opts = static_cast<IOOptionBits>(kIODirectionOut) |
+                                      kIOMemoryTypePhysical64 | kIOMemoryMapperNone;
             IOMemoryDescriptor *desc = IOMemoryDescriptor::withAddressRanges(ranges, count, opts, nullptr);
             IOFreeData(ranges, groups * sizeof(IOAddressRange));
             if (desc) {

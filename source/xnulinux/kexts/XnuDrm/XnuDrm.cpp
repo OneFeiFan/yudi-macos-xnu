@@ -151,9 +151,18 @@ IOReturn AGXDeviceUserClient::doMap(IOExternalMethodArguments *a)
 		return kIOReturnNoMemory;
 	}
 	uint64_t id = r->arg0;
+	// MAP owns a host reference until it is stored in fSlots or returned with UNMAP.
+	// Call after unlocking: simple() takes gCallLock for its own request.
+	const auto discardHostMap = [this, id]() {
+		xnudrm_hdr reply;
+		long len = simple(XNUDRM_UNMAP, id, 0, &reply);
+		if (len < 0 || reply.status)
+			IOLog("XnuDrm: failed to discard map %llu (%ld, %d)\n", id, len, len < 0 ? 0 : reply.status);
+		return kIOReturnNoMemory;
+	};
 	uint32_t nr = r->payload_len / sizeof(xnudrm_range);
 	IOAddressRange *ranges = (IOAddressRange *)IOMallocData(nr * sizeof(IOAddressRange));
-	if (!ranges) { IOLockUnlock(gCallLock); return kIOReturnNoMemory; }
+	if (!ranges) { IOLockUnlock(gCallLock); return discardHostMap(); }
 	const xnudrm_range *rg = (const xnudrm_range *)(gOut + sizeof(xnudrm_hdr));
 	for (uint32_t i = 0; i < nr; i++) ranges[i] = (IOAddressRange){ rg[i].pa, rg[i].len };
 	IOLockUnlock(gCallLock);
@@ -170,16 +179,14 @@ IOReturn AGXDeviceUserClient::doMap(IOExternalMethodArguments *a)
 	IOMemoryMap *map = md ? md->createMappingInTask(fTask, 0, kIOMapAnywhere | kIOMapCopybackInnerCache) : nullptr;
 	if (!map) {
 		if (md) md->release();
-		xnudrm_hdr ur;
-		simple(XNUDRM_UNMAP, id, 0, &ur);
-		return kIOReturnNoMemory;
+		return discardHostMap();
 	}
 	unsigned i;
 	for (i = 0; i < fNSlots && fSlots[i].map; i++) ;
 	if (i == fNSlots) {
 		unsigned nn = fNSlots ? fNSlots * 2 : 64;
 		Slot *s = (Slot *)IOMallocZeroData(nn * sizeof(Slot));
-		if (!s) { map->release(); md->release(); return kIOReturnNoMemory; }
+		if (!s) { map->release(); md->release(); return discardHostMap(); }
 		if (fSlots) { memcpy(s, fSlots, fNSlots * sizeof(Slot)); IOFreeData(fSlots, fNSlots * sizeof(Slot)); }
 		fSlots = s; fNSlots = nn;
 	}
