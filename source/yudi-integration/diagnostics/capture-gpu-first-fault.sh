@@ -217,6 +217,7 @@ touch "$out/ready"
 deadline=$(deadline_after "$duration")
 phase=''
 last_frame=''
+last_presented=''
 last_progress=$(whole_uptime)
 reason=''
 high_fd=0
@@ -226,6 +227,18 @@ while [ "$(whole_uptime)" -lt "$deadline" ] && [ ! -f "$out/stop" ]; do
     configured_phase=$(cat "$out/phase")
     frame=$(tail -n 1 "$session.frames.csv")
     serial=$(printf '%s\n' "$frame" | cut -d , -f 2)
+    # CSV is stdio-buffered. Only a valid increasing live present count
+    # is additional progress; missing records do not reset the stall timer.
+    presented=$(tail -n 20 "$session.bridge.log" | awk '/^source=/ { for(i=1;i<=NF;i++) if($i ~ /^presented=[0-9]+$/) {value=$i; sub(/^presented=/,"",value)} } END {print value}')
+    counter_regressed=0
+    if [ -n "$presented" ]; then
+        if [ -n "$last_presented" ] && [ "$presented" -lt "$last_presented" ]; then
+            counter_regressed=1
+        elif [ "$presented" != "$last_presented" ]; then
+            last_progress=$tick
+        fi
+        last_presented=$presented
+    fi
     if [ "$phase" != "$configured_phase" ] || [ "$serial" != "$last_frame" ]; then
         phase=$configured_phase
         last_frame=$serial
@@ -252,6 +265,8 @@ while [ "$(whole_uptime)" -lt "$deadline" ] && [ ! -f "$out/stop" ]; do
         reason=host_exited
     elif [ "$(proc_start "$bridge")" != "$bridge_start" ]; then
         reason=bridge_exited
+    elif [ "$counter_regressed" -eq 1 ]; then
+        reason=presentation_counter_regressed
     elif [ -f "$out/guest-fault" ]; then
         reason=guest_reported_fault
     elif [ "${phase##* }" = active ] && [ "$((tick - last_progress))" -ge 8 ]; then

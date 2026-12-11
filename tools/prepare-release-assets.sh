@@ -78,7 +78,7 @@ PY
 
 tar -czf "$out/yudi-on-device-tools.tar.gz" -C "$root" \
     tools/on-device tools/device-launch tools/guest-install.sh.in \
-    tools/prepare-hostdisk-payload.py tools/build-guest-trustcache.py docs/INSTALL-ON-DEVICE.md
+    tools/prepare-hostdisk-payload.py tools/build-guest-trustcache.py tools/guest-tests docs/INSTALL-ON-DEVICE.md
 
 cd "$out"
 sha256sum yudi-payload.img guest-install.sh MANIFEST.json \
