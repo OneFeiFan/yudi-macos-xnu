@@ -574,6 +574,11 @@ static long __nocfi xnu_hook_body(unsigned long call, unsigned long a1, unsigned
 		if (q && q->result > 0) acct_disk_slot[this_slot()] += (unsigned long)q->result;
 		return 0;
 	}
+	if (call == LINUX64_CALL_DISK_SYNC) {
+		if (a1)
+			*(long long *)a1 = dk_file ? fki_file_sync(dk_file) : -ENXIO;
+		return 0;
+	}
 	if (call == LINUX64_CALL_KEYSTORE_RW) {		/* the keystore file: q->result = bytes moved or -errno */
 		struct linux64_rw_req *q = (struct linux64_rw_req *)a1;
 		if (!q) return 0;
