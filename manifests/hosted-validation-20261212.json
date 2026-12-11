@@ -1,0 +1,78 @@
+{
+  "date": "2026-12-12",
+  "device": "yudi",
+  "scope": "hosted startup and the buffer mapping minimum case",
+  "source_base": "93f14197028ec434d908958fe4c30c3fc60c2405",
+  "runtime_fixes_commit": "ddf7a41",
+  "android": {
+    "release": "5.10.272",
+    "boot_sha256": "0b868ade2dfc040656c3f4422fe513d387bdf7dafa4ced78166c06875e76fcbe",
+    "kernel_sha256": "958a83d6acf58fd114cdd42e73d8c482668b131e895b8ac4a3dc205fdd26b5b3",
+    "existing_exports_checked": 7345,
+    "changed_crc_class_or_namespace": {},
+    "missing_exports": [],
+    "added_exports": [
+      "fki_file_sync"
+    ],
+    "booted": true,
+    "kgsl_and_display_modules_loaded": true
+  },
+  "guest": {
+    "kc_sha256": "d7403abee475de04b4cc389cef36818c99d61f0c6ee6dc397e3fe9b01d6536ff",
+    "trustcache_sha256": "e442f40308bd735d062818c29ad51c7bf36918f6e4fcf77a33d2a02b958356e6",
+    "development_cache_entries": 18517,
+    "original_cache_entries_preserved": 18512,
+    "development_entries_added": 5,
+    "visible_login": true,
+    "unlocked_desktop": true,
+    "driver_source_sha256": {
+      "source/xnulinux/kexts/XnuCPU/XnuCPU.cpp": "6a87bb1d08e9191ba5661bf18bd7162b2ddd018cbd8734fbfb8ea00fc62bd9da",
+      "source/xnulinux/kexts/XnuCpuMetal/XnuCpuMetal.cpp": "434819b1f3463468d3eb5ac72e007ff7b092031971f7d626683f6f64250f22a8",
+      "source/xnulinux/kexts/XnuDisk/XnuDisk.cpp": "b565d084f9c390d90b7a339530758ded5c436a2b9e8889767c4ee54eeb694915",
+      "source/xnulinux/kexts/XnuDisplay/XnuDisplay.cpp": "bcfa0e07dd9f30febbd416730d89a58266894f46b55a6ee8f0d92c6053297655",
+      "source/xnulinux/kexts/XnuDrm/XnuDrm.cpp": "b368451e9f3a162a47becaa384dcae0355594943d77f12662ec89ae3d666746e",
+      "source/xnulinux/kexts/XnuEAN/XnuEAN.cpp": "0731f45a4c04fba2a47ac9e54d4ded489e762ac52bcd1215dbca6589878c30da",
+      "source/xnulinux/kexts/XnuEthernet/XnuEthernet.cpp": "9d3ce3cf3e77b36a328dee2e162d34db47b698aaaed5d7b1074eb13df90691a1",
+      "source/xnulinux/kexts/XnuInput/XnuInput.cpp": "c6441f28b27418de6a7cd4cd78f6960009f711807c0e2387333d0610a3b7a76c"
+    },
+    "guest_metal_sha256": "d63051cd56d5702ca7aa3c9a3567b2392ed8c0ab2d36787ef850e98e2e8fb8ed",
+    "rust_runtime_sha256": "fcc7e5a314381de066c9850a78a85de2745e8f17ad0b8575e463b319d61f3dff",
+    "vulkan_loader_sha256": "16de948982afda3e8cd383df29b9f1c7d7f573d608f7bccb1e5eec12e5968277",
+    "shared_single_copy_observed": true,
+    "host_uploads_observed": 0
+  },
+  "mapping": {
+    "result": "PASS",
+    "kc_sha256": "d7403abee475de04b4cc389cef36818c99d61f0c6ee6dc397e3fe9b01d6536ff",
+    "guest_pid": 1422,
+    "client": 30,
+    "open_seq": 395609,
+    "close_seq": 397856,
+    "closed_probe_generations": 1,
+    "handle": 4235,
+    "map_id": 45,
+    "bytes": 16384,
+    "map_seq": 396591,
+    "unmap_seq": 397411,
+    "map_rc": 0,
+    "unmap_rc": 0,
+    "cli_exit": 0,
+    "user_api": "PASS",
+    "trace_attached": true,
+    "trustcache_sha256": "e442f40308bd735d062818c29ad51c7bf36918f6e4fcf77a33d2a02b958356e6"
+  },
+  "diagnostic_fixes": [
+    "recognize the current display-bridge executable and its shared buffers",
+    "use unbuffered presentation progress alongside buffered frame CSV",
+    "track host clients by OPEN-to-CLOSE generation when numeric IDs are reused"
+  ],
+  "combination_acceptance": {
+    "status": "incomplete",
+    "remaining": [
+      "video visible presentation",
+      "multi-window actions",
+      "dynamic lockscreen and wake",
+      "complete combined workload"
+    ]
+  }
+}
