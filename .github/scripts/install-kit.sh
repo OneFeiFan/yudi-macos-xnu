@@ -29,6 +29,7 @@ else
 fi
 # Overlay updated, portable launcher templates on the checked binaries.
 cp docs/DEVICE-KIT.md "$dest/README.md"
+cp docs/UPGRADE.md "$dest/"
 if [[ -d "$source_dir/network" ]]; then
     cp -R "$source_dir/network" "$dest/"
     sh -n "$dest/network/runtime.sh"
@@ -38,7 +39,11 @@ elif [[ "${GITHUB_ACTIONS:-}" == true ]]; then
     echo 'Missing guest networking build' >&2
     exit 1
 fi
-cp tools/installer/{yudi.py,guest_pair.py,kernel_release.py,select-kit.sh} "$dest/"
+cp tools/installer/{yudi.py,guest_pair.py,kernel_release.py,updates.py,runtime_update.py,select-kit.sh,update-slot.sh,stop-guest.sh} "$dest/"
+# Always bundle the module from this installer commit, even for pinned graphics.
+python3 -B tools/build.py module --output "$dest/components/yudi-macos-magisk.zip"
+sh -n "$dest/update-slot.sh"
+sh -n "$dest/stop-guest.sh"
 sh -n "$dest/select-kit.sh"
 cp tools/prepare-kit.py "$dest/prepare.py"
 cp tools/disk_layout.py "$dest/disk_layout.py"

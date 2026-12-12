@@ -4,6 +4,10 @@
 
 只适用于小米 Pad 6 Max 14（yudi）。先核对[设备、解锁风险和空间要求](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/INSTALL.md)。主机用 Linux 或 WSL2、更新过的 Python 3.10 以上版本和 adb。以下命令在 Bash 下执行，不需要克隆仓库、编译驱动或安装 Xcode、NDK、Rust。
 
+## 已安装的设备
+
+请先看随包的 `UPGRADE.md` 或[在线升级说明](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/UPGRADE.md)。旧版设备首次接入时直接下载含 `updates.py` 的新安装包。在原访客运行时用 `upgrade` 暂存差异，保存工作后用 `apply` 试启动。桌面确认后使用 `confirm`，异常时使用 `rollback`。保留原工作盘，不需要重新传输镜像。启动模块里的 WebUI 可查看 GitHub Releases。
+
 ## 自动安装入口
 
 **第一次安装**　准备自己的 macOS 27.2（26B123）系统盘，下载并解压本次 Actions 的 `yudi-install-kit`。无需从能启动的旧设备导出文件。新版安装器会在电脑上自动生成 `kc.bin`、`trustcache.bin` 和 `trustcache-manifest.json`。本流程针对 Linux x86_64 或 WSL2 x86_64。Android 内核仍由独立仓库提供。
@@ -68,7 +72,7 @@ python3 -B yudi.py start --state "$state"
 
 `reuse` 只暂存新的运行包。它不读取电脑上的整盘，不向工作盘写入访客组件，不更改默认项，也不会停止当前桌面。第二步 `start` 才从同一块盘启动。这个流程没有独立的磁盘快照，启动后产生的系统写入仍在原工作盘上。需要隔离测试时再用独立盘。若载荷、固件或盘身份不同，工具会停止。它不会自动重装或切换成整盘上传。此模式无需 `finish`，不启用联网时省略 `--network-dns auto`。
 
-**升级和中断**　默认状态目录为 `~/.local/share/yudi-kit/current`，也可为新版本指定空的 `--state` 目录。所有子命令使用同一目录。需备份其中的 `identity/`、`session.json`、设备上的工作盘和配套 keystore。更换目录前请保留原有签名身份。不要公开这些文件。大盘按 256 MiB 分块压缩传输。每写完一块就保存进度。若 USB 中断，在原设备、原安装包、同一 `--state` 下重跑原命令，从最后一个已确认的块续传。最后比对完整磁盘 SHA-256，通过才会启用工作盘。断开连接导致无法判断是否已写入访客或是否已经启动时，安装器停止并保留现场，不会盲目重复写盘。请查看 `session.json`、平板工作盘旁的 `.yudi/setup-*.log` 与 `.yudi/visible-ab/`。
+**首次安装中断**　默认状态目录为 `~/.local/share/yudi-kit/current`，也可为新版本指定空的 `--state` 目录。所有子命令使用同一目录。需备份其中的 `identity/`、`session.json`、设备上的工作盘和配套 keystore。更换目录前请保留原有签名身份。不要公开这些文件。大盘按 256 MiB 分块压缩传输。每写完一块就保存进度。若 USB 中断，在原设备、原安装包、同一 `--state` 下重跑原命令，从最后一个已确认的块续传。最后比对完整磁盘 SHA-256，通过才会启用工作盘。断开连接导致无法判断是否已写入访客或是否已经启动时，安装器停止并保留现场，不会盲目重复写盘。请查看 `session.json`、平板工作盘旁的 `.yudi/setup-*.log` 与 `.yudi/visible-ab/`。
 
 **Android 内核**　内核由[独立项目](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases)维护。只有需要取得新 boot 时才执行 `python3 -B yudi.py kernel`。该命令下载并校验上游发布件，包含预发布，排除缺少同步接口的 pre.1。不会刷机。已安装配套内核请直接进行预检。
 
@@ -93,7 +97,7 @@ cat REVISIONS.json
 | kernel | arm64e XNU 内核、8 个编译好的驱动、离线装配与校验工具 |
 | host | 自带运行库的渲染器、显示桥和共享传输组件 |
 | guest/release | Metal、M2V、Vulkan loader、Turnip 的配套载荷和访客安装事务 |
-| components | Magisk 手动启动模块、Anland 守护进程 |
+| components | KernelSU / Magisk 启动模块（含 WebUI）、Anland 守护进程 |
 | anland | 未签名 APK。已有兼容客户端可保留，首次安装使用自己的长期签名密钥 |
 
 单独的 `yudi-device-kit` 只是图形和应用子包，缺少两个内核任务的产物。复刻仓库时将含本工作流的分支设为默认分支并启用 Actions。选择 **Run workflow** 后所有构建任务使用同一提交，任一必需任务失败都不会发布安装包。候选分支推送时，使用 `INPUTS.json` 记录的固定归档与当前网络组件合包，固定每份的构建号、源码提交和 ZIP 摘要。后续手动构建不依赖这些临时归档。不要把不同构建的清单和动态库混用。

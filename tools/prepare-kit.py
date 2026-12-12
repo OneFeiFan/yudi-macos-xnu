@@ -154,6 +154,8 @@ def prepare(args):
             (runtime / sub).mkdir()
             for name in files:
                 shutil.copyfile(src / name, runtime / sub / name)
+        (runtime/'INSTALLER-REVISION').write_text(versions['installer'] + '\n')
+        (runtime/'MACOS-BUILD').write_text('26B123\n')
         if args.network_dns:
             dns = ipaddress.IPv4Address(args.network_dns)
             if (dns.is_multicast or dns.is_unspecified or dns.is_loopback or dns.is_link_local

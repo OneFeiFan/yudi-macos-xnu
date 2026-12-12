@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; connect-src https://api.github.com; img-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Yudi · 运行环境更新</title><link rel="stylesheet" href="style.css">
+<script src="channel.js" defer></script><script src="app.js" defer></script></head>
+<body><main>
+<header><span class="logo"><i></i><i></i><i></i></span><b>Yudi</b><span id="module">运行环境</span></header>
+<section class="hero">
+<svg viewBox="0 0 540 230" preserveAspectRatio="none" aria-hidden="true">
+<circle cx="415" cy="99" r="59" fill="#ffd994"/>
+<path d="M-20 175 Q122 89 235 153 T410 153 T600 148 V260 H-20" fill="#389897"/>
+<path d="M-20 190 Q114 138 206 180 T429 160 T600 148 V260 H-20" fill="#167477"/>
+<path d="M-20 202 Q114 185 218 211 T429 188 T600 170 V260 H-20" fill="#11545f"/>
+</svg>
+<div><small>小米平板 6 Max 14</small><h1>运行环境更新</h1>
+<p id="local">正在读取当前版本</p></div>
+</section>
+<div class="controls"><label><input type="checkbox" id="preview">包含预发布版</label><button id="refresh">检查更新</button></div>
+<section class="results" aria-live="polite"><small>GitHub Releases</small>
+<h2 id="state">尚未检查</h2><p id="desc">仅检查项目运行组件，不升级 macOS 或刷写 Android。</p>
+<div id="available" hidden><h3 id="tag"></h3><p id="detail"></p><p id="notes"></p>
+<div id="instructions" hidden><p>在电脑的安装包目录运行以下命令下载更新。下载后请先查看新版说明。</p><code id="command"></code><button id="copy">复制命令</button></div>
+</div></section>
+<footer>OneFeiFan / yudi-macos-xnu<br>手动检查 · 不上传设备信息 · 不自动安装</footer>
+</main></body></html>

@@ -19,7 +19,8 @@ ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "manifests/baseline.json"
 ANLAND = ROOT / "vendor/anland"
 MODULE = ROOT / "magisk"
-MODULE_FILES = ("action.sh", "launch.sh", "module.prop", "skip_mount")
+MODULE_FILES = ("action.sh", "launch.sh", "module.prop", "skip_mount", "version.sh",
+                "webroot/index.html", "webroot/style.css", "webroot/channel.js", "webroot/app.js")
 ANLAND_SOURCES = ("daemon/daemon.c", "libdisplay_daemon/display_daemon.c", "common/socket_utils.c")
 
 
@@ -50,7 +51,7 @@ def verify_module():
         data = (MODULE / name).read_bytes()
         if b"\r" in data:
             raise ValueError(f"Convert {name} to Unix line endings")
-    for name in ("action.sh", "launch.sh"):
+    for name in ("action.sh", "launch.sh", "version.sh"):
         subprocess.run(["sh", "-n", str(MODULE / name)], check=True)
 
     # Check the same manifest/launcher gate that the Android Action uses.
@@ -73,6 +74,16 @@ def verify_module():
             raise ValueError("Launcher check did not reject a modified script")
 
 
+def build_module(output):
+    verify_module()
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name in MODULE_FILES:
+            item = zipfile.ZipInfo(name)
+            item.create_system = 3
+            item.external_attr = (0o100755 if name.endswith(".sh") else 0o100644) << 16
+            archive.writestr(item, (MODULE / name).read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
+
+
 def build_components(output):
     if not output.parent.is_dir() or output.exists() or output.is_symlink():
         raise ValueError("Use a new output directory with an existing parent")
@@ -91,12 +102,7 @@ def build_components(output):
             archive.add(binary, arcname=binary.name)
             archive.add(ANLAND / "LICENSE", arcname="LICENSE")
             archive.add(ANLAND / "SOURCE.md", arcname="SOURCE.md")
-        with zipfile.ZipFile(stage / "yudi-macos-magisk.zip", "w", zipfile.ZIP_DEFLATED) as archive:
-            for name in MODULE_FILES:
-                item = zipfile.ZipInfo(name)
-                item.create_system = 3
-                item.external_attr = (0o100755 if name.endswith(".sh") else 0o100644) << 16
-                archive.writestr(item, (MODULE / name).read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
+        build_module(stage / "yudi-macos-magisk.zip")
         stage.rename(output)
 
 
@@ -128,6 +134,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("verify")
+    module = commands.add_parser("module")
+    module.add_argument("--output", type=Path, required=True)
     components = commands.add_parser("components")
     components.add_argument("--output", type=Path, required=True)
     image = commands.add_parser("image")
@@ -141,6 +149,8 @@ def main():
     try:
         if args.command == "verify":
             verify_module()
+        elif args.command == "module":
+            build_module(args.output.absolute())
         elif args.command == "components":
             build_components(args.output.absolute())
         elif args.command == "image":
