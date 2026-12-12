@@ -1,5 +1,7 @@
 # 上游、依赖与致谢
 
+2026 年 12 月 12 日的 [上游移植清单](UPSTREAM-PORTS.md) 逐项列出了三个参考项目的版本、实际采用的代码、平台差异和验收范围。
+
 以下列出已核对的 14 个来源或项目。一个条目可能覆盖同一生态里的多个工具。各文件保留自己的许可证，匹配的提交、源码和运行构建对应关系见 [源码清单](SOURCE-MANIFEST.md)。
 
 | 项目 | 在 yudi 中的作用 |
@@ -17,6 +19,6 @@
 | [Droidspaces GKI 编排](https://github.com/404-GCross/Droidspaces_GKI_Buildin_Local) | 内核构建环境编排来源。 |
 | [Tart macOS 模板](https://github.com/cirruslabs/macos-image-templates) | macOS 27.2 固定 OCI 层的来源。 |
 | [Magisk](https://github.com/topjohnwu/Magisk) | Android 模块与手动启动入口。 |
-| [一加平板 2 Pro macOS](https://github.com/yzddmr6/onepluspad-2pro-macos) | 借鉴锁定输入、单命令构建、组件版本更新和故障恢复的组织方式。此项属于设计参考。 |
+| [一加平板 2 Pro macOS](https://github.com/yzddmr6/onepluspad-2pro-macos) | 移植 Darwin 26 的文件描述符、卷查找和 nullfs 补丁。构建、更新和故障恢复也借鉴了项目的组织方式。 |
 
 镜像工具还使用 [ORAS](https://oras.land/)、[Dissect Hypervisor](https://github.com/fox-it/dissect.hypervisor) 和 [LZ4](https://github.com/lz4/lz4)。这些构建工具另计。更多传递依赖以各上游自己的锁文件和许可证为准。

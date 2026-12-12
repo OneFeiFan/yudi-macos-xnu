@@ -1,0 +1,159 @@
+{
+  "status": "offline candidate",
+  "date": "2026-12-12",
+  "deployed": false,
+  "device_tests": [],
+  "base": "57afb7de8bb9de0b729b65a14c9a1dfa5ec09c55",
+  "upstream": {
+    "AFK-surf/xnulinux": "1b3b8f868e619cb87562ab4b2666a0a8e3b4e723",
+    "Dere3046/xnuDroid": "12c15bdf492f170f9a3617abcd5c7369cfe4e4fc",
+    "yzddmr6/onepluspad-2pro-macos": "38402cfe6c13f6b12df8ea68de5b5f62a873fa26"
+  },
+  "graphics_source": "123b75db774599014d0014f5cdc020cd4e02b9dd",
+  "hosted_sources": "267eeac4cf947ed97d8ca66276d8f62110341801",
+  "graphics_builds": [
+    {
+      "run_id": 48945635906,
+      "artifacts": [
+        {
+          "name": "yudi-host-display-linux-arm64",
+          "id": 16604741065,
+          "digest": "sha256:79cefa88190012d3a751807856c26999b4c852c193c86bcefdda9049bb92a34d",
+          "size_in_bytes": 656751
+        },
+        {
+          "name": "yudi-host-runtime-linux-arm64",
+          "id": 16604686476,
+          "digest": "sha256:0a0c9d0a530b54d681dcf8d120f684f2c7fbc5c467046a7faddce5aae9df3ffb",
+          "size_in_bytes": 15717561
+        }
+      ]
+    },
+    {
+      "run_id": 48945639305,
+      "artifacts": [
+        {
+          "name": "yudi-guest-metal-arm64e",
+          "id": 16604767524,
+          "digest": "sha256:7eb2fa1bcc84a29b618bbdc037934b5b1e22bbfbc611bb9b5f68c88fcd7ed496",
+          "size_in_bytes": 34982028
+        },
+        {
+          "name": "yudi-metal-components-arm64e",
+          "id": 16604524854,
+          "digest": "sha256:f67e3534fd026368add47ad945d7c863e0c951df9f94687219f5fae0d7495582",
+          "size_in_bytes": 14419288
+        }
+      ]
+    }
+  ],
+  "dvm_toolchain_checkout": "524d27bf57ae92375aa39e3a81e11727c08973ff",
+  "k27_source_base": "2681bf70974903c0243181ce1f4c106650d49305",
+  "xnu_patches": {
+    "0001-linux64-machine-layer.patch": "d0fec18fce8fd5bc50594db2f14a0ccfc4a9e3a58f188afc975f998a88bf0c95",
+    "0002-linux64-host-devices.patch": "2835a9a985082f085a23c82c096d720df5eaa565e5a2d090384a8dc6c550e769",
+    "0003-linux64-boot-without-iboot.patch": "f5de437042f06ea7e2533a86b8e417ee4c89878206dfa1060b7aaa69dd5dc0ea",
+    "0004-linux64-macos27-userland.patch": "d889a98c4691dc19e6e271753cfda08d0788b74dc800ed91d822d819f69ec1ca",
+    "0005-linux64-pv-ticket-locks.patch": "71f580bb4e52ff999fd927ba5c134a54c6b5dbc27526d9268ac51640347704b5",
+    "0006-linux64-host-ram-cache-attributes.patch": "1ddabf9c3e8a47051f0a56c7652fb201de2f815b06e3f4287f4225850da8e0dd",
+    "0007-linux64-leave-the-generic-timers-alone.patch": "4f1f53edfaa05e8ba7536e2de64829dd13d98e52acfcf6533842ad98cc73d84d",
+    "0009-linux64-physmap-below-the-kernel.patch": "5d558d3710f458446058be5913d28748a78c8642d804e6d630e21e653a7f03a9",
+    "0010-linux64-check-cpu-before-lookup.patch": "387057dd88c1c01b0fea6b5614fe1151549b370b72ae9cd6e47b081b389e6b70",
+    "0015-linux64-workloop-waiter-not-woken-as-inner-queue-owner.patch": "12a9d534c40cf8bc301c5191a4a0ab35fd63f611f4d59c548a63911e7dc14544",
+    "0016-linux64-el1-host-urgent-preemption-when-preemption-is-re-enabled.patch": "c7d60e025dc72ed053bd5e71b827ce68a88a5360d9894e90067ae1a961bae227",
+    "0017-linux64-copyio-fault-is-not-throttled.patch": "268620f70891e11e02b41c51be6f48ff2794666d81c9996c275fe1f4bf1d832e",
+    "0018-linux64-host-disk-through-linux64-call.patch": "3172bafae15a7ff444afcaa34f65cee650235636715ce72836cc8f75f1307324",
+    "0019-linux64-cheaper-system-calls-and-wakeups.patch": "094dfa365b4f2d7e3bc1f4285578e5f65b333b8a3aca15666873a8e3715529b6",
+    "0020-linux64-time-trap-answered-at-the-vector.patch": "794a7275d895d983638222897bbadf625b0296b40453fe9cf715977c49f023f9",
+    "0022-linux64-debugger-spin-relax.patch": "c0dd49233bf5c53a7d14dba608f922393464594bdd28f72165d5cbb693a525e8",
+    "0023-linux64-alias-pages-for-host-frames.patch": "f64b3d68d93cb200203e4f25657010bb095f8254971e5ff3e45867b77042187d",
+    "0024-linux64-stop-inactive-input.patch": "4cb69099509ee9a5b874d46827be0847229ba2aa9f19f6d7b860824b162eae01",
+    "0025-darwin26-file-descriptor-flags.patch": "393b50d49d5c3809aa59361baf7360f349d1de6159202f8a00c55ed6c475d9f3",
+    "0026-darwin26-volume-lookup-and-nullfs.patch": "e130a694c61766373e32989ca2e2d8e10992d18f603ccc7c3f267e0ab2dd59a6",
+    "0027-linux64-hosted-halt.patch": "1e134bbeb3f19dbd7c799804ce665cb30669cfb07554f06a969bae6f2983d835",
+    "0028-linux64-align-user-entry-stack.patch": "67b1615c24dc84b3887e79f7e134d4209f74d2408048775e10d3064468b8e85f",
+    "0029-linux64-vfork-as-fork.patch": "fcf6a23b48dcd18b9999675250f916ad6fc57e88462b507c8b1ecbf8267c4978"
+  },
+  "kc": {
+    "kc_sha256": "bcc3286558f36a58e539e462369edd13c46e57dc2bd9f286ae8eb760a1be1e67",
+    "architecture": "arm64e",
+    "driver_entries": [
+      "org.xnulinux.driver.XnuCPU",
+      "org.xnulinux.driver.XnuCpuMetal",
+      "org.xnulinux.driver.XnuDisk",
+      "org.xnulinux.driver.XnuDisplay",
+      "org.xnulinux.driver.XnuDrm",
+      "org.xnulinux.driver.XnuEAN",
+      "org.xnulinux.driver.XnuEthernet",
+      "org.xnulinux.driver.XnuInput"
+    ],
+    "vendor_corecrypto_text_measurement": true,
+    "kernel_sha256": "6cdce3f24ed71068e2e4541a2ace6efd53c1c25644e820b0ca4be5442d2cd13a",
+    "kexts": [
+      {
+        "name": "XnuCPU",
+        "source_sha256": "6a87bb1d08e9191ba5661bf18bd7162b2ddd018cbd8734fbfb8ea00fc62bd9da",
+        "spec_sha256": "5b7a6f176b910e0ed0e49f6fd8978d88b7aea501c2752f815f3f28251ea54302",
+        "object_sha256": "dbb6b378ac6f2c1a09e167679629182678c271c25ac6ca1c842db91324776c74"
+      },
+      {
+        "name": "XnuCpuMetal",
+        "source_sha256": "434819b1f3463468d3eb5ac72e007ff7b092031971f7d626683f6f64250f22a8",
+        "spec_sha256": "4c4a04895e5f6afbc9e63aa85449a3b67328c334efdf9cb437e39b77017ce016",
+        "object_sha256": "4cb02b81d3657be6b1ad2028f8521c9e48f502a16c56bdc4149f37de20a2bcb5"
+      },
+      {
+        "name": "XnuDisk",
+        "source_sha256": "f859c4304fee13a595d443df763ae2a5ec3f6ba4e935ea2ad2d88db054438b9e",
+        "spec_sha256": "37b5e43d52e84d3ed004e4c83eae229ce83c1754b810aff1bf3099de2a953d74",
+        "object_sha256": "79d0495206283bf3bc4a74f31180bd1777aa2d7dceac13171af27859708d0929"
+      },
+      {
+        "name": "XnuDisplay",
+        "source_sha256": "bcfa0e07dd9f30febbd416730d89a58266894f46b55a6ee8f0d92c6053297655",
+        "spec_sha256": "9fbef5173b91966e51709ff17c285e6738b06f3d6add7fa33fc1a162aaa7c0a2",
+        "object_sha256": "424b26be6fb1973f89bd3425b9658c637b43135682fafd044a4a6e6c978fb07f"
+      },
+      {
+        "name": "XnuDrm",
+        "source_sha256": "e850273a0e17f6ecbefca5672918c4349660a400fa4f29318051578a1a2daddf",
+        "spec_sha256": "676aa79ce808f718a86d8826ed88d85a45198c18dc260f06734f1c48b00bb829",
+        "object_sha256": "1fe4dfed0e25afe538e6413bd3ad5231102b5299e79953679205300bdb7a0ec4"
+      },
+      {
+        "name": "XnuEAN",
+        "source_sha256": "0731f45a4c04fba2a47ac9e54d4ded489e762ac52bcd1215dbca6589878c30da",
+        "spec_sha256": "de9910c182c1b5811c33add6a784661ef40040b12fe79f4dd48ada74c452167e",
+        "object_sha256": "83f80d985a50c6113b4009e0acc811c94e326a47eee036fbcd23263fe74118ad"
+      },
+      {
+        "name": "XnuEthernet",
+        "source_sha256": "6bd50f56857963229dd86d4efc6a2b328e192688089f50e21b8f8d909fc3faf4",
+        "spec_sha256": "9c3ef78a53af082871259746e761e92ec70bc0e9bc658de78359b0cb3200f3c7",
+        "object_sha256": "753cb12d48ca71f2414567519a4a831ea708543d7420497c0b151709086a31d7"
+      },
+      {
+        "name": "XnuInput",
+        "source_sha256": "9873059551abd0399f3cf802e4c155123f8e52e9e18f12b787f41ae73ad6a525",
+        "spec_sha256": "263c25c117436a8f81b8557e3d673a8aee3d05173df363f8641d8a8ec5ffbe08",
+        "object_sha256": "9c2584aac40d2395ba3b3d0306899cec4201eed6ca543c7328d3f3714ae09b18"
+      }
+    ]
+  },
+  "android_module_sha256": {
+    "xnu.ko": "dfdf54cc4d214b5951040ef9d12d5b0f70d2eaf0dc37430deafd0ed127ac1281",
+    "yudi_dma16.ko": "4bea99109613125adc3861fbc086085412ef95d3a07faa2b55fabd050f7a8d9d",
+    "yudi_scanout.ko": "a25caaf946d7e55c560fa542daccd4a657d11e96427b613777997d26b7ddd688"
+  },
+  "offline_checks": [
+    "clean k27 and previous five-patch series: all 73 output files agree",
+    "conflict: sources retained",
+    "installed series: timestamps retained",
+    "alias frame mapping, protection, rollback and unmap with mocked transport",
+    "receipt association: four distinct physical runs",
+    "hosted arm64 final SP with and without dyld header",
+    "stop notification to other online CPUs",
+    "hosted input reports",
+    "arm64e offline KC and retained corecrypto measurement"
+  ]
+}

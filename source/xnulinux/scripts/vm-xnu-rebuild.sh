@@ -14,20 +14,17 @@ else
   exit 1
 fi
 cd "${DVM_ROOT:-$HOME/w/dvm}"
+case "${YUDI_KC_BUILD_ONLY:-0}" in
+  0) ;;
+  1) [[ -s out/kc/kc27.bin ]] || { echo "Missing out/kc/kc27.bin" >&2; exit 1; } ;;
+  *) echo "YUDI_KC_BUILD_ONLY must be 0 or 1" >&2; exit 2 ;;
+esac
 export PATH=$PATH:/usr/lib/llvm-21/bin
 T=out/k27/xnu
-# back to the tree's own sources: every file the patches touched last time (.linux64-patched) or touch now, then the
-# patches again. A file that comes out as it was keeps its old time, so the build recompiles only what changed (assert.h
-# and cpu_data.h are included everywhere: touching them rebuilds the whole kernel)
+# Stage the entire series before updating any source. Unchanged files retain
+# their mtime so the kernel builder can reuse incremental objects.
 P="$src/xnu-patches"
-FILES=$(cat $T/.linux64-patched 2>/dev/null; grep -h '^+++ b/' "$P"/*.patch | sed 's|^+++ b/||')
-SNAP=$(mktemp -d)
-for f in $FILES; do [ -e $T/$f ] && mkdir -p $SNAP/$(dirname $f) && cp -p $T/$f $SNAP/$f; done
-for f in $FILES; do git -C $T checkout -q -- $f 2>/dev/null || rm -f $T/$f; done
-for p in "$P"/*.patch; do git -C "$T" apply "$p"; echo "applied $(basename $p)"; done
-for f in $FILES; do [ -e $SNAP/$f ] && cmp -s $SNAP/$f $T/$f && touch -r $SNAP/$f $T/$f; done
-rm -rf $SNAP
-grep -h '^+++ b/' "$P"/*.patch | sed 's|^+++ b/||' > $T/.linux64-patched
+python3 "$src/scripts/apply-hosted-patches.py" "$T" "$P"
 # the machine layer's headers (shared with xnu.ko), where every component's sources find them
 mkdir -p $T/EXTERNAL_HEADERS/linux64
 for h in "$P"/include/*.h; do cmp -s "$h" "$T/EXTERNAL_HEADERS/linux64/$(basename "$h")" || cp "$h" "$T/EXTERNAL_HEADERS/linux64/"; done
@@ -37,22 +34,35 @@ for h in "$P"/include/*.h; do cmp -s "$h" "$T/EXTERNAL_HEADERS/linux64/$(basenam
 export XNU_VIRTUAL_TIMER_ONLY=1
 t=$SECONDS; JOBS=12 bash k27/build-kernel27.sh 2>&1 | tail -15; echo "kernel: $((SECONDS - t)) s"
 if [ -e out/kc/kc27.bin ]; then
+  manifest_dir=$(mktemp -d out/k27/yudi-kexts.XXXXXX)
+  trap 'rm -r -- "$manifest_dir"' EXIT
+  linker_root="$PWD"
+  if [[ ${YUDI_KC_BUILD_ONLY:-0} == 1 ]]; then
+    linker_root="$PWD/$manifest_dir"
+    mkdir "$linker_root/scripts"
+    cp scripts/kc-build.py "$linker_root/scripts/"
+  fi
   # A larger kernel can leave less than the pretty-printed prelink plist needs.
   # Apply only to the matching builder, retaining the original segment limits.
   compact_patch="$src/scripts/kc-compact-prelink.patch"
   # DVM can be a plain directory under the yudi checkout. Never let git
   # silently skip paths relative to that enclosing repository.
-  ( export GIT_CEILING_DIRECTORIES="$(dirname "$PWD")"
+  ( cd "$linker_root"
+    export GIT_CEILING_DIRECTORIES="$(dirname "$PWD")"
     if ! git apply --reverse --check "$compact_patch" 2>/dev/null; then
       git apply "$compact_patch"
     fi
     grep -q 'prelink metadata changed during XML compaction' scripts/kc-build.py
+    if [[ ${YUDI_KC_BUILD_ONLY:-0} == 1 ]]; then
+      git apply --whitespace=error "$src/scripts/kc-preserve-checks.patch"
+      grep -q 'Keep the vendor measurement' scripts/kc-build.py
+    fi
   )
   # the hosted system's extra Apple kexts (in kc27, not kept by default): IOSurface for actool, CoreImage and friends
   for id in $(grep -v '^#' "$P/kc-keep-extra.txt"); do grep -qx "$id" configs/kc-keep.txt || echo "$id" >> configs/kc-keep.txt; done
-  cp k27/segaddrs.sh /tmp/segaddrs.before
+  previous_layout=$(cat k27/segaddrs.sh)
   python3 k27/kc27-layout.py out/kc/kc27.bin out/k27/kernel-k27.macho --write k27/segaddrs.sh | tail -2
-  if ! cmp -s /tmp/segaddrs.before k27/segaddrs.sh; then
+  if [[ "$previous_layout" != "$(cat k27/segaddrs.sh)" ]]; then
     echo "kernel slots moved: linking the kernel again"
     JOBS=12 bash k27/build-kernel27.sh 2>&1 | tail -3
   fi
@@ -71,14 +81,27 @@ if [ -e out/kc/kc27.bin ]; then
       ln -sfn "$PWD/${h%%/System/*}/usr/include/TargetConditionals.h" "$NETINC/TargetConditionals.h"
       ln -sfn "$PWD/$h/../../HIDDriverKit" "$NETINC/HIDDriverKit"; break; }	# IOHIDDevice.h includes HIDDriverKit/IOHIDDevice.h
   done
-  manifest_dir=$(mktemp -d out/k27/yudi-kexts.XXXXXX)
-  trap 'rm -r -- "$manifest_dir"' EXIT
   for n in XnuCPU XnuCpuMetal XnuDisk XnuDisplay XnuDrm XnuEAN XnuEthernet XnuInput; do
     dir="$src/kexts/$n"
     cp "$dir/$n.json" "$manifest_dir/$n.json"
     python3 scripts/build-native-kext.py "$n" "$dir/$n.cpp" -I "$NETINC" -I "$src/kexts/include" --obj "${KEXT_OBJ:-k27-obj}"
     NATIVE="$NATIVE $manifest_dir/$n.json"
   done
+  if [[ ${YUDI_KC_BUILD_ONLY:-0} == 1 ]]; then
+    # Link with the measured vendor code unchanged. Publish the output only
+    # after the arm64e entries and retained code measurement have been checked.
+    images=$(sed -n 's/^DI_KEXTS="\([^"]*\)"$/\1/p' k27/try.sh)
+    [[ "$images" == com.apple.driver.DiskImages* ]] || { echo "Unknown DiskImages layout" >&2; exit 1; }
+    read -r -a disk_images <<< "$images"
+    mapfile -t keep < configs/kc-keep.txt
+    read -r -a native_files <<< "$NATIVE"
+    PYTHONPATH="$PWD/scripts" python3 -B "$linker_root/scripts/kc-build.py" \
+      out/kc/kc27.bin out/k27/kernel-k27.macho "$manifest_dir/verified.bin" \
+      --keep "${keep[@]}" "${disk_images[@]}" --native "${native_files[@]}" >out/k27/kc-build.log
+    python3 -B "$src/scripts/verify-hosted-kc.py" "$manifest_dir/verified.bin"
+    mv "$manifest_dir/verified.bin" out/k27/kc-k27.bin
+    exit 0
+  fi
   t=$SECONDS; K27_NO_BOOT=1 NATIVE="$NATIVE" bash k27/try.sh 0 2>&1 | tail -3; echo "collection: $((SECONDS - t)) s"
   grep -iE 'error|unresolved|XnuCpuMetal' out/k27/kc-build.log | tail -8 || true
   # AMFI of the collection's macOS expects the code-signature platform version of that build; the system disk's binaries

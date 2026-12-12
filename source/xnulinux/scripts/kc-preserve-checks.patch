@@ -1,0 +1,28 @@
+--- a/scripts/kc-build.py
++++ b/scripts/kc-build.py
+@@ -33,8 +33,9 @@
+ LC_FILESET_ENTRY, LC_CHAINED_FIXUPS = 0x80000035, 0x80000034
+ 
+ # Top-level segments that move from where KC265 has them (offsets from the collection base) to make room for the larger kernel.
+-DATA_CONST_START = 0x78c000
+-DATA_START = 0x3814000
++yudi_layout = json.loads(Path('k27/segaddrs.json').read_text())
++DATA_CONST_START = yudi_layout['DATA_CONST_START']
++DATA_START = yudi_layout['DATA_START']
+ KEPT_POINTER_REBINDS = []   # see build(); k27/kc-build27.py sets some
+ 
+ 
+@@ -208,11 +209,8 @@
+             raise SystemExit(f'{name}: {problem}')
+         for index, word in changes.items():
+             struct.pack_into('<I', image, at + index * 4, word)
+-        stack_checks = kc_reloc.patch_stack_checks(words)
+-        for index, word in stack_checks.items():
+-            struct.pack_into('<I', image, at + index * 4, word)
+-        print(f'{name}: {len(changes)} branches retargeted' + (f', {len(stack_checks)} stack checks' if stack_checks else ''))
+-        seal_fips(kc, image, name, old_off)
++        print(f'{name}: {len(changes)} branches retargeted')
++        # Keep the vendor measurement for independent verification after linking.
+     skipped = report.pop('skipped')
+     print('relocation:', report, dict(remap.stats), f'{len(skipped)} words that look like branches/adrp into the kernel are data:', [(hex(a), kind) for a, kind, _ in skipped][:12])
+     for (symbol, delta), uses in sorted(remap.interior.items()):
