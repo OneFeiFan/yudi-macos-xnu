@@ -1,5 +1,7 @@
 # 从 GitHub Actions 取得 yudi 安装包
 
+> **首次启动限制**　已验证插件能写入独立工作盘。实测一份 50 GB 冷备份恢复后，`loginwindow` 无法解析 `libLaunchServicesSupport.dylib`，未能进入桌面。请先查看[复现记录](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/CI-20261212.md#独立盘首次启动)，保留原工作盘和默认配置。仅为排查这一问题，无需重新下载系统盘或重刷已匹配的 Android 内核。
+
 只适用于小米 Pad 6 Max 14（yudi）。先核对[设备、解锁风险和空间要求](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/INSTALL.md)。主机用 Linux 或 WSL2、更新过的 Python 3.10 以上版本和 adb。以下命令在 Bash 下执行，不需要克隆仓库、编译驱动或安装 Xcode、NDK、Rust。
 
 ## 1. 只下载一个包
@@ -101,5 +103,7 @@ digest=$(sha256sum "$archive" | cut -d' ' -f1)
 ```
 
 查看工作盘旁的 `$disk.yudi/visible-ab/` 中的启动和帧日志，确认桌面可交互且持续呈现共享帧。网络默认关闭。
+
+如果 `WindowServer` 存活，但 `loginwindow` 的诊断报告提示缺少 `/usr/lib/libLaunchServicesSupport.dylib`，请停止切换版本。记录访客版本、构建号和工作盘来源，核对访客能否解析 OS Cryptex 中的库。出现少量共享帧、安装成功回执或安装包校验通过，都不能代替桌面验收。
 
 首次手动启动通过后再按 [Magisk 说明](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/MAGISK.md) 选择 candidate.conf 对应的版本。原配置和原盘要配套保留。当前工作流不含系统盘、Android 厂商启动镜像、个人密钥或访客私有固件。尚未验证一台完全空白的设备能从本包自动完成首次安装。

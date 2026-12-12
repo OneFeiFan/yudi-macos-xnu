@@ -1,5 +1,7 @@
 # 在电脑上生成 macOS 27.2 基础盘
 
+> **基础盘的验收范围**　展开 Preboot 中的 Cryptex 可以准备好文件，但登录程序还需要在启动时找到其中的系统库。详见[冷备份实测结果](CI-20261212.md#独立盘首次启动)。本轮没有重新下载完整镜像，也未验证新生成基础盘的首次桌面。
+
 已有冷备份时请跳过本页。使用 [Actions 安装包和备份恢复步骤](DEVICE-KIT.md)，不会拉取 Tart 镜像层。
 
 原始镜像是 Cirrus Labs 发布的公开 Tart 镜像 `ghcr.io/cirruslabs/macos-golden-gate-vanilla:27.2`，对应 macOS 构建号 `26B123`。它在上游以 OCI 镜像层提供。Linux 或 WSL2 可直接按下面的步骤下载固定的 66 层，再把它们转换成 `disk.raw`。 [上游镜像下载页](https://github.com/cirruslabs/macos-image-templates/pkgs/container/macos-golden-gate-vanilla)
