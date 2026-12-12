@@ -1,10 +1,25 @@
 # 从公开源码构建运行组件
 
-> **当前 Actions 候选**请先读[免编译安装包指南](DEVICE-KIT.md)。下文的早期构建记录可能引用专用路径、旧版固件和启动参数，请勿与当前安装包混用。以包内的启动模板、摘要及安装事务为准。
+安装到平板请用[完整安装包](DEVICE-KIT.md)。需要修改组件时再按本页构建。下文保留部分早期构建记录，部署时请以同一版本的启动模板、摘要和安装脚本为准。
 
 ## 电脑端组件
 
-在 Linux 或 WSL2 上安装 `git`、`python3`、`make` 和 `gcc-aarch64-linux-gnu`。克隆仓库，在仓库根目录运行 `python3 tools/build.py components --output out`。Anland APK 由单独的工作流构建。[本次 APK 构建](https://github.com/OneFeiFan/yudi-macos-xnu/actions/runs/47672259937) · [APK 签名与安装](INSTALL.md#3-安装-anland-并接入-magisk)
+在 Linux 或 WSL2 安装 `git`、`python3`、`make` 和 `gcc-aarch64-linux-gnu`。在仓库根目录运行以下命令，输出 Anland 守护进程和启动模块。
+
+```bash
+python3 tools/build.py components --output out
+```
+
+### 手动签名 Anland APK
+
+普通安装通过 `yudi.py install` 完成。单独调试 APK 时，从安装包的 `anland/` 目录取得未签名 APK，在包外命名为 `anland-unsigned.apk`。使用 Android SDK Build Tools 和自己的长期密钥库，替换示例路径。覆盖安装需沿用原签名。[Android 签名指南](https://developer.android.com/studio/publish/app-signing)
+
+```bash
+zipalign -P 16 4 anland-unsigned.apk anland-aligned.apk
+apksigner sign --ks /path/to/anland.jks --out anland-signed.apk anland-aligned.apk
+apksigner verify anland-signed.apk
+adb install -r anland-signed.apk
+```
 
 ## Android 内核模块
 
@@ -77,6 +92,8 @@ Android 内核模块按上文的内核配方编译。顶层工作流没有把这
 安装到现有工作盘时，先用 [`prepare-hostdisk-payload.py`](../tools/prepare-hostdisk-payload.py) 把 bundle 归档转换成按 4096 字节补齐的 hostdisk payload，再按[访客 bundle 安装流程](INSTALL-GUEST-BUNDLE.md)执行签名校验、替换和回滚。只复制归档到 Android 存储不会改变访客中的 `/Library/GPUBundles/XnuCpuMetal.bundle`。
 
 这个检查只确认架构。实际加载结果和平台签名限制见下节。
+
+手动部署已有的测试盘，可查阅[访客图形插件安装](INSTALL-GUEST-BUNDLE.md)和[平板端安装](INSTALL-ON-DEVICE.md)。首次安装请沿用完整安装包的流程。
 
 ## 访客启动条件
 
