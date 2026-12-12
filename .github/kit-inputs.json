@@ -1,0 +1,23 @@
+{
+  "components": {
+    "run": 48956095365,
+    "artifact": 16609597053,
+    "name": "yudi-device-kit",
+    "sha256": "f86ab9b2ffa2a22f85136924550939216fe87a1379d448182b9865d6ec4f89f6",
+    "source": "6241b5d8b62652357e1797e48b7f3585434dd71c"
+  },
+  "kernel": {
+    "run": 48956861601,
+    "artifact": 16609522262,
+    "name": "yudi-guest-kernel-arm64e",
+    "sha256": "9368065044c9a920728c8101bf2ee67bfaaa225a969cd196278978cfdda19215",
+    "source": "138456e3ce00c1454038b6b47d3ba296ffc1a120"
+  },
+  "modules": {
+    "run": 48956344546,
+    "artifact": 16609798455,
+    "name": "yudi-fki-5.10.272-modules",
+    "sha256": "0e4c4818a24d813c6f1fee5355109ffb60581ab503dd990e4e47937b9e4dd328",
+    "source": "fdcfdd10628f70c753849f3ded6ced3c97c7aefb"
+  }
+}

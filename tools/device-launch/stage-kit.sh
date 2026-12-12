@@ -1,0 +1,31 @@
+#!/system/bin/sh
+# Stage an installer-generated tar, verify it, never select it as active.
+set -eu
+umask 077
+fail() { echo "STAGE_FAILED $*" >&2; exit 1; }
+test "$(id -u)" = 0 || fail 'root required'
+test "$(getprop ro.product.device)" = yudi || fail 'device mismatch'
+test "$(uname -r)" = 5.10.272 || fail 'FKI kernel release mismatch'
+grep -qw fki_file_sync /proc/kallsyms || fail 'FKI sync export not found'
+test "$#" = 3 || fail 'usage: stage-kit.sh DIR LAUNCHER_SHA256 ARCHIVE_SHA256'
+dir=$1
+sha=$2
+case "$sha" in *[!a-f0-9]*) fail 'invalid SHA-256';; esac
+test "${#sha}" = 64 || fail 'invalid SHA-256 length'
+rev=kit-$(printf '%.16s' "$sha")
+archive=$dir/$rev.tar.gz
+test -f "$archive" && test ! -L "$archive" || fail 'missing regular archive'
+test "$(sha256sum "$archive" | cut -d ' ' -f1)" = "$3" || fail 'private archive checksum'
+root=/data/adb/yudi-macos
+mkdir -p "$root/releases"
+test "$(readlink -f "$root/releases")" = "$root/releases" || fail 'unexpected release parent'
+target=$root/releases/$rev
+test ! -e "$target" && test ! -L "$target" || fail 'release already exists'
+tmp=$(mktemp -d "$root/releases/.stage-XXXXXXXX")
+tar -xzf "$archive" -C "$tmp"
+test "$(sha256sum "$tmp/start.sh" | cut -d ' ' -f1)" = "$sha" || fail 'launcher checksum'
+chmod 700 "$tmp" "$tmp/start.sh"
+sh "$tmp/start.sh" --check
+mv -n "$tmp" "$target"
+test ! -d "$tmp" || fail 'release name collision'
+echo "YUDI_KIT_STAGED $target"
