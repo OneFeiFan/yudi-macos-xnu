@@ -1,5 +1,20 @@
 # Yudi macOS 开发预览
 
+## 小米 Pad 6 Max 14 上的 macOS 27.2
+
+2026 年 12 月 12 日，使用冷备份恢复的工作盘完成了 Safari、多窗口、4K 视频与锁屏解锁组合测试。采集到的 2,532 个呈现帧均使用共享单拷贝。**锁屏、解锁和关闭 Finder 时各有一次 Core Animation 等待超时**，随后画面继续更新。[查看实测数据与限制](docs/DEVICE-20261212.md#独立工作盘组合压力测试) · [安装说明](docs/DEVICE-KIT.md) · [已安装设备升级](docs/UPGRADE.md)
+
+[![解锁后回到 macOS 桌面，屏幕两侧为 Anland 触控按键](docs/images/yudi-20261212/desktop.png)](docs/images/yudi-20261212/desktop.png)
+
+| Safari 运行 WebGL，后方为 Finder 窗口 | Safari 运行期间播放 4K HEVC Main 10 视频 |
+|:--:|:--:|
+| [![Safari 运行 WebGL，后方为 Finder 窗口](docs/images/yudi-20261212/safari-finder.png)](docs/images/yudi-20261212/safari-finder.png) | [![Safari 运行期间播放 4K HEVC Main 10 视频](docs/images/yudi-20261212/video-4k.png)](docs/images/yudi-20261212/video-4k.png) |
+
+画面来自平板的 2880 × 1800 原始截屏，左右两侧为 Anland 触控按键。点击图片可查看原图。视频片段来自 [NASA Johnson · 国际空间站地球观测](https://svs.gsfc.nasa.gov/30771/)。
+
+<details>
+<summary>早期启动验收、上游移植与已知限制</summary>
+
 > **2026-12-12 · 独立工作盘已进入可交互桌面。** 从 50 GB 本地冷备份恢复，使用 [实机对应的 Actions 安装包](https://github.com/OneFeiFan/yudi-macos-xnu/actions/runs/48967619259) 和匹配的设备输入，确认 Finder 窗口关闭后桌面重绘，206 个呈现帧全部为共享单拷贝。本次沿用已安装的兼容 Android 内核和 Anland 客户端。详见[复现记录与限制](docs/CI-20261212.md#独立盘首次启动)。
 
 在小米 Pad 6 Max 14（`yudi`）上运行 macOS 27.2。这个分支是开发预览版。2026 年 12 月 12 日，上游移植候选在恢复工作盘进入了桌面，完成四段散页映射、Safari、多窗口、4K 视频和动态锁屏组合验收。随后调整了视频分配顺序，单独验证了 4K、动态锁屏、唤醒和解锁。
@@ -7,6 +22,8 @@
 建议先看[本次实机结果与限制](docs/DEVICE-20261212.md)、[三个上游的移植清单](docs/UPSTREAM-PORTS.md)和[构建复现记录](docs/REPRODUCIBILITY.md)。组合测试使用本地网页。另在独立工作盘实测了可选网络，访客通过 DHCP 获取地址，使用 DNS 解析并完成外部 HTTPS 请求。当前版本仍有帧率和内存回收方面的限制。
 
 [本轮云端构建、二进制差异和实机安装记录](docs/CI-20261212.md)
+
+</details>
 
 ## 从哪里开始
 
