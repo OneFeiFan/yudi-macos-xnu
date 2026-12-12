@@ -2,7 +2,7 @@ name: Build yudi installation kit
 on:
   workflow_dispatch:
   push:
-    branches: [codex/yudi-upstream-20261212]
+    branches: [main]
     paths:
       - '.github/kit-inputs.json'
       - '.github/workflows/install-kit.yml'

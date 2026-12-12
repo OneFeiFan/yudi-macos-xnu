@@ -13,7 +13,7 @@
 ```sh
 sudo apt update
 sudo apt install git build-essential gdisk liblz4-dev python3-venv
-git clone --branch codex/yudi-upstream-20261212 https://github.com/OneFeiFan/yudi-macos-xnu.git
+git clone --branch main https://github.com/OneFeiFan/yudi-macos-xnu.git
 cd yudi-macos-xnu
 python3 -m venv .venv
 . .venv/bin/activate

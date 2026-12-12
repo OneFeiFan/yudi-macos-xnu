@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   workflow_call:
   push:
-    branches: [codex/yudi-upstream-20261212]
+    branches: [main]
     paths:
       - '.github/workflows/hosted-kernel.yml'
       - '.github/scripts/hosted-kernel.sh'

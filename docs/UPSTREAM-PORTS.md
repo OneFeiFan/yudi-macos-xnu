@@ -1,6 +1,6 @@
 # yudi 上游移植清单
 
-本次候选基于 [57afb7d](https://github.com/OneFeiFan/yudi-macos-xnu/tree/yudi-pre-upstream-20261212)。运行目标是 Android 5.10 宿主、Linux 4 KiB 页、EL1 托管的 Darwin 26 访客和 16 KiB VM 页。显示继续使用共享 DMA-BUF 单拷贝。见[实机结果、配套部署与仍存在的限制](DEVICE-20261212.md)。
+本次候选基于 [57afb7d](https://github.com/OneFeiFan/yudi-macos-xnu/commit/57afb7de8bb9de0b729b65a14c9a1dfa5ec09c55)。运行目标是 Android 5.10 宿主、Linux 4 KiB 页、EL1 托管的 Darwin 26 访客和 16 KiB VM 页。显示继续使用共享 DMA-BUF 单拷贝。见[实机结果、配套部署与仍存在的限制](DEVICE-20261212.md)。
 
 ## 参考版本
 
