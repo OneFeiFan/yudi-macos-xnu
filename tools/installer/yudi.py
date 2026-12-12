@@ -414,8 +414,10 @@ def upload_disk(dev, record, path, raw):
             # that tail and never extend a short file with zeroes on resume.
             dev.shell(guard + 'test -f chunk.gz; test ! -L chunk.gz; '
                       'size=0; if test -e work.img.partial; then size=$(stat -c %s work.img.partial); fi; '
-                      f'test "$size" -ge {offset}; test "$size" -le {end}; '
-                      f'if test "$size" -gt {offset}; then truncate -s {offset} work.img.partial; fi; '
+                      # Android mksh numeric test wraps at 2 GiB. Keep byte
+                      # offsets as strings in the shell and range-check in awk.
+                      f"""awk -v n="$size" 'BEGIN {{exit !(n+0 >= {offset} && n+0 <= {end})}}'; """
+                      f'if test "$size" != {offset}; then truncate -s {offset} work.img.partial; fi; '
                       'gzip -dc chunk.gz >>work.img.partial; '
                       f'test "$(stat -c %s work.img.partial)" = {end}; rm chunk.gz')
             offset = record['confirmed'] = end
