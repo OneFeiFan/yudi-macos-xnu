@@ -38,3 +38,34 @@ MAP 和 UNMAP 回执配对，显式解除映射早于关闭连接。驱动枚举
 
 普通 API 返回 PASS 和宿主回执 PASS 共同构成这一最小用例的验收。
 后续组合压力与锁屏验收见 [VALIDATION](../../docs/VALIDATION.md)。
+
+## 第 33 个 GPU 上下文
+
+这个用例只连接单独启动的测试守护进程。它在一个私有 Unix socket 上发送
+OPEN、CONTEXT_INIT 和 CLOSE，不打开访客 hostcall，不申请视频缓冲，也不提交图形命令。
+在有 KGSL 和 Python 3 的 ARM64 Linux 环境下指定候选运行目录和本脚本路径。
+启动时可能需要数秒分配虚拟地址空间。
+
+```sh
+set -eu
+: "${RUNTIME:?}" "${CONTEXT33:?}"
+work=$(mktemp -d)
+sock="$work/renderer.sock"
+loader="$RUNTIME/lib/ld-linux-aarch64.so.1"
+CROSVM_KGSL_DIAG=1 "$loader" --library-path "$RUNTIME/lib" \
+    "$RUNTIME/bin/vgpu-daemon-m2v-fence" --socket "$sock" -v >"$work/host.log" 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+for i in $(seq 1 60); do
+    if test -S "$sock"; then break; fi
+    kill -0 "$pid" || break
+    sleep 1
+done
+grep 'KGSL_DIAG va-slices=' "$work/host.log"
+python3 "$CONTEXT33" "$sock"
+```
+
+在 yudi 的 Adreno 725 上，日志给出实际分区数、每区字节数和为导入检查的剩余地址范围。
+成功时先看到 33 个同时存活的上下文，再看到最后一个关闭后重开，最后收到全部关闭回执。
+32 个分区已占满时，旧版本的第 33 个 OPEN 也可以成功，但随后 CONTEXT_INIT 返回 12。
+排查时要覆盖客户端启动前后的宿主记录，单独统计物理内存池拒绝次数。

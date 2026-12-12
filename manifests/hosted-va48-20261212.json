@@ -1,0 +1,433 @@
+{
+  "date": "2026-12-12",
+  "device": "yudi",
+  "baseline": "hosted-validation-20261212.json",
+  "previous_renderer": {
+    "gpu": "Adreno 725",
+    "fault": "out of VA slices (32 contexts)",
+    "successful_contexts_at_failure": 32,
+    "context_init_failures": [
+      {
+        "log_offset": 27080430,
+        "client": 33,
+        "status": 12,
+        "active": 32
+      },
+      {
+        "log_offset": 27234296,
+        "client": 33,
+        "status": 12,
+        "active": 32
+      },
+      {
+        "log_offset": 34699769,
+        "client": 33,
+        "status": 12,
+        "active": 32
+      },
+      {
+        "log_offset": 34796817,
+        "client": 33,
+        "status": 12,
+        "active": 32
+      }
+    ],
+    "desktop_cpu": {
+      "lock_idle": {
+        "samples": 19,
+        "seconds": 37.13,
+        "total_busy_percent": 12.99,
+        "cpu_cores": {
+          "guest": 0.635,
+          "host": 0.0,
+          "bridge": 0.006,
+          "anland": 0.005,
+          "surfaceflinger": 0.024
+        },
+        "presented_delta": 0,
+        "idle_repeats_delta": 35,
+        "host_uploads_delta": 0,
+        "missing_samples": 0,
+        "nonshared_samples": 0
+      },
+      "desktop_maps_background": {
+        "samples": 21,
+        "seconds": 41.33,
+        "total_busy_percent": 31.4,
+        "cpu_cores": {
+          "guest": 1.844,
+          "host": 0.272,
+          "bridge": 0.008,
+          "anland": 0.005,
+          "surfaceflinger": 0.014
+        },
+        "presented_delta": 0,
+        "idle_repeats_delta": 40,
+        "host_uploads_delta": 0,
+        "missing_samples": 0,
+        "nonshared_samples": 0
+      },
+      "desktop_post_maps": {
+        "samples": 17,
+        "seconds": 32.93,
+        "total_busy_percent": 14.54,
+        "cpu_cores": {
+          "guest": 0.546,
+          "host": 0.003,
+          "bridge": 0.006,
+          "anland": 0.005,
+          "surfaceflinger": 0.014
+        },
+        "presented_delta": 1,
+        "idle_repeats_delta": 34,
+        "host_uploads_delta": 0,
+        "missing_samples": 0,
+        "nonshared_samples": 0
+      }
+    },
+    "desktop_observation": "Quit Maps after it consumed 133.9% guest CPU. This isolated the workload but did not fix Maps.",
+    "after_quitting_maps": {
+      "clip": "8 s Main10 color bars",
+      "observed_x420": 104,
+      "visible_ready_ticks": 324,
+      "natural_end": true,
+      "trace_errors": 0,
+      "host_context_inits": 4,
+      "host_close": 4
+    }
+  },
+  "candidate": {
+    "source": "0495e4eaf3dfce6db0e029ef828524039b9aa7ba",
+    "workflow_run": 48938176518,
+    "artifact": 16600463691,
+    "libvirglrenderer_sha256": "544a758b1b8b307333ad33000ded9c4957a8c3a0979327b5fdd29b80ce49d2a1",
+    "standalone_va_probe_gib": [
+      96,
+      32
+    ],
+    "standalone_va_free_rc": [
+      0,
+      0
+    ],
+    "observed_slots": 48,
+    "bytes_per_slice": 2147483648,
+    "import_headroom_probed_bytes": 17179869184,
+    "socket_minimum": {
+      "concurrent": 33,
+      "last_client": 33,
+      "reopened": 33,
+      "live_after_close": 0,
+      "transactions": 102,
+      "result": "PASS",
+      "test_sha256": "b7ca1da185d0a8ba9af5d5268d62bd008603c4917fd29ffc38254592fc2f93cb"
+    }
+  },
+  "combined_run": {
+    "scope": "48 VA slots with original launch order. Workloads began after WindowServer restarted.",
+    "startup": {
+      "events": [
+        "uptime=46.55 stage=insmod event=stage_start",
+        "uptime=47.40 stage=host event=stage_start",
+        "uptime=58.76 stage=ready event=launcher_ready"
+      ],
+      "drm_open_errors": 2,
+      "windowserver_exit_before_workload": true,
+      "causality": "Host readiness was late. No PID-matched crash report to establish the sole cause of exit."
+    },
+    "session_frames": {
+      "count": 2443,
+      "unique": 2443,
+      "first": 1,
+      "last": 2443,
+      "all_shared": true,
+      "serial_contiguous": true
+    },
+    "workload_frames": {
+      "count": 2023,
+      "unique": 2023,
+      "first": 421,
+      "last": 2443,
+      "all_shared": true,
+      "serial_contiguous": true
+    },
+    "frame_rule": "Each logged serial must have source=shared, blit=1, upload_total=0.",
+    "video_input": {
+      "clip": "NASA ISS earth observations, 22 s, HEVC Main 10, 3840x2160, 24 fps",
+      "sha256": "8416e1500fa907635c055f1ca02036eda9ce35995aa213d97f9fb582a2cf382f"
+    },
+    "cpu_units": "total_busy_percent is device-wide /proc/stat including diagnostics. cpu_cores are process group CPU seconds per wall second.",
+    "before_lock": {
+      "safari": {
+        "event": "finish",
+        "version": 1,
+        "seed": 20261202,
+        "duration": 240,
+        "intensity": 150,
+        "state": "completed",
+        "phase": "full",
+        "elapsed_s": 240.12,
+        "hidden_s": 27.41,
+        "viewport": [
+          970,
+          469
+        ],
+        "backing": [
+          970,
+          469
+        ],
+        "frames": 558,
+        "gl_frames": 371,
+        "gl": "ready",
+        "errors": 0,
+        "mean_ms": 381.16,
+        "recent_p50_ms": 409,
+        "recent_p95_ms": 500,
+        "max_ms": 2162
+      },
+      "video": {
+        "observed_x420_iosurfaces": 519,
+        "ended": true,
+        "before_bytes": 27672576,
+        "peak_video_bytes": 442761216,
+        "after_30s_or_later_bytes": 27672576,
+        "peak_shared_charged_bytes": 587120640
+      },
+      "concurrent_gl_frames_and_pts_seconds": [
+        [
+          131,
+          4.125
+        ],
+        [
+          172,
+          16.333
+        ]
+      ],
+      "web_interval": {
+        "samples": 43,
+        "seconds": 86.38,
+        "total_busy_percent": 33.01,
+        "cpu_cores": {
+          "guest": 1.296,
+          "host": 0.204,
+          "bridge": 0.017,
+          "anland": 0.009,
+          "surfaceflinger": 0.048
+        },
+        "presented_delta": 250,
+        "idle_repeats_delta": 3,
+        "host_uploads_delta": 0,
+        "missing_samples": 0,
+        "nonshared_samples": 0
+      },
+      "concurrent_interval": {
+        "samples": 10,
+        "seconds": 18.53,
+        "total_busy_percent": 65.37,
+        "cpu_cores": {
+          "guest": 2.826,
+          "host": 0.238,
+          "bridge": 0.03,
+          "anland": 0.021,
+          "surfaceflinger": 0.099
+        },
+        "presented_delta": 174,
+        "idle_repeats_delta": 0,
+        "host_uploads_delta": 0,
+        "missing_samples": 0,
+        "nonshared_samples": 0
+      }
+    },
+    "windows": {
+      "safari_viewports": [
+        [
+          1025,
+          627
+        ],
+        [
+          774,
+          469
+        ],
+        [
+          970,
+          469
+        ]
+      ],
+      "actions": "resize, zoom, minimize and restore with Calendar and Safari",
+      "alert": "Presentation-stall alert with Calendar covering the page. Updates resumed upon window switch. No confirmed GPU hang."
+    },
+    "lock": {
+      "moving_wallpaper_on_entry": true,
+      "last_serial_before_pause": 1693,
+      "pause_seconds": 12.801,
+      "tap_uptime_seconds": 697.57,
+      "first_post_idle_frame_seconds": 697.972,
+      "moving_wallpaper_after_tap": true,
+      "desktop_unlocked": true,
+      "animation": {
+        "samples": 15,
+        "seconds": 28.85,
+        "total_busy_percent": 61.72,
+        "cpu_cores": {
+          "guest": 2.906,
+          "host": 0.24,
+          "bridge": 0.031,
+          "anland": 0.023,
+          "surfaceflinger": 0.112
+        },
+        "presented_delta": 230,
+        "idle_repeats_delta": 0,
+        "host_uploads_delta": 0,
+        "missing_samples": 0,
+        "nonshared_samples": 0
+      },
+      "ca_fence_timeout_log_times_s": [
+        653.987424,
+        722.504044,
+        723.107888
+      ],
+      "intervals_between_shared_frames_straddling_log_ms": [
+        214.5,
+        189.4,
+        127.1
+      ],
+      "note": "Adjacent presentation intervals do not measure individual fence latency."
+    },
+    "after_unlock": {
+      "safari": {
+        "event": "finish",
+        "version": 1,
+        "seed": 20261202,
+        "duration": 90,
+        "intensity": 150,
+        "state": "completed",
+        "phase": "full",
+        "elapsed_s": 90,
+        "hidden_s": 0,
+        "viewport": [
+          843,
+          431
+        ],
+        "backing": [
+          843,
+          431
+        ],
+        "frames": 256,
+        "gl_frames": 175,
+        "gl": "ready",
+        "errors": 0,
+        "mean_ms": 352.63,
+        "recent_p50_ms": 363,
+        "recent_p95_ms": 466,
+        "max_ms": 1823
+      },
+      "video": {
+        "observed_x420_iosurfaces": 480,
+        "ended": true,
+        "before_bytes": 83017728,
+        "peak_video_bytes": 442761216,
+        "after_30s_or_later_bytes": 83017728,
+        "peak_shared_charged_bytes": 548700160
+      },
+      "concurrent_gl_frames_and_pts_seconds": [
+        [
+          66,
+          6.958
+        ],
+        [
+          94,
+          15.958
+        ]
+      ],
+      "web_interval": {
+        "samples": 17,
+        "seconds": 32.92,
+        "total_busy_percent": 36.17,
+        "cpu_cores": {
+          "guest": 1.41,
+          "host": 0.225,
+          "bridge": 0.019,
+          "anland": 0.011,
+          "surfaceflinger": 0.058
+        },
+        "presented_delta": 108,
+        "idle_repeats_delta": 1,
+        "host_uploads_delta": 0,
+        "missing_samples": 0,
+        "nonshared_samples": 0
+      },
+      "concurrent_interval": {
+        "samples": 8,
+        "seconds": 14.45,
+        "total_busy_percent": 61.14,
+        "cpu_cores": {
+          "guest": 2.702,
+          "host": 0.252,
+          "bridge": 0.028,
+          "anland": 0.019,
+          "surfaceflinger": 0.091
+        },
+        "presented_delta": 128,
+        "idle_repeats_delta": 0,
+        "host_uploads_delta": 0,
+        "missing_samples": 0,
+        "nonshared_samples": 0
+      }
+    },
+    "during_workload": {
+      "windowserver_exit_observed": false,
+      "kgsl_fault_observed": false,
+      "out_of_va_slices_observed": false,
+      "bomap_failure_observed": false,
+      "budget_rejections": 0,
+      "video_page_group_rejections": 1,
+      "blob_pressure_waits": 18,
+      "retry_for_rejected_group": "not established"
+    },
+    "limits": [
+      "Panel and three source buffers captured. Static preflight reported unverified_buffered_csv, so same-serial pixel equivalence is unproven.",
+      "Video charges returned to each playback baseline. Post-lock baseline exceeded pre-lock baseline by 55345152 bytes.",
+      "No claim that the measured frame times are smooth."
+    ]
+  },
+  "host_first_boot": {
+    "scope": "One cold start to the desktop only. Same guest and host binaries as combined_run. No repeat stress test.",
+    "launcher_source_sha256": "3f690fcbe1ea2cfc375f2511e6b8d17317fa1720af5bb8ebf0066d65c6571082",
+    "events": [
+      "uptime=32.35 stage=host event=host_start order=before_insmod",
+      "uptime=40.97 stage=host event=host_ready",
+      "uptime=40.99 stage=insmod event=stage_start",
+      "uptime=42.22 stage=ready event=launcher_ready"
+    ],
+    "observed_slots": 48,
+    "drm_open_errors": 0,
+    "windowserver_exit_observed": false,
+    "first_shared_frame_uptime_s": 59.501,
+    "desktop_visible": true,
+    "captured_frames": {
+      "count": 281,
+      "unique": 281,
+      "first": 1,
+      "last": 281,
+      "all_shared": true,
+      "serial_contiguous": true
+    },
+    "settled_desktop": {
+      "samples": 12,
+      "seconds": 22.65,
+      "total_busy_percent": 7.0,
+      "cpu_cores": {
+        "guest": 0.242,
+        "host": 0.0,
+        "bridge": 0.006,
+        "anland": 0.006,
+        "surfaceflinger": 0.015
+      },
+      "presented_delta": 0,
+      "idle_repeats_delta": 25,
+      "host_uploads_delta": 0,
+      "missing_samples": 0,
+      "nonshared_samples": 0
+    },
+    "cpu_note": "systemsettingsagent was briefly measured at 99.8% of one core. It was idle by stack sampling. No hot stack captured."
+  }
+}
