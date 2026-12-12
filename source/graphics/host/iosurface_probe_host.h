@@ -24,7 +24,7 @@ static int probe_surface(const struct xnudrm_hdr *request, const uint8_t *payloa
         return -EINVAL;
 
     if (!probe_gpu)
-        probe_gpu = gpu_display_create(YUDI_SURFACE_WIDTH, YUDI_SURFACE_HEIGHT, true);
+        probe_gpu = gpu_display_create(YUDI_SURFACE_WIDTH, YUDI_SURFACE_HEIGHT);
     if (!probe_gpu)
         return -ENODEV;
     uint32_t type = 0;
@@ -132,7 +132,7 @@ static int verify_surface_lease(uint32_t client, const void *payload, uint32_t s
             close(destination);
             return -ENOMEM;
         }
-        struct gpu_display *consumer = gpu_display_create(YUDI_SURFACE_WIDTH, YUDI_SURFACE_HEIGHT, true);
+        struct gpu_display *consumer = gpu_display_create(YUDI_SURFACE_WIDTH, YUDI_SURFACE_HEIGHT);
         const anland_device_fb_t output = {
             .fd = destination, .width = YUDI_SURFACE_WIDTH, .height = YUDI_SURFACE_HEIGHT,
             .stride = YUDI_SURFACE_STRIDE, .format = 0x34324241, /* ABGR8888 in memory. */

@@ -22,9 +22,17 @@ ninja -C "$work/renderer" src/libvirglrenderer.so.1.7.7
 cmake -S "$work/anland/libdisplay_producer" -B "$work/producer"
 cmake --build "$work/producer" --parallel 4
 bridge="$root/source/graphics/display-bridge"
-cc -O2 -pthread -I"$bridge" -I"$work/anland/libdisplay_producer" -I"$work/anland/common" \
+# Keep the daemon-only diagnostic pattern generator out of display-bridge.
+cc -O2 -pthread -ffunction-sections -Wl,--gc-sections -I"$bridge" -I"$work/anland/libdisplay_producer" -I"$work/anland/common" \
     "$bridge/mac-anland-fixed-shared.c" "$bridge/display_gpu.c" -L"$work/producer" \
     -ldisplay_producer -lvulkan -lm -o "$work/display-bridge"
+# The legacy CSV upload column is zero by construction. Fail packaging if
+# framebuffer readback or CPU staging ever returns to the desktop executable.
+symbols=$(nm -D --undefined-only "$work/display-bridge")
+if grep -Eq ' U (pread(64)?|vkMapMemory|vkCmdCopyBufferToImage)(@|$)' <<<"$symbols"; then
+    echo "Unexpected CPU frame path in display-bridge" >&2
+    exit 1
+fi
 # Use the virtgpu UAPI shipped with this renderer. Distro libdrm may predate context-init.
 mkdir -p "$work/include/virgl" "$work/include/drm"
 cp src/virglrenderer.h "$work/include/virgl/"

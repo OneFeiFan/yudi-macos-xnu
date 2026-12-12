@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0
-// Host bridge for the fixed shared desktop candidate. Boot pixels use the live framebuffer until the first validated shared frame.
-// Usage: XNUFB_DEVICE=/dev/xnufb ./mac-anland-fixed-shared <sock> <boot-fb> <srcw> <srch> <input-in>
+// Usage: display-bridge <sock> <reserved> <srcw> <srch> <input-in>
+// argv[2] is reserved for compatibility with existing launchers.
 #include "display_gpu.h"
 #include "display_viewport.h"
 #include "bridge-input.h"
 #include "bridge-idle.h"
 #include <linux/dma-heap.h>
-#include <linux/dma-buf.h>
 #include <sys/ioctl.h>
 #include "shared_scanout.h"
 #include "yudi_dma16_ioctl.h"
-#include "scanout_order.h"
 #include <linux/sync_file.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -110,48 +108,6 @@ static unsigned long long scanout_boottime_ns(void)
     return (unsigned long long)ts.tv_sec * 1000000000ULL + ts.tv_nsec;
 }
 
-
-/* The live device publishes a generation and a mask of changed scanline bands. */
-struct xnufb_mask {
-    uint32_t generation;
-    uint32_t serial;
-    uint64_t bands;
-};
-#define XNUFB_IOC_MASK _IOR('X', 1, struct xnufb_mask)
-
-static int read_live_frame(int fd, uint8_t *target, size_t size, bool *pending,
-                           uint32_t minimum, uint32_t *generation, uint32_t *serial)
-{
-    struct xnufb_mask before, after;
-    if (ioctl(fd, XNUFB_IOC_MASK, &before) < 0)
-        return errno == EINTR ? 0 : -1;
-    *pending |= before.bands != 0;
-    if (!*pending || before.generation == 0)
-        return 0;
-    if (!yudi_scanout_after(before.serial, minimum)) {
-        *pending = false;
-        return 0;
-    }
-
-    ssize_t count = pread(fd, target, size, 0);
-    if (count < 0)
-        return errno == EAGAIN || errno == EINTR ? 0 : -1;
-    if ((size_t)count != size) {
-        errno = EIO;
-        return -1;
-    }
-    /* The driver can publish while copying. Never present a read across generations. */
-    if (ioctl(fd, XNUFB_IOC_MASK, &after) < 0)
-        return errno == EINTR ? 0 : -1;
-    if (after.generation != before.generation || after.serial != before.serial)
-        return 0;
-
-    *generation = before.generation;
-    *serial = before.serial;
-    *pending = false;
-    return 1;
-}
-
 /* All consumer-session state in one place: the app can disconnect at any time
  * (home / task switch) and comes back with a fresh dmabuf set, so the producer
  * must drop the old fds and redo the pickup instead of drawing into stale
@@ -160,7 +116,7 @@ typedef struct {
     anland_device *dev;
     anland_device_fb_t fbs[ANLAND_DEVICE_MAX_BUFS];
     struct gpu_display *gpu;
-    bool drawn[ANLAND_DEVICE_MAX_BUFS];
+    uint32_t drawn_serial[ANLAND_DEVICE_MAX_BUFS];
     bool initialized[ANLAND_DEVICE_MAX_BUFS];
     int n;
     int dstw, dsth;
@@ -183,7 +139,7 @@ static void bridge_detach(bridge *b)
 static int bridge_attach(bridge *b)
 {
     b->n = 0;
-    memset(b->drawn, 0, sizeof(b->drawn));
+    memset(b->drawn_serial, 0, sizeof(b->drawn_serial));
     memset(b->initialized, 0, sizeof(b->initialized));
 
     anland_device_output_t out;
@@ -225,23 +181,6 @@ static int bridge_attach(bridge *b)
     return 0;
 }
 
-/* The consumer has dequeued this target and needs a completion. Its first
- * completion must include a write, even before XNU has a frame. */
-static bool reply_waiting_target(bridge *b, int index)
-{
-    if (anland_device_commit(b->dev, index) != 0)
-        return false;
-
-    int fence = -1;
-    if (!b->initialized[index]) {
-        fence = gpu_display_clear_target(b->gpu, index);
-        if (fence < 0)
-            return false;
-        b->initialized[index] = true;
-    }
-    return anland_device_pageflip(b->dev, fence, NULL, NULL) == 0;
-}
-
 static bool install_shared_pool(struct gpu_display *gpu, int display_fd, int width, int height)
 {
     struct yudi_scanout_install request;
@@ -252,7 +191,8 @@ static bool install_shared_pool(struct gpu_display *gpu, int display_fd, int wid
         perror("scanout DMA heap");
         return false;
     }
-    const uint64_t bytes = ((uint64_t)width * height * 4 + 16383) & ~UINT64_C(16383);
+    const uint64_t bytes = ((uint64_t)width * height * 4 + YUDI_SCANOUT_GROUP_BYTES - 1) &
+                           ~(uint64_t)(YUDI_SCANOUT_GROUP_BYTES - 1);
     while (slots < YUDI_SCANOUT_SLOTS) {
         struct dma_heap_allocation_data allocation = {.len = bytes, .fd_flags = O_RDWR | O_CLOEXEC};
         if (ioctl(heap, YUDI_DMA16_IOCTL_SCANOUT_ALLOC, &allocation) < 0) {
@@ -300,10 +240,15 @@ int main(int argc, char **argv) {
     int srcw = argc > 3 ? atoi(argv[3]) : 1280;
     int srch = argc > 4 ? atoi(argv[4]) : 800;
     const char *infile = argc > 5 ? argv[5] : "/mac/input-in";
-    const char *live_device = getenv("XNUFB_DEVICE");
-    if (!live_device || !*live_device)
-        live_device = "/dev/xnufb";
+    const char *display_device = getenv("XNUFB_DEVICE");
+    if (!display_device || !*display_device)
+        display_device = "/dev/xnufb";
 
+    if (srcw <= 0 || srch <= 0 ||
+        (uint64_t)srcw * srch > (uint64_t)YUDI_SCANOUT_MAX_GROUPS * YUDI_SCANOUT_GROUP_BYTES / 4) {
+        fprintf(stderr, "GPU bridge: unsupported scanout size %dx%d\n", srcw, srch);
+        return 1;
+    }
     in_fd = open(infile, O_WRONLY | O_APPEND | O_CLOEXEC);
     if (in_fd < 0) printf("warning: cannot open %s\n", infile);
 
@@ -323,38 +268,29 @@ int main(int argc, char **argv) {
            anland_device_fb_count(dev), out.width, out.height, out.format);
     if (anland_device_fb_count(dev) <= 0) { printf("FAIL no consumer framebuffers\n"); return 1; }
 
-    const size_t ssz = (size_t)srcw * srch * 4;
-    int live_fd = open(live_device, O_RDONLY | O_CLOEXEC);
-    if (live_fd < 0) {
-        perror(live_device);
+    int display_fd = open(display_device, O_RDONLY | O_CLOEXEC);
+    if (display_fd < 0) {
+        perror(display_device);
         return 1;
     }
-    uint8_t *live_frame = malloc(ssz), *live_read = malloc(ssz);
-    if (!live_frame || !live_read) {
-        fprintf(stderr, "FAIL allocating boot frame buffers\n");
-        return 1;
-    }
-    bool live_pending = true, live_ready = false;
-    uint32_t live_generation = 0, live_serial = 0, presented = 0;
+    uint32_t presented = 0;
 
     bridge b = {.dev = dev, .srcw = srcw, .srch = srch};
-    b.gpu = gpu_display_create(srcw, srch, true);
+    b.gpu = gpu_display_create(srcw, srch);
     if (!b.gpu)
         return 1;
     if (bridge_attach(&b) != 0) {
         fprintf(stderr, "FAIL attach framebuffers\n");
         return 1;
     }
-    if (!install_shared_pool(b.gpu, live_fd, srcw, srch))
+    if (!install_shared_pool(b.gpu, display_fd, srcw, srch))
         return 1;
 
-    bool shared_desktop = false, have_shared = false;
-    struct yudi_scanout_frame shared_frame = {0};
-    double shared_retry_at = 0, last_idle_reply = 0;
-    bool uploaded = false;
-    unsigned long valid_fences = 0, rendered = 0, uploads = 0, shared_flips = 0;
+    /* A nonzero serial owns a kernel lease until RELEASE or the next ACQUIRE. */
+    struct yudi_scanout_frame frame = {0};
+    double shared_retry_at = 0;
+    unsigned long valid_fences = 0, rendered = 0, shared_flips = 0;
     unsigned long idle_repeats = 0;
-    bool force = true;
     struct bridge_input_payload pending_input = {0};
     double last_commit = 0, last_try = 0, t_render = now_ms();
     last_activity_ms = t_render;
@@ -373,7 +309,7 @@ int main(int argc, char **argv) {
                     if (bridge_attach(&b) != 0) {
                         printf("FAIL reattach framebuffers\n");
                     } else {
-                        force = true;
+                        last_commit = 0;
                     }
                 } else if (cr == ANLAND_DEVICE_CONNECT_DAEMON_LOST) {
                     printf("daemon lost; reopening connection\n");
@@ -394,7 +330,7 @@ int main(int argc, char **argv) {
         }
 
         if (shared_retry_at && now_ms() >= shared_retry_at) {
-            if (ioctl(live_fd, YUDI_SCANOUT_REARM) == 0) {
+            if (ioctl(display_fd, YUDI_SCANOUT_REARM) == 0) {
                 shared_retry_at = 0;
             } else if (errno != EINTR) {
                 perror("rearm shared scanout");
@@ -407,24 +343,23 @@ int main(int argc, char **argv) {
              * Even after an error, we can only release it after the last blit. */
             if (!gpu_display_wait(b.gpu))
                 return 1;
-            if (ioctl(live_fd, YUDI_SCANOUT_ACQUIRE, &next) == 0) {
-                shared_frame = next;
-                have_shared = true;
-                if (!shared_desktop) {
-                    shared_desktop = true;
-                    free(live_frame);
-                    free(live_read);
-                    live_frame = live_read = NULL;
-                    printf("GPU bridge: shared desktop latched at serial=%u, host_uploads=%lu\n",
-                           next.serial, uploads);
+            if (ioctl(display_fd, YUDI_SCANOUT_ACQUIRE, &next) == 0) {
+                if (!next.serial || next.index >= YUDI_SCANOUT_SLOTS) {
+                    fprintf(stderr, "GPU bridge: invalid shared slot=%u serial=%u\n",
+                            next.index, next.serial);
+                    return 1;
                 }
+                if (!frame.serial)
+                    printf("GPU bridge: shared desktop latched at serial=%u, host_uploads=0\n",
+                           next.serial);
+                frame = next;
             } else if (errno == ENODATA) {
-                if (have_shared && ioctl(live_fd, YUDI_SCANOUT_RELEASE, &shared_frame) < 0) {
+                if (frame.serial && ioctl(display_fd, YUDI_SCANOUT_RELEASE, &frame) < 0) {
                     perror("release shared scanout for rearm");
                     return 1;
                 }
-                have_shared = false;
-                shared_retry_at = now_ms() + 1000.0;
+                frame = (struct yudi_scanout_frame){0};
+                shared_retry_at = now_ms() + BRIDGE_HEARTBEAT_MS;
                 printf("GPU bridge: shared scanout paused, holding displayed serial=%u\n", presented);
             } else if (errno != EAGAIN && errno != EINTR) {
                 perror("acquire shared scanout");
@@ -432,43 +367,11 @@ int main(int argc, char **argv) {
             }
         }
 
-        if (!shared_desktop) {
-            int result = read_live_frame(live_fd, live_read, ssz, &live_pending, presented,
-                                         &live_generation, &live_serial);
-            if (result > 0) {
-                uint8_t *previous = live_frame;
-                live_frame = live_read;
-                live_read = previous;
-                live_ready = true;
-            } else if (result < 0) {
-                perror(live_device);
-                return 1;
-            }
-        }
-        if (shared_desktop ? !have_shared : !live_ready) {
-            /* Android has dequeued this target and is waiting for completion.
-             * Complete it while the guest starts or scanout rearms.
-             * Leaving it outstanding triggers consumer transport fallback. */
-            const double idle_now = now_ms();
-            if (idle_now - last_idle_reply >= BRIDGE_HEARTBEAT_MS) {
-                eventfd_t token;
-                const int fd = anland_device_buffer_ready_fd(dev);
-                if (fd >= 0 && eventfd_read(fd, &token) == 0) {
-                    has_target = false;
-                    if (!reply_waiting_target(&b, idx))
-                        return 1;
-                    if (last_idle_reply == 0)
-                        printf("GPU bridge: completed Android target while waiting for content\n");
-                    last_idle_reply = idle_now;
-                }
-            }
-            goto poll_input;
-        }
-
-        const uint32_t serial = shared_desktop ? shared_frame.serial : live_serial;
-        const bool changed = yudi_scanout_after(serial, presented);
-        if (!changed && (!serial || serial != presented ||
-                         (!force && now_ms() - last_commit < BRIDGE_HEARTBEAT_MS)))
+        const bool changed = yudi_scanout_after(frame.serial, presented);
+        /* A stale lease can still need RELEASE. Keep it, but only service
+         * heartbeats until the guest publishes a current frame again. */
+        const uint32_t serial = changed || frame.serial == presented ? frame.serial : 0;
+        if (!changed && last_commit && now_ms() - last_commit < BRIDGE_HEARTBEAT_MS)
             goto poll_input;
 
         /* The event hands us a dequeued Android buffer after its acquire fence.
@@ -480,21 +383,16 @@ int main(int argc, char **argv) {
         has_target = false;
         if (anland_device_commit(dev, idx) != 0)
             return 1;
-        if (changed)
-            memset(b.drawn, 0, sizeof(b.drawn));
-
+        /* Every dequeued buffer gets one completion. During startup or rearm
+         * initialize new targets once, without reading unvalidated guest pixels.
+         * With a lease, only redraw a target that lacks this exact serial. */
         int fence = -1;
-        if (!b.drawn[idx]) {
-            if (shared_desktop) {
-                fence = gpu_display_present_shared(b.gpu, idx, shared_frame.index);
-            } else {
-                const bool upload = changed || !uploaded;
-                fence = gpu_display_present(b.gpu, idx, upload ? live_frame : NULL);
-                if (fence >= 0 && upload) {
-                    ++uploads;
-                    uploaded = true;
-                }
-            }
+        if (!serial && !b.initialized[idx]) {
+            fence = gpu_display_clear_target(b.gpu, idx);
+            if (fence < 0)
+                return 1;
+        } else if (serial && b.drawn_serial[idx] != serial) {
+            fence = gpu_display_present_shared(b.gpu, idx, frame.index);
             if (fence < 0)
                 return 1;
             if (rendered == 0) {
@@ -508,30 +406,33 @@ int main(int argc, char **argv) {
                        info.name, info.status, info.num_fences);
             }
             ++rendered;
-            b.initialized[idx] = true;
-            b.drawn[idx] = true;
         }
         if (anland_device_pageflip(dev, fence, NULL, NULL) != 0) {
-            force = true;
+            b.drawn_serial[idx] = 0;
+            b.initialized[idx] = false;
+            last_commit = 0;
             continue;
         }
+        b.initialized[idx] = true;
+        last_commit = now_ms();
+        if (!serial)
+            goto poll_input;
+
+        b.drawn_serial[idx] = serial;
         if (fence >= 0)
             ++valid_fences;
-        if (shared_desktop)
-            ++shared_flips;
+        ++shared_flips;
         if (!changed)
             ++idle_repeats;
-        if (changed)
+        if (changed) {
             presented = serial;
-        if (frame_trace && changed)
-            fprintf(frame_trace, "%llu,%u,%s,%u,%lu\n", scanout_boottime_ns(),
-                    serial, shared_desktop ? "shared" : "live", fence >= 0, uploads);
-
-        source_updates += changed;
-        last_commit = now_ms();
-        if (changed || force)
             last_activity_ms = last_commit;
-        force = false;
+            ++source_updates;
+            /* Keep the installer CSV schema. No CPU-upload path is linked. */
+            if (frame_trace)
+                fprintf(frame_trace, "%llu,%u,shared,%u,0\n", scanout_boottime_ns(),
+                        presented, fence >= 0);
+        }
         ++frames;
 
 poll_input:
@@ -605,10 +506,9 @@ poll_input:
         double now = now_ms();
         if (now - t_render >= 5000.0) {
             double seconds = (now - t_render) / 1000.0;
-            printf("source=%s snapshot=%u updates/s=%.1f flips/s=%.1f gpu_blits=%lu sync_fd_sent=%lu host_uploads=%lu shared_flips=%lu presented=%u idle_repeats=%lu\n",
-                   shared_desktop ? "shared" : live_ready ? "live" : "waiting",
-                   live_generation, source_updates / seconds, frames / seconds, rendered,
-                   valid_fences, uploads, shared_flips, presented, idle_repeats);
+            printf("source=%s snapshot=0 updates/s=%.1f flips/s=%.1f gpu_blits=%lu sync_fd_sent=%lu host_uploads=0 shared_flips=%lu presented=%u idle_repeats=%lu\n",
+                   presented && frame.serial == presented ? "shared" : "waiting", source_updates / seconds,
+                   frames / seconds, rendered, valid_fences, shared_flips, presented, idle_repeats);
             if (frame_trace && fflush(frame_trace) != 0) {
                 perror("flush frame log");
                 return 1;
@@ -616,8 +516,7 @@ poll_input:
             t_render = now;
             frames = source_updates = 0;
         }
-        const bool stable = shared_desktop && have_shared && !shared_retry_at && !force &&
-                            presented && shared_frame.serial == presented;
+        const bool stable = frame.serial && last_commit && frame.serial == presented;
         if (wait_for_bridge_work(dev, has_target, stable, now, last_commit))
             last_activity_ms = now_ms();
     }
