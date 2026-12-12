@@ -109,7 +109,7 @@ done
 if [[ -n $launch_dir ]]; then
     for script in start.sh host-runtime.sh bridge-runtime.sh run-startup-worker.sh \
                   capture-startup-kernel.sh watch-iosurface-import.sh boot-probe.sh \
-                  start-network.sh pool-watch.sh; do
+                  pool-watch.sh; do
         [[ -f $launch_dir/$script ]] || { echo "Missing launch script: $script" >&2; exit 1; }
         install -m755 "$launch_dir/$script" "$runtime/$script"
     done

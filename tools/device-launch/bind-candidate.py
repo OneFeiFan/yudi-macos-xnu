@@ -83,6 +83,9 @@ def bind(root, inputs, disk_inode, disk_bytes, *, disk, root_uuid, boot_uuid,
     for key in ['hostdisk_payload_sha256', 'guest_metal_sha256', 'rust_runtime_sha256']:
         if release[key] not in (guest / 'guest-install.sh').read_text():
             raise ValueError('Wrong guest installer')
+    # The pinned early host archive included a network helper tied to a
+    # different tablet disk. Do not ship or run it in a bound installation.
+    (root / 'start-network.sh').unlink(missing_ok=True)
     for file in ['start.sh', 'host-runtime.sh', 'bridge-runtime.sh',
                  'watch-iosurface-import.sh', 'pool-watch.sh']:
         (root / file).write_bytes((templates / file).read_bytes())
@@ -111,9 +114,6 @@ test "$(readlink -f "$YUDI_STATE_DIR")" = "$YUDI_STATE_DIR"
 test "$(stat -c '%u:%g:%a' "$YUDI_STATE_DIR")" = 0:0:700
 export YUDI_WORK_DISK=@WORK_DISK@ YUDI_CONSUMER=@CONSUMER@
 export VIRGL_FKI_VIDEO_GROUP_FIRST=0
-# The old network helper only recognises a different disk. The tested
-# candidate supplies its own isolated network during browser validation.
-export YUDI_RECOVERED_NETWORK=${YUDI_RECOVERED_NETWORK:-0}
 exec /system/bin/sh "$here/start-main.sh" "$@"
 '''
     launcher = launcher.replace('@WORK_DISK@', disk).replace('@CONSUMER@', consumer)

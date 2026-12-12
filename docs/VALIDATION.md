@@ -96,7 +96,7 @@ sh "$DIAG_DIR/capture-gpu-first-fault.sh" stop "$RUN_ID"
 
 只在受信任的 yudi Android 设备上使用本项目的 Magisk Action 包。Action 使用本机配置选择启动器、Anland Activity 及显示 socket、私有镜像和会话标识。配置通过本机外置文件提供，按本机的安装位置校验 Launcher 与组件摘要。
 
-现役启动器接口为 Android root shell 中的 `sh "$YUDI_LAUNCHER" "$SESSION_ID" desktop`。默认配置可以启用访客网络，关闭网络用 `YUDI_RECOVERED_NETWORK=0`。Anland 的 SurfaceView 就绪后才载入访客。启动器内依次等待 XNU hostcall、宿主服务和显示桥。宿主与桥 wrapper 自行进入各自的 Debian ARM64 namespace。成功回执包括启动时刻、宿主和显示桥进程标识。
+当前 Actions 安装包在 Android root shell 中使用 `sh "$YUDI_LAUNCHER"` 或 `sh "$YUDI_LAUNCHER" "$SESSION_ID" observe`。入口先校验版本和工作盘。Anland SurfaceView 就绪后才载入访客。已有 hostcall 时先启动配套宿主，显示桥在访客设备注册后启动。两个进程使用安装包自带的 ARM64 运行库。默认不配置外网，不调用历史测试目录的网络或停止助手。手动选择与恢复见 [Magisk 指南](MAGISK.md)。
 
 Magisk 在模块卡片提供 Action 按钮，点击会运行模块的 `action.sh`。 [Magisk 模块脚本指南](https://topjohnwu.github.io/Magisk/guides.html#shell-scripts-sh)
 

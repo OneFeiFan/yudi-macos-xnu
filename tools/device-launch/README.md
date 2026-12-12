@@ -1,45 +1,27 @@
-# 实机桌面启动链
+# 已绑定的 yudi 桌面启动器
 
-新安装使用 [Actions 安装包](../../docs/DEVICE-KIT.md)中的 `prepare.py`。它调用
-`bind-candidate.py` 将工作盘路径、设备上的 inode、字节数、卷 UUID 和配套组件摘要绑定到新目录。
-`boot-probe.sh` 是模板，直接执行会拒绝启动。以下保留早期验收背景。
+从 [GitHub Actions 安装包](../../docs/DEVICE-KIT.md) 运行 `prepare.py`，不要直接执行仓库中的模板。电脑端绑定器将工作盘路径、设备上的 inode、字节数、APFS 卷标识和组件摘要写入一个新的运行目录。每个发布目录对应一份独立工作盘。
 
-## 文件与设备位置
-
-| 文件 | 设备位置 |
+| 文件 | 职责 |
 | --- | --- |
-| `start.sh`、`host.sh`、`bridge.sh`、`run-startup-worker.sh`、`watch-iosurface-import.sh`、`capture-startup-kernel.sh`、`boot-probe.sh` | `/data/local/tmp/yudi-redeploy-20261207/github-47723555518/` |
-| `enter-desktop-ns.sh`、`pool-watch.sh`、`stop-iosurface-import.sh` | `/data/local/tmp/xnu-native-e2e-test/`（`pool-watch.sh` 在 `unified-dma16/` 子目录，`stop-iosurface-import.sh` 在 `visible-ab/` 子目录） |
-| `start-network.sh` | 与 `start.sh` 同目录 |
+| `start.sh` | 安装包生成的入口，核对组件摘要，设置本次工作盘和 Anland 包名。传 `--check` 时只校验 |
+| `start-main.sh` | 由本目录的 `start.sh` 生成。加载配套模块，等待 Anland 的 Surface，启动采集、宿主与显示桥 |
+| `boot-probe.sh` | 绑定后校验磁盘身份、KC 和模块。安装与桌面启动共用同一份磁盘 |
+| `host-runtime.sh`、`bridge-runtime.sh` | 使用本版本的 `bin/`、`lib/` 和 `share/`，不依赖外部 chroot |
+| `capture-startup-kernel.sh`、`watch-iosurface-import.sh`、`pool-watch.sh` | 将启动期证据写到工作盘同级的私有目录 `<disk>.yudi/visible-ab/`，保留首个异常 |
+| `run-startup-worker.sh` | 保存被监控进程号、启动时间和退出状态 |
 
-## 入口
+Android root 终端中，设 `release` 为刚暂存好的完整目录，再执行以下命令。常规启动使用默认会话名，按需也可传 `zero-diag-<唯一标签> observe`，标签用小写字母开头。
 
 ```sh
-su -c 'cd /data/local/tmp/yudi-redeploy-20261207/github-47723555518 &&
-        YUDI_RECOVERED_NETWORK=0 sh start.sh zero-diag-<tag> observe'
+sh "$release/start.sh" --check
+sh "$release/start.sh"
 ```
 
-`start.sh` 依次完成：consumer 应用就绪检查、ftrace 采集、kernel/watch 采集进程、
-`boot-probe.sh desktop`（加载 xnu.ko）、host 守护进程、显示桥；最后写出
-`visible-ab/<tag>.launcher.status` 并打印 `launcher_ready`。验收看
-`<tag>.bridge.log` 的 `source=shared` 与 `presented`，以及 `<tag>.frames.csv`。
+启动前先正常关闭上一份访客。不要对仍在运行的访客装载第二份模块。运行期间不自动切换 Magisk 默认配置。
 
-## 脚本里的固定校验值（当次验收构建）
+## 验收
 
-- `start.sh`：`libvirglrenderer.so.1` = `b6b2f16f...`，`vgpu-daemon-m2v-fence` = `f0c3d869...`
-- `boot-probe.sh`：`xnu.ko` = `e42c81eb...`、`kc.bin` = `2d5815ae...`、
-  `trustcache.bin` = `4509f1a6...`，工作盘 inode/大小 = `923406,50000000000`
-- `host.sh`：chroot 内 `libvirglrenderer.so.1` 同一校验
+先确认可交互桌面，再核对会话的 `.bridge.log` 和 `.frames.csv`，`source=shared`、呈现计数增长且没有宿主上传。仅有启动器退出码 0 或首帧不足以判定通过。详见[分阶段验收记录](../../docs/CI-20261212.md)。
 
-重新构建宿主组件或访客组件后，这些值必须替换为新产物的 SHA-256；否则
-`start.sh` 会在前置检查阶段以 `STARTUP_FAILED` 退出。
-
-## 依赖
-
-- chroot（`/data/local/chroots/debian-arm64/rootfs`）内的
-  `tmp/yudi-github-20261207/` 需要放入 `host-display` Action 产出的
-  `libvirglrenderer.so.1`、`vgpu-daemon-m2v-fence`、`display-bridge` 和
-  `libdisplay_producer.so`。
-- `yudi_dma16.ko`、`yudi_scanout.ko`、`xnu.ko` 需要先由重启后的加载脚本 insmod。
-- Anland 消费端（`com.anland.consumer.yudisafefence`）和 display daemon
-  socket `/data/local/tmp/display_daemon.sock` 必须可用。
+启动器不接管 Android 网络。访客的虚拟网卡由 XnuEthernet 配对到 xnu0，默认不配置路由、DNS 或共享上网。观察模式只记录异常，不从工作盘旁的日志目录执行命令，不自动卸载访客。早期 chroot、实验盘网络和停止助手仅供历史代码对照，不属于当前运行依赖。

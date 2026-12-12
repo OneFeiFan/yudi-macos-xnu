@@ -10,7 +10,7 @@ P=${1:?runtime directory}
 TAG=${2:?session tag}
 LIB=$P/lib
 RUN=$P/run
-E=${YUDI_STATE_DIR:-/data/local/tmp/xnu-native-e2e-test}
+E=${YUDI_STATE_DIR:?missing bound state directory}
 mkdir -p "$RUN"
 
 dev=$(cat /sys/class/misc/xnufb/dev)

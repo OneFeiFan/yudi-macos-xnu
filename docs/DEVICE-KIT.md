@@ -1,6 +1,6 @@
 # 从 GitHub Actions 取得 yudi 安装包
 
-> **首次启动限制**　已验证插件能写入独立工作盘。实测一份 50 GB 冷备份恢复后，`loginwindow` 无法解析 `libLaunchServicesSupport.dylib`，未能进入桌面。请先查看[复现记录](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/CI-20261212.md#独立盘首次启动)，保留原工作盘和默认配置。仅为排查这一问题，无需重新下载系统盘或重刷已匹配的 Android 内核。
+> **实机范围**　50 GB 冷备份、匹配的 Android FKI 和已安装的 Anland 客户端已通过桌面验收。参见[实机对应安装包](https://github.com/OneFeiFan/yudi-macos-xnu/actions/runs/48967619259)和[启动记录](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/CI-20261212.md#独立盘首次启动)。该包较早的说明仍提及登录故障，包内 e08f628 访客内核已包含修复。不要把它与早期预发布 boot 混用。新建 Tart 盘和全新设备仍需独立验收。
 
 只适用于小米 Pad 6 Max 14（yudi）。先核对[设备、解锁风险和空间要求](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/INSTALL.md)。主机用 Linux 或 WSL2、更新过的 Python 3.10 以上版本和 adb。以下命令在 Bash 下执行，不需要克隆仓库、编译驱动或安装 Xcode、NDK、Rust。
 

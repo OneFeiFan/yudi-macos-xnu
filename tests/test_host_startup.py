@@ -27,7 +27,6 @@ trace=trace
 mode=$1
 mkdir -p ./sys/class/misc/xnu-hostcall ./sys/class/misc/xnufb ./proc/42
 if [ "$mode" != late ]; then touch ./sys/class/misc/xnu-hostcall/dev; fi
-if [ "$mode" = legacy ]; then runtime_dir=; fi
 
 launch() {
     echo "worker=$1" >> events
@@ -74,14 +73,12 @@ class HostStartup(unittest.TestCase):
         self.assertLess(events.index("worker=insmod"), events.index("worker=bridge"))
         self.assertEqual(events.count("worker=host"), 1)
 
-    def test_late_hostcall_and_chroot_wait_for_guest(self):
-        for mode in ("late", "legacy"):
-            with self.subTest(mode=mode):
-                result, events = simulate(mode)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertLess(events.index("worker=insmod"), events.index("worker=host"))
-                self.assertLess(events.index("event=host_ready pid=42"), events.index("worker=bridge"))
-                self.assertEqual(events.count("worker=host"), 1)
+    def test_late_hostcall_waits_for_guest(self):
+        result, events = simulate("late")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(events.index("worker=insmod"), events.index("worker=host"))
+        self.assertLess(events.index("event=host_ready pid=42"), events.index("worker=bridge"))
+        self.assertEqual(events.count("worker=host"), 1)
 
     def test_early_failure_does_not_boot_or_retry(self):
         for mode in ("dead", "timeout"):
@@ -92,3 +89,42 @@ class HostStartup(unittest.TestCase):
                 self.assertNotIn("worker=bridge", events)
                 self.assertEqual(events.count("worker=host"), 1)
                 self.assertIn("stop=42", events)
+
+
+class BoundObservation(unittest.TestCase):
+    def test_only_uses_bound_state_and_preserves_first_diagnostic(self):
+        template = LAUNCHER.with_name('watch-iosurface-import.sh').read_text()
+        script = template.replace('timeout "$seconds" dmesg -w', 'cat ./samples')
+        script = script.replace('/sys/module/yudi_dma16/parameters/pool_stats', './pool')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / 'visible-ab'
+            state.mkdir()
+            (state / 'case.start').write_text('1.0\n')
+            (state / 'stop-iosurface-import.sh').write_text('touch called\n')
+            (root / 'pool').write_text('pool\n')
+            (root / 'trace').write_text('snapshot\n')
+            (root / 'samples').write_text('[2] YUDI_STARTUP_CAPTURE_READY case\n'
+                                          '[3] gpu fault ctx 1\n'
+                                          '[4] Denying core dump for pid 123 (WindowServer)\n')
+            result = subprocess.run(['bash', '-s', '--', 'case', '.', 'observe'],
+                                    input='export YUDI_STATE_DIR=$PWD\n'+script, cwd=root,
+                                    timeout=5, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('WATCH_EXIT_CAPTURED', result.stdout)
+            self.assertFalse((root / 'called').exists())
+            for suffix, contents in [('trace-fault','snapshot'), ('pool-at-exit','pool'),
+                                     ('trace-exit','snapshot'), ('watch.ready','READY'),
+                                     ('exit-trigger','WindowServer')]:
+                self.assertIn(contents, (state / ('case.'+suffix)).read_text())
+
+    def test_no_unbound_start_or_external_helper(self):
+        for mode, net in [('observe', '1'), ('stop-on-gpu', '0')]:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                disk = str(Path(tmp) / 'cold.img')
+                result = subprocess.run(['sh', str(LAUNCHER), 'zero-diag-test', mode], cwd=tmp,
+                                        env={'YUDI_STATE_DIR': disk+'.yudi', 'YUDI_WORK_DISK': disk,
+                                             'YUDI_RECOVERED_NETWORK': net},
+                                        capture_output=True, text=True, timeout=3)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertFalse(Path(disk+'.yudi').exists())
