@@ -1,0 +1,52 @@
+name: Build yudi guest kernel and eight drivers
+on:
+  workflow_dispatch:
+  workflow_call:
+  push:
+    branches: [codex/yudi-upstream-20261212]
+    paths:
+      - '.github/workflows/hosted-kernel.yml'
+      - '.github/scripts/hosted-kernel.sh'
+      - '.github/scripts/pack-kernel.py'
+permissions:
+  contents: read
+jobs:
+  guest-kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 155
+    env:
+      DVM_REVISION: 524d27bf57ae92375aa39e3a81e11727c08973ff
+      PYTHONUNBUFFERED: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: yudi
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Droid-VM/macOS-DroidVM
+          ref: ${{ env.DVM_REVISION }}
+          path: ws
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Install the locked build dependencies
+        working-directory: ws
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$DVM_REVISION"
+          wget -qO "$RUNNER_TEMP/llvm.sh" https://apt.llvm.org/llvm.sh
+          sudo bash "$RUNNER_TEMP/llvm.sh" 21 >/dev/null
+          sudo apt-get update -q
+          jq -r '.host.apt[] | select(. != "docker.io")' configs/env.lock.json | xargs sudo apt-get install -y -q
+          jq -r '.host.python.pip[]' configs/env.lock.json | xargs python3 -m pip install -q
+          echo /usr/lib/llvm-21/bin >> "$GITHUB_PATH"
+      - name: Fetch only the stock KernelCache member and build yudi from source
+        working-directory: ws
+        run: bash ../yudi/.github/scripts/hosted-kernel.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yudi-guest-kernel-arm64e
+          path: ws/dist/
+          if-no-files-found: error

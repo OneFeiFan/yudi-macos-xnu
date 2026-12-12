@@ -1,0 +1,42 @@
+"""Assemble the precompiled guest kernel with a matching local stock KC."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+def sha(path):
+    with path.open('rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('stock', type=Path, help='original uncompressed 26B123 vma2 kernel collection')
+    parser.add_argument('output', type=Path, help='new file, never overwritten')
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parent
+    meta = json.loads((root / 'kernel.json').read_text())
+    if args.output.exists():
+        parser.error('destination already exists')
+    if sha(args.stock) != meta['stock_sha256']:
+        parser.error('stock KC does not match this build')
+    with tempfile.TemporaryDirectory() as temp:
+        result = Path(temp) / 'verified.bin'
+        subprocess.run([sys.executable, '-B', 'scripts/kc-build.py', args.stock.resolve(),
+                        'kernel-k27.macho', result, '--keep', *meta['keep'], '--native',
+                        *['drivers/' + x + '.json' for x in meta['drivers']]], cwd=root, check=True)
+        subprocess.run([sys.executable, '-B', 'scripts/verify-hosted-kc.py', result],
+                       cwd=root, check=True)
+        if sha(result) != meta['result_sha256']:
+            raise SystemExit('Final collection differs from the Actions build')
+        with result.open('rb') as source, args.output.open('xb') as output:
+            shutil.copyfileobj(source, output)
+
+
+if __name__ == '__main__':
+    main()
