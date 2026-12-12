@@ -180,6 +180,38 @@ class Installer(unittest.TestCase):
         self.assertFalse(yudi.shared(frame[:-1] + '1', line))
         self.assertFalse(yudi.shared(frame.replace('shared', 'raw'), line))
 
+    def test_resume_after_lost_ack_discards_only_unconfirmed_tail(self):
+        dev = Mock()
+        raw = self.root/'source'
+        raw.write_bytes(b'abcdefghijklmnopq')
+        folder = self.root/'new'
+        folder.mkdir(mode=0o700)
+        remote = '/data/local/tmp/yudi-kit-'+'a'*20
+        part = folder/'work.img.partial'
+        path = self.root/'session'
+        record = dict(dir=remote, bytes=17, stage='copy')
+        def shell(command):
+            subprocess.run(['sh', '-c', command.replace(remote, str(folder))], check=True)
+            if part.exists() and part.stat().st_size == 16:
+                raise ConnectionError('lost acknowledgement')
+        dev.shell.side_effect = shell
+        dev.push.side_effect = lambda file, dest: (folder/'chunk.gz').write_bytes(file.read_bytes())
+        with patch.object(yudi, 'CHUNK', 8):
+            with self.assertRaises(ConnectionError):
+                yudi.upload_disk(dev, record, path, raw)
+            self.assertEqual(json.loads(path.read_text())['confirmed'], 8)
+            self.assertEqual(part.read_bytes(), b'abcdefghijklmnop')
+            dev.shell.side_effect = lambda cmd: subprocess.run(['sh', '-c', cmd.replace(remote, str(folder))], check=True)
+            dev.push.reset_mock()
+            yudi.upload_disk(dev, json.loads(path.read_text()), path, raw)
+            self.assertEqual(dev.push.call_count, 2)
+            self.assertEqual(raw.read_bytes(), part.read_bytes())
+            self.assertFalse((folder/'work.img').exists())
+            part.write_bytes(b'short')
+            with self.assertRaises(subprocess.CalledProcessError):
+                yudi.upload_disk(dev, dict(record, confirmed=8), path, raw)
+            self.assertEqual(part.read_bytes(), b'short')
+
     def test_copy_never_selects_an_existing_disk(self):
         dev = Mock()
         record = {'dir': '/data/local/tmp/xnu', 'stage': 'copy'}

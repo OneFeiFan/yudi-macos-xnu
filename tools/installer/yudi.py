@@ -361,6 +361,69 @@ def match_disk(dev, record):
     need(identity == f"1 {int(record['inode'])} {int(record['bytes'])}", 'Work disk replaced or linked')
 
 
+CHUNK = 256 << 20
+
+
+def compress_chunk(raw, offset, size, folder):
+    file = folder / f'{offset}.gz'
+    with raw.open('rb') as src, gzip.open(file, 'wb', compresslevel=1) as dst:
+        src.seek(offset)
+        left = size
+        while left:
+            data = src.read(min(left, 4 << 20))
+            need(data, 'Short local disk read')
+            dst.write(data)
+            left -= len(data)
+    return file
+
+
+def upload_disk(dev, record, path, raw):
+    """Only the disposable compressed piece is ever a target of adb push."""
+    from concurrent.futures import ThreadPoolExecutor
+    total = record['bytes']
+    offset = record.get('confirmed', 0)
+    need(0 <= offset <= total and (offset == total or offset % CHUNK == 0), 'Invalid transfer offset')
+    folder = session_dir(record)
+    # Serialize appends even if ADB disconnected while Android was decompressing.
+    guard = (f'set -e; umask 077; cd {folder}; test "$(pwd -P)" = {folder}; '
+             'test "$(stat -c %a .)" = 700; exec 9<.; flock -n 0 <&9; '
+             'test ! -e work.img; test ! -L work.img; test ! -L work.img.partial; '
+             'if test -e work.img.partial; then test -f work.img.partial; '
+             'test "$(stat -c %h work.img.partial)" = 1; fi; ')
+    with tempfile.TemporaryDirectory(dir=path.parent) as temp, ThreadPoolExecutor(max_workers=1) as pool:
+        def prepare(pos):
+            return pool.submit(compress_chunk, raw, pos, min(CHUNK, total - pos), Path(temp))
+        if offset < total:
+            pending = prepare(offset)
+        while offset < total:
+            piece = pending.result()
+            end = min(offset + CHUNK, total)
+            if end < total:
+                pending = prepare(end)
+            for attempt in range(3):
+                try:
+                    dev.shell(guard + 'test ! -L chunk.gz; if test -e chunk.gz; then '
+                              'test -f chunk.gz; test "$(stat -c %h chunk.gz)" = 1; fi')
+                    dev.push(piece, folder + '/chunk.gz')
+                    break
+                except subprocess.CalledProcessError:
+                    if attempt == 2:
+                        raise
+                    time.sleep(5 * (attempt + 1))
+            # An unacknowledged append can be partial or complete. Discard only
+            # that tail and never extend a short file with zeroes on resume.
+            dev.shell(guard + 'test -f chunk.gz; test ! -L chunk.gz; '
+                      'size=0; if test -e work.img.partial; then size=$(stat -c %s work.img.partial); fi; '
+                      f'test "$size" -ge {offset}; test "$size" -le {end}; '
+                      f'if test "$size" -gt {offset}; then truncate -s {offset} work.img.partial; fi; '
+                      'gzip -dc chunk.gz >>work.img.partial; '
+                      f'test "$(stat -c %s work.img.partial)" = {end}; rm chunk.gz')
+            offset = record['confirmed'] = end
+            replace(path, json.dumps(record, indent=2) + '\n')
+            piece.unlink()
+            print(f'YUDI_TRANSFER {offset}/{total}', flush=True)
+
+
 def copy_disk(dev, record, path, raw):
     folder = session_dir(record)
     disk = folder + '/work.img'
@@ -378,7 +441,10 @@ def copy_disk(dev, record, path, raw):
             source = part
             dev.shell(f'test ! -L {part} && test ! -L {disk} && '
                       f'{{ test ! -e {part} || test "$(stat -c %h {part})" = 1; }}')
-            dev.push(raw, part)
+            if record.get('bytes', 0) > CHUNK:
+                upload_disk(dev, record, path, raw)
+            else:
+                dev.push(raw, part)
         digest = dev.shell(f'sha256sum {source}').split()[0]
         need(digest == record['raw'], 'Tablet copy failed SHA-256 verification')
         if source == part:
