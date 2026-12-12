@@ -44,6 +44,7 @@
 extern int virgl_renderer_yudi_context_faulted(uint32_t ctx_id);
 
 /* Optional fast path for renderer-validated FKI system DMA-BUFs. */
+extern bool virgl_renderer_yudi_enable_alias_pages(uint32_t client_id) __attribute__((weak));
 extern void virgl_renderer_yudi_enable_system_page_heads(void) __attribute__((weak));
 extern const uint64_t *virgl_renderer_yudi_get_system_page_heads(uint32_t client, uint32_t resource,
 							       uint64_t len) __attribute__((weak));
@@ -67,6 +68,7 @@ struct client {
 	uint32_t capset;
 	int ctx;
 	bool completion_lost;
+	bool alias_pages;
 };
 
 struct res {
@@ -424,6 +426,11 @@ static int do_context_init(uint32_t client, uint8_t *p, uint32_t plen)
 						     strlen("xnudrm"), "xnudrm");
 	if (r)
 		return r;
+	if (clients[client].alias_pages) {
+		clients[client].alias_pages = virgl_renderer_yudi_enable_alias_pages(client);
+		if (verbose)
+			fprintf(stderr, "YUDI_ALIAS client=%u enabled=%d\n", client, clients[client].alias_pages);
+	}
 	clients[client].ctx = 1;
 	clients[client].capset = capset;
 	if (verbose)
@@ -519,7 +526,19 @@ static bool append_mapping_range(struct xnudrm_range *ranges, uint32_t *count,
 	return true;
 }
 
-static int translate_mapping(int fd, uint32_t handle, size_t len,
+/* The only relaxed rule for a negotiated alias is inter-frame adjacency.
+ * Keep rejecting holes, partial frames and addresses in the alias window. */
+static bool frame_valid(const uint64_t *pa, size_t i, bool alias)
+{
+	if (!pa[i] || pa[i] >= (UINT64_C(1) << 44) || (pa[i] & (HOST_PAGE_SIZE - 1)))
+		return false;
+	if (alias)
+		return true;
+	return (i * HOST_PAGE_SIZE) & (GUEST_PAGE_SIZE - 1)
+	    ? pa[i] == pa[i - 1] + HOST_PAGE_SIZE : !(pa[i] & (GUEST_PAGE_SIZE - 1));
+}
+
+static int translate_mapping(int fd, uint32_t handle, size_t len, bool alias,
 			     struct xnudrm_range *ranges, uint32_t limit, void **mapped_va)
 {
 	void *va = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
@@ -542,10 +561,7 @@ static int translate_mapping(int fd, uint32_t handle, size_t len,
 		goto fail;
 	}
 	for (size_t i = 0; i < n; ++i) {
-		const size_t in_page = (i * HOST_PAGE_SIZE) & (GUEST_PAGE_SIZE - 1);
-		if (verify_fki_pages &&
-		    (!pa[i] || (in_page ? pa[i] != pa[i - 1] + HOST_PAGE_SIZE
-		                       : (pa[i] & (GUEST_PAGE_SIZE - 1))))) {
+		if (verify_fki_pages && !frame_valid(pa, i, alias)) {
 			fprintf(stderr, "map h=%u: invalid 16 KiB physical page at offset %#zx\n",
 			        handle, i * HOST_PAGE_SIZE);
 			error = -EINVAL;
@@ -566,7 +582,7 @@ fail:
 	return error;
 }
 
-static int do_map(uint32_t client, struct xnudrm_hdr *h, uint8_t *out,
+static int do_map(uint64_t seq, uint32_t client, struct xnudrm_hdr *h, uint8_t *out,
 		  uint32_t *outlen, int *out_fd)
 {
 	uint32_t handle = (uint32_t)h->arg0;
@@ -579,7 +595,7 @@ static int do_map(uint32_t client, struct xnudrm_hdr *h, uint8_t *out,
 		return -EINVAL;
 	if (!len)
 		len = r->size;
-	if (len > r->size || len > SIZE_MAX - (HOST_PAGE_SIZE - 1) ||
+	if (!len || len > r->size || len > SIZE_MAX - (HOST_PAGE_SIZE - 1) ||
 	    (verify_fki_pages && (len & (GUEST_PAGE_SIZE - 1))))
 		return -EINVAL;
 	len = (len + HOST_PAGE_SIZE - 1) & ~(size_t)(HOST_PAGE_SIZE - 1);
@@ -617,7 +633,7 @@ static int do_map(uint32_t client, struct xnudrm_hdr *h, uint8_t *out,
 			}
 		}
 	} else {
-		int translated = translate_mapping(fd, handle, len, rg, maxr, &va);
+		int translated = translate_mapping(fd, handle, len, clients[client].alias_pages, rg, maxr, &va);
 		close(fd);
 		fd = -1;
 		if (translated < 0)
@@ -625,13 +641,27 @@ static int do_map(uint32_t client, struct xnudrm_hdr *h, uint8_t *out,
 		nr = translated;
 	}
 	if (socket_mode) {
-		munmap(va, len);
+		if (fd >= 0)
+			close(fd);
+		else
+			munmap(va, len);
 		if (export_mapping_fd(handle, out_fd))
 			return -ENOMEM;
 		h->arg0 = handle;
 		if (verbose)
 			fprintf(stderr, "fki 16 KiB map h=%u bytes=%zu ranges=%u\n", handle, len, nr);
 		return 0;
+	}
+	if (verbose && clients[client].alias_pages) {
+		for (uint32_t i = 0; i < nr; ++i) {
+			if ((rg[i].pa | rg[i].len) & (GUEST_PAGE_SIZE - 1)) {
+				/* Only adjacent frames coalesce. Four runs over a 16 KiB
+				 * request prove three breaks in physical adjacency. */
+				fprintf(stderr, "YUDI_ALIAS_MAP seq=%llu client=%u map=%d h=%u bytes=%zu ranges=%u\n",
+				        (unsigned long long)seq, client, id, handle, len, nr);
+				break;
+			}
+		}
 	}
 	maps[id] = (struct map){
 		.used = 1, .client = client, .handle = handle, .fd = fd, .va = va, .len = len,
@@ -697,6 +727,8 @@ static int serve(uint8_t *in, size_t inlen, uint8_t *out, size_t *outlen, int *o
 		}
 		memset(&clients[c], 0, sizeof(clients[c]));
 		clients[c].used = 1;
+		clients[c].alias_pages = !socket_mode && verify_fki_pages &&
+		    h->arg1 == XNUDRM_OPEN_ALIAS_16K && virgl_renderer_yudi_enable_alias_pages;
 		rh->client = c;
 		if (verbose)
 			fprintf(stderr, "open: client %d\n", c);
@@ -726,15 +758,18 @@ static int serve(uint8_t *in, size_t inlen, uint8_t *out, size_t *outlen, int *o
 		if (verbose > 1)
 			fprintf(stderr, "ioctl %#x: %d\n", (unsigned)h->arg0, st);
 		break;
-	case XNUDRM_MAP:
+	case XNUDRM_MAP: {
+		uint64_t seq;
+		memcpy(&seq, in, sizeof(seq));
 		if (h->client >= MAX_CLIENTS || !clients[h->client].used) {
 			st = -EBADF;
 			break;
 		}
-		st = do_map(h->client, rh, rpl, &plen, out_fd);
+		st = do_map(seq, h->client, rh, rpl, &plen, out_fd);
 		if (st == 0 && *out_fd >= 0)
 			plen = 0;
 		break;
+	}
 	case XNUDRM_UNMAP:
 		if (h->client >= MAX_CLIENTS || !clients[h->client].used) {
 			st = -EBADF;

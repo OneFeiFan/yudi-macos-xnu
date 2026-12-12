@@ -1,0 +1,34 @@
+From: xnulinux contributors
+Subject: [PATCH] linux64: on an EL1 host too, a pending urgent preemption is taken when preemption is re-enabled
+
+Adapted for the yudi EL1 k27 tree. See docs/UPSTREAM-PORTS.md.
+---
+--- a/osfmk/arm/preemption_disable.c
++++ b/osfmk/arm/preemption_disable.c
+@@ -32,6 +32,7 @@
+  */
+ 
+ #include <arm/cpu_data.h>
++#include <linux64/linux64.h>
+ #include <arm/cpu_data_internal.h>
+ #include <arm/preemption_disable_internal.h>
+ #include <kern/cpu_data.h>
+@@ -67,6 +68,18 @@
+ kernel_preempt_check(void)
+ {
+ 	uint64_t state;
++
++	if (linux64_hook) {
++		if (!ml_get_interrupts_enabled()) {
++			return;
++		}
++		ml_set_interrupts_enabled(FALSE);
++		if (current_thread()->machine.CpuDatap->cpu_pending_ast & AST_URGENT) {
++			ast_taken_kernel();
++		}
++		ml_set_interrupts_enabled(TRUE);
++		return;
++	}
+ 
+ 	/* If interrupts are masked, we can't take an AST here */
+ 	state = __builtin_arm_rsr64("DAIF");

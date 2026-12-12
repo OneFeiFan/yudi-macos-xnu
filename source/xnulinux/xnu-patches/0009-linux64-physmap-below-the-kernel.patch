@@ -1,0 +1,63 @@
+From: xnulinux contributors
+Subject: [PATCH] linux64: the physical aperture goes below the kernel
+
+Adapted for the yudi EL1 k27 tree. See docs/UPSTREAM-PORTS.md.
+---
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -1881,6 +1881,9 @@
+ 	physmap_base = VM_MIN_KERNEL_ADDRESS - (physmap_l1_entries << ARM_TT_L1_SHIFT);
+ #else
+ 	physmap_base = phystokv(args->topOfKernelData);
++	if (linux64_hook) {
++		physmap_base = VM_MIN_KERNEL_ADDRESS;
++	}
+ #endif
+ 
+ 	// Slide the physical aperture to a random page-aligned location within the slide range
+@@ -1912,6 +1915,13 @@
+ #else
+ 	static_memory_end = physmap_base + mem_size + (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE); // worst possible case for block alignment
+ 	physmap_end = physmap_base + real_phys_size + (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE);
++	if (linux64_hook) {
++		static_memory_end = phystokv(args->topOfKernelData);
++		if (physmap_end > LOW_GLOBAL_BASE_ADDRESS) {
++			panic("LINUX64: no room below the kernel for a physical aperture of %llu MiB",
++			    (unsigned long long)(real_phys_size >> 20));
++		}
++	}
+ #endif // ARM_LARGE_MEMORY
+ #endif
+ 
+@@ -2009,6 +2019,11 @@
+ 	 */
+ 	init_ptpages(cpu_tte, physmap_base, ROUND_L1(physmap_end), TRUE, ARM_DYNAMIC_TABLE_XN | ARM_TTE_TABLE_AP(ARM_TTE_TABLE_AP_USER_NA));
+ 	port_crumb = 33;
++#else
++	if (linux64_hook) {
++		init_ptpages(cpu_tte, physmap_base, ROUND_L1(physmap_end), TRUE,
++		    ARM_DYNAMIC_TABLE_XN | ARM_TTE_TABLE_AP(ARM_TTE_TABLE_AP_USER_NA));
++	}
+ #endif
+ 
+ 
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -141,6 +141,7 @@
+ 
+ /* Location of the physmap / physical aperture */
+ extern uint64_t physmap_base;
++extern vm_offset_t static_memory_end;
+ 
+ #if defined(CONFIG_SPTM)
+ extern const arm_physrange_t *arm_vm_kernelcache_ranges;
+@@ -2203,6 +2204,9 @@
+ 	if (vaddr < physmap_base) {
+ 		return;
+ 	}
++	if (linux64_hook && vaddr >= gVirtBase && vaddr < static_memory_end) {
++		return;
++	}
+ 
+ 	assert((vaddr & (PAGE_SIZE - 1)) == 0); /* must be page aligned */
+ 

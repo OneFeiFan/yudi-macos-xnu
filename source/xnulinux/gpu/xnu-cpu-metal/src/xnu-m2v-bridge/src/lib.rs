@@ -7,6 +7,7 @@ use metal2vulkan::metal::state::{DepthStencilDescriptor, StencilDescriptor};
 use metal2vulkan::metal::{
     BarrierScope, BlendFactor, BlendOperation, ColorWriteMask, CompareFunction, CullMode,
     DataType,
+    DepthClipMode, TriangleFillMode,
     FunctionOptions, IndexType, PixelFormat, PrimitiveType, RenderStages, ResourceUsage,
     SamplerAddressMode, SamplerMinMagFilter, SamplerMipFilter, StencilOperation, TextureSwizzle,
     TextureSwizzleChannels, TextureType, TextureUsage, VertexFormat, VertexStepFunction, Winding,
@@ -25,7 +26,7 @@ use metal2vulkan_runtime::{
     PipelineOptions, Region, RenderCommandEncoder, RenderPassDescriptor, RenderPipelineState,
     ResourceOptions, ResourceRef, SamplerState, ScissorRect, ShaderCacheOptions, SharedEvent,
     SharedEventHandle, SharedEventListener, Size, StoreAction, SurfaceYCbCrMatrix, Texture,
-    TextureDescriptor, Viewport,
+    TextureDescriptor, TextureLevelQuery, Viewport, VisibilityResultMode,
 };
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CStr};
@@ -286,6 +287,7 @@ pub struct Xm2vRenderPassDesc {
     pub stencil_load_action: u64,
     pub stencil_store_action: u64,
     pub clear_stencil: u32,
+    pub visibility_result_buffer: *mut Buffer,
 }
 
 #[repr(C)]
@@ -350,7 +352,12 @@ extern "C" fn log_gpu_diagnostic(message: *const c_char) {
 }
 
 #[cfg(target_os = "macos")]
-fn webkit_gpu_loss_sink() -> Option<metal2vulkan_runtime::MessageSink> {
+fn is_webkit_gpu() -> bool {
+    std::env::current_exe().is_ok_and(|p| p.file_name().is_some_and(|n| n == "com.apple.WebKit.GPU"))
+}
+
+#[cfg(target_os = "macos")]
+fn host_message_sink() -> Option<metal2vulkan_runtime::MessageSink> {
     use metal2vulkan_runtime::{MessageSeverity, MessageSink};
 
     // Use one sink identity so the device and instance cache still reuse
@@ -363,12 +370,16 @@ fn webkit_gpu_loss_sink() -> Option<metal2vulkan_runtime::MessageSink> {
         return Some(unsafe { (*existing).clone() });
     }
 
-    let executable = std::env::current_exe().ok()?;
-    if executable.file_name()? != "com.apple.WebKit.GPU" {
-        return None;
-    }
     let candidate = Box::into_raw(Box::new(
-        MessageSink::new(report_vulkan_device_loss).with_least_severity(MessageSeverity::Warning),
+        MessageSink::new(|message| {
+            if is_webkit_gpu() {
+                report_vulkan_device_loss(message);
+            } else {
+                // A failed diagnostic write must not panic inside a system process.
+                use std::io::Write;
+                let _ = writeln!(std::io::stderr().lock(), "{}", message.text);
+            }
+        }).with_least_severity(MessageSeverity::Warning),
     ));
     match SINK.compare_exchange(
         std::ptr::null_mut(),
@@ -449,7 +460,7 @@ pub extern "C" fn xm2v_device_open_direct(
         let mut opts = DeviceOptions::default();
         #[cfg(target_os = "macos")]
         {
-            opts.messages = webkit_gpu_loss_sink();
+            opts.messages = host_message_sink();
         }
         if let Some(loader) = cstr_opt(loader_path) {
             opts.loader = Some(PathBuf::from(loader));
@@ -457,8 +468,11 @@ pub extern "C" fn xm2v_device_open_direct(
         if use_direct {
             opts.direct_driver_pfn = Some(direct_driver_pfn);
         }
-        if let Some(cache) = cstr_opt(cache_dir) {
-            let mut sc = ShaderCacheOptions::in_directory(cache);
+        {
+            let mut sc = match cstr_opt(cache_dir) {
+                Some(cache) => ShaderCacheOptions::in_directory(cache),
+                None => ShaderCacheOptions::in_memory(),
+            };
             let disk_mb: u64 = std::env::var("XNU_CPU_METAL_CACHE_MAX_MB")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -488,7 +502,7 @@ pub extern "C" fn xm2v_device_open_direct(
         }
         let device = res?;
         #[cfg(target_os = "macos")]
-        if opts.messages.is_some() {
+        if opts.messages.is_some() && is_webkit_gpu() {
             static REGISTERED: AtomicBool = AtomicBool::new(false);
             if !REGISTERED.swap(true, Ordering::AcqRel) {
                 metal2vulkan_runtime::yudi_diagnostics::emit(|| {
@@ -1081,6 +1095,66 @@ pub extern "C" fn xm2v_texture_replace_region(
     })
 }
 
+fn get_samples(
+    tex: &Texture,
+    out: *mut u8,
+    bytes_per_row: u64,
+    [x, y, w, h]: [u64; 4],
+    level: u64,
+    slice: u64,
+) -> Result<(), String> {
+    if w == 0 || h == 0 {
+        return Ok(());
+    }
+    let dev = tex.device();
+    let (texel, option) = match tex.pixel_format() {
+        PixelFormat::Depth32FloatStencil8 => (4, BlitOption::DepthFromDepthStencil),
+        format => {
+            let format = u64::from(u32::from(format));
+            (dev.texture_level_info(&TextureLevelQuery::plane_2d(format, 1, 1)).bytes_per_block, BlitOption::None)
+        }
+    };
+    let row = w.checked_mul(tex.sample_count()).and_then(|n| n.checked_mul(texel))
+        .filter(|&n| n != 0).ok_or("invalid multisample row size")?;
+    let stride = if bytes_per_row == 0 { row } else { bytes_per_row };
+    let size = row.checked_mul(h).filter(|&n| n <= isize::MAX as u64)
+        .ok_or("invalid multisample image size")?;
+    if stride < row || (h - 1).checked_mul(stride).and_then(|v| v.checked_add(row))
+        .is_none_or(|v| v > isize::MAX as u64) {
+        return Err("invalid multisample destination pitch".into());
+    }
+    let buf = dev.new_buffer(size, raw_opts(0)?).map_err(|e| format!("get_bytes: new_buffer: {e:?}"))?;
+    // A recovered device must not submit to a queue of its predecessor.
+    let queue = dev.new_command_queue().map_err(|e| format!("get_bytes: new_command_queue: {e:?}"))?;
+    let cb = queue.command_buffer().map_err(|e| format!("get_bytes: command_buffer: {e:?}"))?;
+    let mut enc = cb.blit_command_encoder().map_err(|e| format!("get_bytes: blit_command_encoder: {e:?}"))?;
+    enc.copy_from_texture_to_buffer(
+        tex,
+        slice,
+        level,
+        Origin::new(x, y, 0),
+        Size::new(w, h, 1),
+        &buf,
+        0,
+        row,
+        size,
+        option,
+    )
+    .map_err(|e| format!("get_bytes: copy_from_texture_to_buffer: {e:?}"))?;
+    enc.end_encoding().map_err(|e| format!("get_bytes: end_encoding: {e:?}"))?;
+    cb.commit().map_err(|e| format!("get_bytes: commit: {e:?}"))?;
+    let _ = cb.wait_until_completed();
+    if cb.status() != CommandBufferStatus::Completed {
+        return Err(format!("get_bytes: the copy of the samples ended {:?}", cb.status()));
+    }
+    let src = buf.contents().ok_or("get_bytes: the samples' buffer has no contents")?.as_ptr().cast::<u8>();
+    for r in 0..h {
+        // SAFETY: the buffer holds `h` rows of `row` bytes; the caller's bytes hold each row at `bytes_per_row`.
+        unsafe { std::ptr::copy(src.add((r * row) as usize), out.add((r * stride) as usize), row as usize) };
+    }
+    Ok(())
+}
+
 #[no_mangle]
 pub extern "C" fn xm2v_texture_get_bytes(
     tex: *const Texture,
@@ -1100,6 +1174,13 @@ pub extern "C" fn xm2v_texture_get_bytes(
         let tex = get(tex)?;
         if out_bytes.is_null() {
             return Err("null out_bytes".to_string());
+        }
+        if tex.sample_count() > 1 {
+            if z != 0 || d != 1 {
+                return Err("multisample reads require a 2D slice".into());
+            }
+            return get_samples(tex, out_bytes.cast::<u8>(), bytes_per_row, [x, y, w, h], mip_level, slice)
+                .map(|()| true);
         }
         let total = if bytes_per_image > 0 {
             bytes_per_image * d.max(1)
@@ -2306,6 +2387,9 @@ pub extern "C" fn xm2v_render_encoder_new_with_target(
         let cb = get(cb)?;
         let d = get(desc)?;
         let mut rpd = RenderPassDescriptor::new();
+        if !d.visibility_result_buffer.is_null() {
+            rpd.visibility_result_buffer = Some(get(d.visibility_result_buffer)?.clone());
+        }
         rpd.render_target_width = width;
         rpd.render_target_height = height;
         rpd.render_target_array_length = layers;
@@ -3322,3 +3406,218 @@ pub extern "C" fn xm2v_fence_release(f: *mut Fence) {
 }
 
 mod xnu_scanout;
+
+#[no_mangle]
+pub extern "C" fn xm2v_blit_encoder_copy_texture(
+    enc: *mut BlitCommandEncoder,
+    src: *mut Texture,
+    dst: *mut Texture,
+) -> bool {
+    guard(false, || {
+        get_mut(enc)?
+            .copy_texture(get(src)?, get(dst)?)
+            .map_err(|e| format!("copy_texture: {e:?}"))?;
+        Ok(true)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_blit_encoder_copy_texture_slices(
+    enc: *mut BlitCommandEncoder,
+    src: *mut Texture,
+    src_slice: u64,
+    src_level: u64,
+    dst: *mut Texture,
+    dst_slice: u64,
+    dst_level: u64,
+    slice_count: u64,
+    level_count: u64,
+) -> bool {
+    guard(false, || {
+        get_mut(enc)?
+            .copy_texture_slices(
+                get(src)?,
+                src_slice,
+                src_level,
+                get(dst)?,
+                dst_slice,
+                dst_level,
+                slice_count,
+                level_count,
+            )
+            .map_err(|e| format!("copy_texture_slices: {e:?}"))?;
+        Ok(true)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_blit_encoder_optimize_contents(
+    enc: *mut BlitCommandEncoder,
+    tex: *mut Texture,
+    for_gpu: bool,
+) -> bool {
+    guard(false, || {
+        let enc = get_mut(enc)?;
+        let tex = get(tex)?;
+        match for_gpu {
+            true => enc.optimize_contents_for_gpu_access(tex),
+            false => enc.optimize_contents_for_cpu_access(tex),
+        }
+        .map_err(|e| format!("optimize_contents: {e:?}"))?;
+        Ok(true)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_blit_encoder_optimize_contents_slice_level(
+    enc: *mut BlitCommandEncoder,
+    tex: *mut Texture,
+    slice: u64,
+    level: u64,
+    for_gpu: bool,
+) -> bool {
+    guard(false, || {
+        let enc = get_mut(enc)?;
+        let tex = get(tex)?;
+        match for_gpu {
+            true => enc.optimize_contents_for_gpu_access_slice_level(tex, slice, level),
+            false => enc.optimize_contents_for_cpu_access_slice_level(tex, slice, level),
+        }
+        .map_err(|e| format!("optimize_contents_slice_level: {e:?}"))?;
+        Ok(true)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_blit_encoder_synchronize_texture_slice_level(
+    enc: *mut BlitCommandEncoder,
+    tex: *mut Texture,
+    slice: u64,
+    level: u64,
+) -> bool {
+    guard(false, || {
+        get_mut(enc)?
+            .synchronize_texture(get(tex)?, slice, level)
+            .map_err(|e| format!("synchronize_texture: {e:?}"))?;
+        Ok(true)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_compute_encoder_dispatch_threadgroups_indirect(
+    enc: *mut ComputeCommandEncoder,
+    indirect: *mut Buffer,
+    indirect_offset: u64,
+    tx: u64,
+    ty: u64,
+    tz: u64,
+) -> bool {
+    guard(false, || {
+        get_mut(enc)?
+            .dispatch_threadgroups_indirect(get(indirect)?, indirect_offset, Size::new(tx, ty, tz))
+            .map_err(|e| format!("dispatch_threadgroups_indirect: {e:?}"))?;
+        Ok(true)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_device_supports_texture_sample_count(dev: *const Device, count: u64) -> bool {
+    guard(false, || {
+        get(dev)?
+            .properties()
+            .supports_texture_sample_count(count)
+            .map_err(|e| format!("supports_texture_sample_count: {e:?}"))
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_render_encoder_draw_indexed_primitives_indirect(
+    enc: *mut RenderCommandEncoder,
+    prim: u64,
+    index_type: u64,
+    index_buf: *mut Buffer,
+    index_offset: u64,
+    indirect: *mut Buffer,
+    indirect_offset: u64,
+) -> bool {
+    guard(false, || {
+        let p: PrimitiveType = raw_enum(prim, "PrimitiveType")?;
+        let it: IndexType = raw_enum(index_type, "IndexType")?;
+        get_mut(enc)?
+            .draw_indexed_primitives_indirect(p, it, get(index_buf)?, index_offset, get(indirect)?, indirect_offset)
+            .map_err(|e| format!("draw_indexed_primitives_indirect: {e:?}"))?;
+        Ok(true)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_render_encoder_draw_primitives_indirect(
+    enc: *mut RenderCommandEncoder,
+    prim: u64,
+    indirect: *mut Buffer,
+    indirect_offset: u64,
+) -> bool {
+    guard(false, || {
+        let p: PrimitiveType = raw_enum(prim, "PrimitiveType")?;
+        get_mut(enc)?
+            .draw_primitives_indirect(p, get(indirect)?, indirect_offset)
+            .map_err(|e| format!("draw_primitives_indirect: {e:?}"))?;
+        Ok(true)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_render_encoder_set_depth_bias(
+    enc: *mut RenderCommandEncoder,
+    depth_bias: f32,
+    slope_scale: f32,
+    clamp: f32,
+) -> bool {
+    guard(false, || {
+        get_mut(enc)?
+            .set_depth_bias(depth_bias, slope_scale, clamp)
+            .map_err(|e| format!("set_depth_bias: {e:?}"))?;
+        Ok(true)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_render_encoder_set_depth_clip_mode(
+    enc: *mut RenderCommandEncoder,
+    mode: u64,
+) -> bool {
+    guard(false, || {
+        get_mut(enc)?
+            .set_depth_clip_mode(raw_enum::<DepthClipMode>(mode, "DepthClipMode")?)
+            .map_err(|e| format!("set_depth_clip_mode: {e:?}"))?;
+        Ok(true)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_render_encoder_set_triangle_fill_mode(
+    enc: *mut RenderCommandEncoder,
+    mode: u64,
+) -> bool {
+    guard(false, || {
+        get_mut(enc)?
+            .set_triangle_fill_mode(raw_enum::<TriangleFillMode>(mode, "TriangleFillMode")?)
+            .map_err(|e| format!("set_triangle_fill_mode: {e:?}"))?;
+        Ok(true)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_render_encoder_set_visibility_result_mode(
+    enc: *mut RenderCommandEncoder,
+    mode: u64,
+    offset: u64,
+) -> bool {
+    guard(false, || {
+        let mode = VisibilityResultMode::from_raw(mode).map_err(|e| format!("visibility result mode: {e:?}"))?;
+        get_mut(enc)?
+            .set_visibility_result_mode(mode, offset)
+            .map_err(|e| format!("set_visibility_result_mode: {e:?}"))?;
+        Ok(true)
+    })
+}

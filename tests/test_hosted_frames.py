@@ -1,0 +1,206 @@
+"""Exercise the actual alias table, pmap writers, host checks and XnuDrm slots.
+Only kernel services and the transport are mocked. No tablet is needed.
+"""
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+HOST = ROOT / 'source/graphics/host'
+XNU = ROOT / 'source/xnulinux'
+PATCHES = XNU / 'xnu-patches'
+
+
+def section(s, start, end):
+    i = s.index(start)
+    return s[i:s.index(end, i)]
+
+
+def compile_run(language, code):
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / 'check'
+        subprocess.run(['cc' if language == 'c' else 'c++', '-x', language,
+                        '-std=c11' if language == 'c' else '-std=c++20',
+                        '-I', str(HOST), '-', '-o', str(exe)],
+                       input=code, text=True, check=True)
+        subprocess.run([str(exe)], timeout=15, check=True)
+
+
+class HostedFrames(unittest.TestCase):
+    def test_alias_lifetime_and_write_protection(self):
+        patch = next(PATCHES.glob('0023-*.patch')).read_text()
+        additions = '\n'.join(l[1:] for l in patch.splitlines()
+                              if l.startswith('+') and not l.startswith('+++'))
+        aliases = section(additions, '#define L64_ALIAS_CHUNK_SHIFT', '#include <linux64/linux64.h>')
+        ptes = additions[additions.index('} else if (__improbable((pte & ARM_PTE_PAGE_MASK)'):]
+        const = section((PATCHES / 'include/linux64.h').read_text(),
+                        '#define LINUX64_ALIAS_BASE', 'const __UINT64_TYPE__ *linux64_alias_frames')
+        compile_run('c', r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+#define LCK_GRP_DECLARE(a,b) int a
+#define LCK_MTX_DECLARE(a,b) int a
+#define LCK_MTX_ASSERT(a,b) assert(*(a) == 1)
+#define lck_mtx_lock(a) assert(++*(a) == 1)
+#define lck_mtx_unlock(a) assert(--*(a) == 0)
+#define os_atomic_load(a,order) __atomic_load_n((a),__ATOMIC_ACQUIRE)
+#define os_atomic_store(a,b,order) __atomic_store_n((a),(b),__ATOMIC_RELEASE)
+#define kalloc_type(t,f) calloc(1,sizeof(t))
+#define kfree_type(t,v) free(v)
+#define kalloc_data(n,f) (fail_chunk ? NULL : calloc(1,n))
+#define atop_64(a) ((a) >> 14)
+#define __improbable(x) (x)
+#define panic(...) abort()
+#define ARM_PTE_PAGE_MASK 0x0000fffffffff000ULL
+typedef uint32_t ppnum_t;
+typedef int boolean_t;
+typedef uint64_t pt_entry_t;
+static bool fail_chunk = true;
+static unsigned long linux64_hook = 1;
+boolean_t pmap_valid_page(ppnum_t pn) { return pn == 1; }
+''' + const + aliases + '''
+static void write_alias(pt_entry_t *ptep, pt_entry_t pte) {
+    if (false) {
+''' + ptes + '''
+    } else abort();
+}
+int main(void) {
+    uint64_t f[]={0x30000,0x11000,0x88000,0x27000,0x50000,0x41000,0x98000,0x37000};
+    uint64_t p[4]={0};
+    assert(!linux64_alias_map(f,1)); /* failed chunk allocation */
+    fail_chunk=false;
+    uint64_t a=linux64_alias_map(f,1), b=linux64_alias_map(f+4,1);
+    assert(a == LINUX64_ALIAS_BASE && b == a + 16384);
+    write_alias(p, a | 3);
+    write_alias(p, p[0] | 0x80);
+    for (int i=0;i<4;i++) assert(p[i] == (f[i] | LINUX64_PTE_ALIAS | 0x83));
+    linux64_alias_unmap(b,1);
+    linux64_alias_unmap(a,1);
+    assert(!linux64_alias_frames(a));
+    assert(linux64_alias_map(f,2)==a);
+    assert(!memcmp(linux64_alias_frames(b), f+4, 4*sizeof(*f)));
+    linux64_alias_unmap(a,2);
+    for (int i=0;i<4;i++) {
+        f[0]=((uint64_t[]){0,0x4000,0x10001,LINUX64_ALIAS_BASE})[i];
+        assert(!linux64_alias_map(f,1));
+    }
+    assert(!linux64_alias_map(f,0));
+}
+''')
+
+    def test_map_unmap_and_rollback(self):
+        host = (HOST / 'vgpu_daemon.c').read_text()
+        guest = (XNU / 'kexts/XnuDrm/XnuDrm.cpp').read_text()
+        methods = section(guest, 'static void slotDrop(', 'IOReturn AGXDeviceUserClient::externalMethod(')
+        slot = section(guest, 'struct Slot {', 'IOLock *fLock')
+        compile_run('c++', r'''
+#include <cassert>
+#include <cstring>
+#include <cstdlib>
+#include "xnudrm_proto.h"
+enum { HOST_PAGE_SIZE=4096, GUEST_PAGE_SIZE=16384, PAGE_SIZE=16384 };
+''' + section(host, 'static bool append_mapping_range(', 'static int translate_mapping(') + r'''
+using IOOptionBits=unsigned;
+using IOReturn=int;
+enum { kIOReturnSuccess=0, kIOReturnBadArgument=1, kIOReturnNoMemory=2,
+       kIODirectionInOut=1, kIOMemoryTypePhysical64=2, kIOMemoryMapperNone=4,
+       kIOMapAnywhere=8, kIOMapCopybackInnerCache=16 };
+#define IOLog(...) ((void)0)
+using IOLock=int;
+int lock, *gCallLock=&lock, fail, refs, alias, releases, holds;
+void IOLockLock(int *p){assert(++*p==1);}
+void IOLockUnlock(int *p){assert(--*p==0);}
+void *IOMallocData(size_t n){return fail==1?nullptr:malloc(n);}
+void *IOMallocZeroData(size_t n){return fail==5?nullptr:calloc(1,n);}
+void IOFreeData(void *p,size_t){free(p);}
+struct IOAddressRange{uint64_t pa,len;};
+struct IOExternalMethodArguments{uint64_t scalarInput[2],scalarOutput[2];};
+alignas(8) unsigned char gIn[512],gOut[512];
+auto *rep=(xnudrm_hdr*)gOut;
+uint64_t pages[]={0x10000,0x52000,0x26000,0x90000};
+long hostcall(size_t){
+    assert(lock && !holds); holds=1;
+    return sizeof(*rep)+rep->payload_len;
+}
+uint64_t linux64_alias_map(const uint64_t *f,uint64_t count){
+    assert(!lock && !alias && count==1 && !memcmp(f,pages,sizeof pages));
+    if(fail==2) return 0;
+    alias=1; return 1ull<<44;
+}
+void linux64_alias_unmap(uint64_t a,uint64_t n){
+    assert(a==(1ull<<44) && n==1 && alias && !refs && holds);
+    alias=0;
+}
+struct IOMemoryMap{
+    uint64_t getAddress(){return 42;}
+    void release(){assert(refs==2);refs--;delete this;}
+};
+struct IOMemoryDescriptor{
+    static IOMemoryDescriptor* withAddressRanges(IOAddressRange *r,uint32_t n,unsigned) = delete;
+    static IOMemoryDescriptor* withAddressRanges(IOAddressRange *r,uint32_t n,unsigned,void*){
+        assert(n==1 && r->len==16384 && r->pa==(alias?1ull<<44:0x10000));
+        if(fail==3)return nullptr;
+        refs++;return new IOMemoryDescriptor;
+    }
+    IOMemoryMap* createMappingInTask(int,int,unsigned opts){
+        assert(opts==(kIOMapAnywhere|kIOMapCopybackInnerCache));
+        if(fail==4)return nullptr;
+        refs++;return new IOMemoryMap;
+    }
+    void release(){assert(refs==1);refs--;delete this;}
+};
+struct AGXDeviceUserClient{
+    ''' + slot + r'''
+    int own=0,*fLock=&own,fTask=0;
+    unsigned fClient=1,fNSlots=0;
+    Slot *fSlots=nullptr;
+    ~AGXDeviceUserClient(){free(fSlots);}
+    long simple(int op,uint64_t id,uint64_t,xnudrm_hdr *r){
+        assert(!own && !lock && holds && !refs && !alias);
+        assert(op==XNUDRM_UNMAP && id==91);holds=0;releases++;r->status=0;return sizeof(*r);
+    }
+    int doMap(IOExternalMethodArguments*);
+    int doUnmap(IOExternalMethodArguments*);
+};
+''' + methods + r'''
+int main(){
+    AGXDeviceUserClient c;
+    IOExternalMethodArguments a={{7,16384},{}};
+    auto *rg=(xnudrm_range*)(rep+1);
+    uint32_t nr=0;
+    for(int i=0;i<4;i++){
+        assert(frame_valid(pages,i,true));
+        assert(frame_valid(pages,i,false)==(i==0));
+        assert(append_mapping_range(rg,&nr,4,pages[i],4096));
+    }
+    assert(nr==4 && !append_mapping_range(rg,&nr,4,0xa0000,4096));
+    uint64_t bad[]={0,3,1ull<<44};
+    for(int i=0;i<3;i++)assert(!frame_valid(bad,i,true));
+    rep->payload_len=nr*sizeof(*rg);rep->arg0=91;
+    for(fail=1;fail<=5;fail++){
+        assert(c.doMap(&a)==kIOReturnNoMemory);
+        assert(!holds && !refs && !alias && releases==fail);
+    }
+    fail=0;rg[2].len=0;
+    assert(c.doMap(&a)==kIOReturnBadArgument && releases==6);
+    rg[2].len=4096;
+    assert(c.doMap(&a)==0 && alias && holds && refs==2 && a.scalarOutput[0]==42);
+    a.scalarInput[0]=91;
+    assert(!c.doUnmap(&a) && !alias && !holds && releases==7);
+    assert(c.doUnmap(&a)==kIOReturnBadArgument && releases==7);
+    a.scalarInput[0]=7; rep->payload_len=sizeof(*rg);rg[0].len=16384;
+    assert(!c.doMap(&a) && !alias && holds);
+    a.scalarInput[0]=91;
+    assert(!c.doUnmap(&a) && releases==8);
+}
+''')
+
+
+if __name__ == '__main__':
+    unittest.main()

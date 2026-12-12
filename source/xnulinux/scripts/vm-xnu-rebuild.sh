@@ -37,6 +37,17 @@ for h in "$P"/include/*.h; do cmp -s "$h" "$T/EXTERNAL_HEADERS/linux64/$(basenam
 export XNU_VIRTUAL_TIMER_ONLY=1
 t=$SECONDS; JOBS=12 bash k27/build-kernel27.sh 2>&1 | tail -15; echo "kernel: $((SECONDS - t)) s"
 if [ -e out/kc/kc27.bin ]; then
+  # A larger kernel can leave less than the pretty-printed prelink plist needs.
+  # Apply only to the matching builder, retaining the original segment limits.
+  compact_patch="$src/scripts/kc-compact-prelink.patch"
+  # DVM can be a plain directory under the yudi checkout. Never let git
+  # silently skip paths relative to that enclosing repository.
+  ( export GIT_CEILING_DIRECTORIES="$(dirname "$PWD")"
+    if ! git apply --reverse --check "$compact_patch" 2>/dev/null; then
+      git apply "$compact_patch"
+    fi
+    grep -q 'prelink metadata changed during XML compaction' scripts/kc-build.py
+  )
   # the hosted system's extra Apple kexts (in kc27, not kept by default): IOSurface for actool, CoreImage and friends
   for id in $(grep -v '^#' "$P/kc-keep-extra.txt"); do grep -qx "$id" configs/kc-keep.txt || echo "$id" >> configs/kc-keep.txt; done
   cp k27/segaddrs.sh /tmp/segaddrs.before
@@ -56,7 +67,7 @@ if [ -e out/kc/kc27.bin ]; then
   # IOHIDFamily's kernel headers (IOKit/hid/*.h) for XnuInput and IOStorageFamily's (IOKit/storage/*.h) for XnuDisk: the SDK's
   # Kernel.framework has them
   for h in toolchains/sdks/*.sdk/System/Library/Frameworks/Kernel.framework/Headers/IOKit/hid; do
-    [ -e "$h/IOHIDDevice.h" ] && { ln -sfn "$PWD/$h" "$NETINC/IOKit/hid"; ln -sfn "$PWD/$h/../hidsystem" "$NETINC/IOKit/hidsystem"; ln -sfn "$PWD/$h/../graphics" "$NETINC/IOKit/graphics"; ln -sfn "$PWD/$h/../storage" "$NETINC/IOKit/storage"
+    [ -e "$h/IOHIDDevice.h" ] && { ln -sfn "$PWD/$h" "$NETINC/IOKit/hid"; ln -sfn "$PWD/$h/../hidsystem" "$NETINC/IOKit/hidsystem"; ln -sfn "$PWD/$h/../hidevent" "$NETINC/IOKit/hidevent"; ln -sfn "$PWD/$h/../graphics" "$NETINC/IOKit/graphics"; ln -sfn "$PWD/$h/../storage" "$NETINC/IOKit/storage"
       ln -sfn "$PWD/${h%%/System/*}/usr/include/TargetConditionals.h" "$NETINC/TargetConditionals.h"
       ln -sfn "$PWD/$h/../../HIDDriverKit" "$NETINC/HIDDriverKit"; break; }	# IOHIDDevice.h includes HIDDriverKit/IOHIDDevice.h
   done
@@ -65,7 +76,7 @@ if [ -e out/kc/kc27.bin ]; then
   for n in XnuCPU XnuCpuMetal XnuDisk XnuDisplay XnuDrm XnuEAN XnuEthernet XnuInput; do
     dir="$src/kexts/$n"
     cp "$dir/$n.json" "$manifest_dir/$n.json"
-    python3 scripts/build-native-kext.py "$n" "$dir/$n.cpp" -I "$NETINC" --obj "${KEXT_OBJ:-k27-obj}"
+    python3 scripts/build-native-kext.py "$n" "$dir/$n.cpp" -I "$NETINC" -I "$src/kexts/include" --obj "${KEXT_OBJ:-k27-obj}"
     NATIVE="$NATIVE $manifest_dir/$n.json"
   done
   t=$SECONDS; K27_NO_BOOT=1 NATIVE="$NATIVE" bash k27/try.sh 0 2>&1 | tail -3; echo "collection: $((SECONDS - t)) s"

@@ -1,0 +1,15 @@
+Subject: [PATCH] linux64: propagate missing input source to XnuInput
+
+Ported for hosted yudi k27. See docs/UPSTREAM-PORTS.md for authors and source revisions.
+---
+--- a/bsd/kern/linux64_host.c
++++ b/bsd/kern/linux64_host.c
+@@ -67,7 +67,7 @@
+ 		return 0;
+ 	}
+ 	linux64_call(LINUX64_CALL_INPUT_READ, &q);
+-	return q.result > 0 ? q.result : 0;
++	return q.result;
+ }
+ 
+ static long

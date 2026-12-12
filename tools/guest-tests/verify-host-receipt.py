@@ -136,14 +136,29 @@ def check(events, windows, output):
                 map_seq=target['seq'], unmap_seq=later[0]['seq'], map_rc=0, unmap_rc=0)
 
 
+def require_split_frames(receipt, lines):
+    """A 16 KiB transfer alone could have used the original grouped path."""
+    prefix = (f"YUDI_ALIAS_MAP seq={receipt['map_seq']} client={receipt['client']} "
+              f"map={receipt['map_id']} h={receipt['handle']} bytes=16384 ranges=")
+    rows = [line.strip() for line in lines if line.startswith(prefix)]
+    if receipt['bytes'] != 16384 or rows != [prefix + '4']:
+        raise ValueError("No unique four-run MAP for the gated 16 KiB allocation")
+    return dict(receipt, alias_frames=4, physical_runs=4)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('windows', type=Path)
     parser.add_argument('guest_output', type=Path)
+    parser.add_argument('--alias-host-log', type=Path,
+                        help="Require four 4 KiB runs in the same session's verbose daemon log")
     args = parser.parse_args()
     try:
         events = list(transactions(sys.stdin))
         receipt = check(events, json.loads(args.windows.read_text()), args.guest_output.read_text())
+        if args.alias_host_log:
+            with args.alias_host_log.open(errors='replace') as stream:
+                receipt = require_split_frames(receipt, stream)
     except (KeyError, ValueError, OSError) as err:
         print(json.dumps({'result': 'INCOMPLETE', 'reason': str(err)}))
         sys.exit(1)

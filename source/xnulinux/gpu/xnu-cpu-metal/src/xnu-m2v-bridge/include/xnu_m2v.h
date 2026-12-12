@@ -115,6 +115,7 @@ typedef struct Xm2vRenderPassDesc {
     uint64_t stencil_load_action;
     uint64_t stencil_store_action;
     uint32_t clear_stencil;
+    Xm2vBuffer *visibility_result_buffer;
 } Xm2vRenderPassDesc;
 
 typedef struct Xm2vSamplerDesc {
@@ -460,6 +461,25 @@ void xm2v_shared_event_handle_release(Xm2vSharedEventHandle *h);
 Xm2vFence *xm2v_fence_new(Xm2vDevice *dev);
 void xm2v_fence_release(Xm2vFence *f);
 
+bool xm2v_blit_encoder_copy_texture(Xm2vBlitEncoder *enc, Xm2vTexture *src, Xm2vTexture *dst);
+bool xm2v_blit_encoder_copy_texture_slices(Xm2vBlitEncoder *enc, Xm2vTexture *src, uint64_t src_slice, uint64_t src_level,
+                                           Xm2vTexture *dst, uint64_t dst_slice, uint64_t dst_level,
+                                           uint64_t slice_count, uint64_t level_count);
+bool xm2v_blit_encoder_optimize_contents(Xm2vBlitEncoder *enc, Xm2vTexture *tex, bool for_gpu);
+bool xm2v_blit_encoder_optimize_contents_slice_level(Xm2vBlitEncoder *enc, Xm2vTexture *tex, uint64_t slice, uint64_t level,
+                                                     bool for_gpu);
+bool xm2v_blit_encoder_synchronize_texture_slice_level(Xm2vBlitEncoder *enc, Xm2vTexture *tex, uint64_t slice, uint64_t level);
+bool xm2v_compute_encoder_dispatch_threadgroups_indirect(Xm2vComputeEncoder *enc, Xm2vBuffer *indirect, uint64_t indirect_offset,
+                                                         uint64_t tx, uint64_t ty, uint64_t tz);
+bool xm2v_device_supports_texture_sample_count(const Xm2vDevice *dev, uint64_t count);
+bool xm2v_render_encoder_draw_indexed_primitives_indirect(Xm2vRenderEncoder *enc, uint64_t prim, uint64_t index_type,
+                                                          Xm2vBuffer *index_buf, uint64_t index_offset,
+                                                          Xm2vBuffer *indirect, uint64_t indirect_offset);
+bool xm2v_render_encoder_draw_primitives_indirect(Xm2vRenderEncoder *enc, uint64_t prim, Xm2vBuffer *indirect, uint64_t indirect_offset);
+bool xm2v_render_encoder_set_depth_bias(Xm2vRenderEncoder *enc, float depth_bias, float slope_scale, float clamp);
+bool xm2v_render_encoder_set_depth_clip_mode(Xm2vRenderEncoder *enc, uint64_t mode);
+bool xm2v_render_encoder_set_triangle_fill_mode(Xm2vRenderEncoder *enc, uint64_t mode);
+bool xm2v_render_encoder_set_visibility_result_mode(Xm2vRenderEncoder *enc, uint64_t mode, uint64_t offset);
 #ifdef __cplusplus
 }
 #endif

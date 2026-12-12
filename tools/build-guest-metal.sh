@@ -38,6 +38,15 @@ if [[ $mode == components ]]; then
 
     fetch_source steelbrain/metal2vulkan d9236a8a11d3b90a1aa27b54e2d74d3891c4d2e5 m2v-vendor-local
     cp -R "$src/m2v-vendor-local/." m2v-vendor-local/
+    # 0001-0004 and the arm64e loader are already in the yudi overlay.
+    # Apply only the extra compiler and cache changes for this revision.
+    (
+        cd m2v-vendor-local
+        export GIT_CEILING_DIRECTORIES="$(dirname "$PWD")"
+        for patch in "$src/../patches/metal2vulkan"/000[678]-*.patch; do
+            git apply --whitespace=error "$patch"
+        done
+    )
     cp -R "$src/xnu-m2v-bridge" .
     fetch_source ash-rs/ash 0.38.0 ash-source
     # Do not patch ash with ash-arm64e-pointer-auth.patch here: that patch strips
