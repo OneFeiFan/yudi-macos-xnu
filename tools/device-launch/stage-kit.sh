@@ -18,6 +18,7 @@ test -f "$archive" && test ! -L "$archive" || fail 'missing regular archive'
 test "$(sha256sum "$archive" | cut -d ' ' -f1)" = "$3" || fail 'private archive checksum'
 root=/data/adb/yudi-macos
 mkdir -p "$root/releases"
+test "$(stat -c '%u:%g:%a' "$root")" = 0:0:700 || fail 'expected private Magisk runtime root'
 test "$(readlink -f "$root/releases")" = "$root/releases" || fail 'unexpected release parent'
 target=$root/releases/$rev
 test ! -e "$target" && test ! -L "$target" || fail 'release already exists'

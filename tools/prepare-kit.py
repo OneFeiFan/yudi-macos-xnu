@@ -2,6 +2,7 @@
 """Check the unzipped Actions kit and bind a new release without modifying the tablet."""
 import argparse
 import hashlib
+import ipaddress
 import json
 from pathlib import Path
 import re
@@ -109,7 +110,28 @@ def prepare(args):
         missing = FKI_SERVICES.difference((modules / 'xnu.ko.versions').read_text().split())
         if missing:
             raise ValueError('Missing disk or Ethernet imports: ' + ', '.join(sorted(missing)))
-        print('FKI modules and guest build metadata verified')
+        android = kit / 'android'
+        if ((android / 'SOURCE-REVISION').read_text().strip() != versions['image'] or
+                (android / 'KERNEL-REVISION').read_text().strip() != versions['fki']):
+            raise ValueError('Android Image and module source mismatch')
+        exports = {line.split()[1]: line.split()[0].lower()
+                   for line in (modules / 'Module.symvers').read_text().splitlines() if line.strip()}
+        for row in (modules / 'peers.versions').read_text().splitlines():
+            crc, symbol = row.split()
+            if symbol in exports:
+                raise ValueError('Conflicting kernel export ' + symbol)
+            exports[symbol] = crc.lower()
+        count = 0
+        for name in ('xnu', 'yudi_dma16', 'yudi_scanout'):
+            rows = (modules / (name + '.ko.versions')).read_text().splitlines()
+            if not rows:
+                raise ValueError('Missing module symbol versions: ' + name)
+            for row in rows:
+                crc, symbol = row.split()
+                if exports.get(symbol) != crc.lower():
+                    raise ValueError(f'Android kernel ABI mismatch: {name} / {symbol}')
+                count += 1
+        print('FKI modules and guest build metadata verified, ABI entries:', count)
         if args.check:
             return
         if args.disk_image:
@@ -136,6 +158,16 @@ def prepare(args):
             (runtime / sub).mkdir()
             for name in files:
                 shutil.copyfile(src / name, runtime / sub / name)
+        if args.network_dns:
+            dns = ipaddress.IPv4Address(args.network_dns)
+            if (dns.is_multicast or dns.is_unspecified or dns.is_loopback or dns.is_link_local
+                    or dns.is_reserved or dns in ipaddress.ip_network('192.168.77.0/24')):
+                raise ValueError('Choose a reachable external IPv4 DNS server')
+            network = runtime / 'network'
+            shutil.copytree(kit / 'network', network)
+            (network / 'dns').write_text(str(dns) + '\n')
+            for name in ('xnu-net', 'ld-linux-aarch64.so.1', 'runtime.sh'):
+                (network / name).chmod(0o700)
         paired = ['bin/display-bridge', 'bin/vgpu-daemon-m2v-fence', 'lib/libvirglrenderer.so.1',
                   'lib/ld-linux-aarch64.so.1', 'guest/MANIFEST.json', 'guest/guest-install.sh']
         manifest = dict(kc=dict(kc_sha256=info['result_sha256']), graphics_source=rev,
@@ -177,6 +209,7 @@ if __name__ == '__main__':
     p.add_argument('--root-uuid')
     p.add_argument('--boot-uuid')
     p.add_argument('--preboot-uuid')
+    p.add_argument('--network-dns', help='Enable opt-in xnu0 networking using this IPv4 resolver')
     p.add_argument('--consumer', default='com.anland.consumer')
     try:
         prepare(p.parse_args())

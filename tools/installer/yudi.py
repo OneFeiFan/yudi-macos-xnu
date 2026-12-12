@@ -1,0 +1,494 @@
+#!/usr/bin/env python3
+"""Local installer for an extracted yudi Actions kit. No partition writes."""
+import argparse
+import fcntl
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+
+sys.dont_write_bytecode = True
+KIT = Path(__file__).resolve().parent
+PY = [sys.executable, '-B']
+APP = 'com.anland.consumer'
+LEGACY = APP + '.yudisafefence'
+ROOT = '/data/adb/yudi-macos'
+MODULE = '/data/adb/modules/yudi.macos.launcher/launch.sh'
+IDLE = 'for m in xnu yudi_dma16 yudi_scanout; do test ! -d /sys/module/$m || { echo "busy: $m" >&2; exit 1; }; done'
+
+
+def need(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def sha(file):
+    h = hashlib.sha256()
+    with file.open('rb') as stream:
+        for block in iter(lambda: stream.read(4 << 20), b''):
+            h.update(block)
+    return h.hexdigest()
+
+
+def private(folder):
+    need(not folder.is_symlink() and not folder.resolve().is_relative_to(KIT), 'Use a private directory outside the kit')
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    info = folder.stat()
+    need(info.st_uid == os.getuid() and not info.st_mode & 0o077,
+         f'Use a private Linux directory (0700) for {folder}')
+
+
+def replace(path, text):
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f.name, path)
+
+
+def run(cmd, **kwargs):
+    return subprocess.run(cmd, check=True, **kwargs)
+
+
+def tool(name):
+    exe = shutil.which(name)
+    need(exe, f'Missing tool: {name}')
+    return exe
+
+
+def sign(state):
+    # The key stays on this computer. A missing half of the pair is a recovery
+    # error, never a reason to silently rotate the app identity.
+    signer = tool('apksigner')
+    files = list((KIT / 'anland').glob('*.apk'))
+    need(len(files) == 1, 'Expected one APK')
+    keys = state/'identity'
+    if not keys.exists():
+        need(not (state/'anland.apk').exists(), 'Restore your original identity directory')
+        with tempfile.TemporaryDirectory(dir=state) as tmp:
+            stage = Path(tmp)/'identity'
+            stage.mkdir(mode=0o700)
+            (stage/'pass').write_text(secrets.token_hex(24) + '\n')
+            run([tool('keytool'), '-genkeypair', '-keystore', stage/'anland.p12',
+                 '-storetype', 'PKCS12', '-storepass:file', stage/'pass', '-keypass:file', stage/'pass',
+                 '-alias', 'yudi', '-keyalg', 'RSA', '-keysize', '3072', '-validity', '10000',
+                 '-dname', 'CN=Local yudi Anland', '-noprompt'])
+            stage.rename(keys)
+    private(keys)
+    for file in ('anland.p12', 'pass'):
+        f = keys/file
+        need(f.is_file() and not f.is_symlink() and not f.stat().st_mode & 0o077,
+             'Incomplete or public signing identity. Restore your original private directory.')
+    with tempfile.TemporaryDirectory(dir=state) as tmp:
+        out = Path(tmp)/'anland.apk'
+        run([signer, 'sign', '--ks', keys/'anland.p12', '--ks-key-alias', 'yudi',
+             '--ks-pass', 'file:' + str(keys/'pass'), '--out', out, files[0]])
+        run([signer, 'verify', '--print-certs', out])
+        out.replace(state/'anland.apk')
+    print('Verified APK. Back up the complete private identity directory:', keys)
+    return state/'anland.apk'
+
+
+def verify_firmware(src):
+    for name in ('trustcache.bin', 'trustcache-manifest.json'):
+        need((src/name).is_file(), 'Missing private firmware input: ' + name)
+    manifest = json.loads((src/'trustcache-manifest.json').read_text())
+    need(sha(src/'trustcache.bin') == manifest['trustcache_sha256'], 'Private firmware checksum mismatch')
+    guest = json.loads((KIT/'guest/release/MANIFEST.json').read_text())
+    expected = {b['sha256'] for b in guest['guest_code_directories']}
+    need(expected and expected <= {b['sha256'] for b in manifest['binaries']},
+         'Private firmware does not match the guest in this kit')
+
+
+def firmware(src, state, stock, offline):
+    verify_firmware(src)
+    meta = json.loads((KIT/'kernel/kernel.json').read_text())
+    directory = state/'firmware'/meta['result_sha256']
+    private(directory)
+    built = directory/'kc.bin'
+    if not built.exists():
+        with tempfile.TemporaryDirectory(dir=directory) as tmp:
+            cached = src/'kc.bin'
+            if cached.is_file() and sha(cached) == meta['result_sha256']:
+                shutil.copyfile(cached, Path(tmp)/'kc.bin')
+            else:
+                if stock is None:
+                    stock = src/'kc27-original.bin'
+                    if not stock.exists():
+                        stock = state/'kc27-original.bin'
+                if not stock.is_file():
+                    need(not offline and stock == state/'kc27-original.bin',
+                         'Supply a matching original KC or the exact assembled KC for offline mode')
+                    run([*PY, KIT/'kernel/get-stock-kc.py', '--fetch', stock])
+                run([*PY, KIT/'kernel/assemble-kernel.py', stock, Path(tmp)/'kc.bin'])
+            need(sha(Path(tmp)/'kc.bin') == meta['result_sha256'], 'Unexpected KC result')
+            (Path(tmp)/'kc.bin').rename(built)
+    need(sha(built) == meta['result_sha256'], 'Bad cached KC')
+    for name in ('trustcache.bin', 'trustcache-manifest.json'):
+        shutil.copyfile(src/name, directory/(name + '.tmp'))
+        (directory/(name + '.tmp')).replace(directory/name)
+    return directory
+
+
+def disk_source(path, state, expected=None):
+    """Never write to the original. Interrupted decompression is never reused."""
+    path = path.resolve(strict=True)
+    need(path.is_file(), 'Provide a local raw file, .gz or .zst')
+    need(not expected or re.fullmatch('[0-9a-f]{64}', expected), 'Invalid raw SHA-256')
+    if path.suffix in ('.zst', '.gz'):
+        key = sha(path)
+        output = state/('raw-' + key + '.img')
+        receipt = output.with_suffix('.sha256')
+        if not output.exists():
+            print('Restoring local archive', flush=True)
+            with tempfile.TemporaryDirectory(dir=state) as d:
+                partial = Path(d)/'disk.partial'
+                with partial.open('xb') as target:
+                    if path.suffix == '.zst':
+                        run([tool('zstd'), '-dc', '--long=31', path], stdout=target)
+                    else:
+                        with gzip.open(path) as source:
+                            shutil.copyfileobj(source, target, 4 << 20)
+                digest = sha(partial)
+                need(not expected or expected == digest, 'Wrong uncompressed disk checksum')
+                replace(receipt, digest)
+                partial.rename(output)
+        else:
+            digest = sha(output)
+            need(receipt.read_text() == digest, 'Local restored image has changed')
+        path = output
+    else:
+        digest = sha(path)
+    need(not expected or digest == expected, 'Wrong local disk checksum')
+    return path, digest
+
+
+def bind(raw, fw, disk, inode, consumer, out, dns=None):
+    run([*PY, KIT/'prepare.py', '--firmware', fw, '--disk', disk, '--disk-inode', str(inode),
+         '--disk-bytes', str(raw.stat().st_size), '--disk-image', raw, '--consumer', consumer, '--output', out,
+         *(['--network-dns', dns] if dns else [])])
+    config = dict(row.split('=', 1) for row in (out/'candidate.conf').read_text().splitlines())
+    digest = config['launcher_sha256']
+    need(re.fullmatch('[a-f0-9]{64}', digest) and config['revision'] == 'kit-' + digest[:16],
+         'Bad selection metadata')
+    return digest
+
+
+class Device:
+    def __init__(self, serial):
+        exe = os.environ.get('ADB') or shutil.which('adb.exe') or tool('adb')
+        self.windows = str(exe).lower().endswith('.exe')
+        if not serial:
+            listing = run([exe, 'devices'], stdout=subprocess.PIPE, text=True).stdout
+            devices = [row.split()[0] for row in listing.splitlines() if row.split()[1:] == ['device']]
+            need(len(devices) == 1, 'Connect one authorized yudi tablet or pass --serial')
+            serial = devices[0]
+        self.serial = serial
+        self.cmd = [exe, '-s', serial]
+
+    def local(self, file):
+        return run(['wslpath', '-w', file], stdout=subprocess.PIPE, text=True).stdout.strip() if self.windows else str(file)
+
+    def shell(self, script, root=False, data=None):
+        if root:
+            script = 'su -c ' + shlex.quote('set -e; ' + script)
+        return run([*self.cmd, 'shell', script], stdout=subprocess.PIPE, input=data).stdout.decode().strip()
+
+    def push(self, src, dst):
+        run([*self.cmd, 'push', self.local(src), dst])
+
+    def helper(self, name, *args):
+        answer = self.shell('sh -s -- ' + shlex.join(args), True, (KIT/name).read_bytes())
+        print(answer)
+        return answer
+
+    def preflight(self, install=False):
+        need(self.shell('getprop ro.product.device') == 'yudi', 'Wrong tablet')
+        need(self.shell('uname -r') == '5.10.272', 'Expected yudi FKI 5.10.272')
+        need(self.shell('id -u', True) == '0', 'Android root required')
+        for sym in ('fki_file_sync', 'fki_net_recv', 'fki_net_send'):
+            self.shell('grep -qw ' + sym + ' /proc/kallsyms || { echo "Missing ' + sym + '" >&2; exit 1; }', True)
+        if install:
+            self.shell(IDLE, True)
+        apps = self.shell('pm list packages com.anland.consumer').splitlines()
+        return next((a for a in (APP, LEGACY) if 'package:' + a in apps), None)
+
+def session_dir(record):
+    name = record['dir']
+    need(re.fullmatch('/data/local/tmp/yudi-kit-[0-9a-f]{20}', name), 'Invalid work directory')
+    return name
+
+
+def target(record):
+    digest = record['launcher']
+    need(re.fullmatch('[a-f0-9]{64}', digest), 'Invalid launcher digest')
+    return ROOT + '/releases/kit-' + digest[:16]
+
+
+def save(path, record, stage):
+    record['stage'] = stage
+    replace(path, json.dumps(record, indent=2) + '\n')
+    print('YUDI_STEP', stage, flush=True)
+
+
+def match_disk(dev, record):
+    disk = session_dir(record) + '/work.img'
+    identity = dev.shell(f'test "$(readlink -f {disk})" = {disk} && stat -c "%h %i %s" {disk}')
+    need(identity == f"1 {int(record['inode'])} {int(record['bytes'])}", 'Work disk replaced or linked')
+
+
+def copy_disk(dev, record, path, raw):
+    folder = session_dir(record)
+    disk = folder + '/work.img'
+    part = disk + '.partial'
+    if record['stage'] == 'new':
+        free = dev.shell("df -k /data/local/tmp | tail -1 | awk '{print $4}'")
+        need(int(free) * 1024 > record['bytes'] + (2 << 30), 'Not enough free storage on tablet')
+        dev.shell(f'umask 077; mkdir {folder}')
+        save(path, record, 'copy')
+    if record['stage'] == 'copy':
+        dev.shell(f'test "$(readlink -f {folder})" = {folder} && test "$(stat -c %a {folder})" = 700')
+        if dev.shell(f'if test -e {disk}; then echo exists; fi') == 'exists':
+            source = disk
+        else:
+            source = part
+            dev.shell(f'test ! -L {part} && test ! -L {disk} && '
+                      f'{{ test ! -e {part} || test "$(stat -c %h {part})" = 1; }}')
+            dev.push(raw, part)
+        digest = dev.shell(f'sha256sum {source}').split()[0]
+        need(digest == record['raw'], 'Tablet copy failed SHA-256 verification')
+        if source == part:
+            dev.shell(f'chmod 600 {part} && mv -n {part} {disk} && test ! -e {part}')
+        record['inode'] = int(dev.shell(f'stat -c %i {disk}'))
+        match_disk(dev, record)
+        save(path, record, 'copied')
+
+
+def install(dev, app, state, raw, digest, fw, args):
+    path = state/'session.json'
+    identity = {'serial': dev.serial, 'kit': sha(KIT/'SHA256SUMS'), 'raw': digest,
+                'bytes': raw.stat().st_size, 'app': app or APP, 'dns': args.network_dns, 'firmware': sha(fw/'trustcache.bin')}
+    if path.exists():
+        record = json.loads(path.read_text())
+        need(all(record.get(k) == v for k, v in identity.items()),
+             'Existing session uses different inputs. Choose a fresh --state directory.')
+    else:
+        record = dict(identity, dir='/data/local/tmp/yudi-kit-' + secrets.token_hex(10))
+        save(path, record, 'new')
+    folder = session_dir(record)
+    disk = folder + '/work.img'
+    need(record['stage'] in ('new', 'copy', 'copied', 'bound', 'staged', 'installed', 'started'),
+         'Previous operation has an uncertain result. Inspect session.json and the device before continuing.')
+    if not app:
+        apk = sign(state)
+        run([*dev.cmd, 'install', dev.local(apk)])
+        need(dev.preflight(install=True) == APP, 'Anland was not installed')
+    copy_disk(dev, record, path, raw)
+    match_disk(dev, record)
+    prepared = state/'prepared'
+    if record['stage'] == 'copied':
+        with tempfile.TemporaryDirectory(dir=state) as tmp:
+            out = Path(tmp)/'release'
+            record['launcher'] = bind(raw, fw, disk, record['inode'], record['app'], out, args.network_dns)
+            archive = out/('kit-' + record['launcher'][:16] + '.tar.gz')
+            record['archive'] = sha(archive)
+            out.rename(prepared)
+        save(path, record, 'bound')
+    release = target(record)
+    if record['stage'] == 'bound':
+        archive = prepared/(release.split('/')[-1] + '.tar.gz')
+        need(sha(archive) == record['archive'], 'Local archive changed')
+        if dev.shell(f'if test -e {release}; then echo staged; fi', True) != 'staged':
+            dev.push(archive, folder + '/' + archive.name)
+            result = dev.helper('stage-kit.sh', folder, record['launcher'], record['archive'])
+            need('YUDI_KIT_STAGED ' + release in result, 'No staging receipt')
+        check_release(dev, record)
+        save(path, record, 'staged')
+    if record['stage'] == 'staged':
+        archive_path = prepared/(release.split('/')[-1] + '.tar.gz')
+        expected = sha(archive_path)
+        need(expected == record['archive'], 'Unexpected staging archive')
+        dev.shell(f'if test -f {folder}/{archive_path.name}; then '
+                  f'test "$(sha256sum {folder}/{archive_path.name} | cut -d " " -f1)" = {expected} && '
+                  f'rm {folder}/{archive_path.name}; fi')
+        check_release(dev, record)
+        save(path, record, 'installing')
+        reply = dev.helper('install-kit-guest.sh', record['launcher'])
+        need(re.search(r'(?m)^YUDI_GUEST_INSTALLED [a-f0-9]{32}$', reply), 'No guest receipt')
+        save(path, record, 'installed')
+    if record['stage'] == 'installed' and not args.no_start:
+        start(dev, path, record)
+    print('Independent installation:', release, disk, 'Default selection unchanged.')
+
+
+def check_release(dev, record):
+    r = target(record)
+    match_disk(dev, record)
+    result = dev.shell(f'test "$(sha256sum {r}/start.sh | cut -d " " -f1)" = {record["launcher"]}; '
+                       f'test "$(cat {r}/WORK-DISK)" = {session_dir(record)}/work.img; sh {r}/start.sh --check', True)
+    need('YUDI_RELEASE_VERIFIED' in result, 'Release integrity error')
+
+
+def start(dev, path, record):
+    check_release(dev, record)
+    tag = 'zero-diag-installer-' + secrets.token_hex(8)
+    record['tag'] = tag
+    save(path, record, 'starting')
+    reply = dev.shell(f'test ! -d /sys/module/xnu; sh {target(record)}/start.sh {tag} observe', True)
+    print(reply)
+    save(path, record, 'launched')
+    status(dev, record, wait=True)
+    record['observed_tag'] = tag
+    save(path, record, 'started')
+
+
+def status(dev, record, wait=False):
+    tag = record.get('tag', '')
+    need(re.fullmatch('zero-diag-installer-[0-9a-f]{16}', tag), 'No recorded launch')
+    base = session_dir(record) + '/work.img.yudi/visible-ab/' + tag
+    for _ in range(60 if wait else 1):
+        lines = dev.shell(f'test "$(cat /sys/module/xnu/parameters/disk)" = {session_dir(record)}/work.img; '
+                          f'tail -n 1 {base}.frames.csv 2>/dev/null || true; '
+                          f'tail -n 1 {base}.bridge.log 2>/dev/null || true', True).splitlines()
+        if len(lines) == 2 and shared(*lines):
+            print('YUDI_SHARED_FRAME', *lines)
+            if record.get('dns'):
+                ready = dev.shell(f'if grep -q YUDI_NET_READY {base}.net.log && '
+                                  f'kill -0 "$(cat {base}.net.pid)" 2>/dev/null; then echo ready; fi', True)
+                need(ready == 'ready', f'Network worker is not ready. Inspect {base}.net.log')
+                print('Network worker started. Internet connectivity has not been tested.')
+            print('Confirm a usable Finder desktop before selecting this version.')
+            return
+        if wait:
+            time.sleep(2)
+    raise ValueError('Shared single-copy frame not confirmed. Inspect ' + base + '.bridge.log; no auto-retry.')
+
+
+def shared(frame, line):
+    if not re.fullmatch(r'[0-9]+,[1-9][0-9]*,shared,1,0', frame):
+        return False
+    fields = dict(re.findall(r'(\w+)=([^,\s]+)', line))
+    return (fields.get('source') == 'shared' and fields.get('snapshot') == '0' and
+            fields.get('host_uploads') == '0' and fields.get('presented', '0').isdigit()
+            and int(fields.get('presented', '0')) > 0)
+
+
+def add_module(dev):
+    package = KIT/'components/yudi-macos-magisk.zip'
+    with zipfile.ZipFile(package) as zipped:
+        expected = hashlib.sha256(zipped.read('launch.sh')).hexdigest()
+    if dev.shell(f'if test -f {MODULE}; then echo yes; fi', True) == 'yes':
+        need(dev.shell(f'sha256sum {MODULE}', True).split()[0] == expected,
+             'Existing module is different. Preserved the installed module.')
+        print('Matching launcher already present.')
+        return
+    dev.shell('command -v magisk >/dev/null; test ! -e /data/adb/modules_update/yudi.macos.launcher', True)
+    out = '/data/local/tmp/yudi-module-' + secrets.token_hex(10) + '.zip'
+    dev.push(package, out)
+    print(dev.shell(f'test "$(sha256sum {out} | cut -d " " -f1)" = {sha(package)}; '
+                    f'magisk --install-module {out}; rm {out}', True))
+    print('Magisk module submitted. Reboot Android when ready; no automatic reboot.')
+
+
+def main():
+    os.umask(0o077)
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('action', choices=('plan', 'offline', 'install', 'sign', 'boot', 'module', 'start',
+                                      'status', 'select', 'restore'), nargs='?', default='plan')
+    p.add_argument('--state', type=Path, default=Path.home()/'.local/share/yudi-kit/current')
+    p.add_argument('--disk', type=Path)
+    p.add_argument('--raw-sha256')
+    p.add_argument('--firmware', type=Path)
+    p.add_argument('--stock-kc', type=Path)
+    p.add_argument('--offline', action='store_true', help='never fetch the stock KC')
+    p.add_argument('--serial', default=os.environ.get('ANDROID_SERIAL'))
+    p.add_argument('--network-dns', help='Opt into user-mode NAT and DHCP using an external IPv4 DNS')
+    p.add_argument('--no-start', action='store_true')
+    p.add_argument('--template', type=Path)
+    p.add_argument('--template-sha256')
+    p.add_argument('--confirmed-desktop', action='store_true')
+    args = p.parse_args()
+    run([*PY, KIT/'prepare.py', '--check'])
+    state = args.state.absolute()
+    private(state)
+    with (state/'installer.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.action == 'boot':
+            from android_boot import build
+            need(args.template, 'Provide a verified yudi boot v4 template')
+            if not args.template_sha256:
+                args.template_sha256 = '642ea3099c11e048832b8c69c5e23ecf9fec911210e1dc9fa1db5c7cbd32eedf'
+            return build(args.template, args.template_sha256, KIT/'android/Image', state)
+        if args.action == 'sign':
+            return sign(state)
+        path = state/'session.json'
+        if args.action in ('module', 'start', 'status', 'select', 'restore'):
+            dev = Device(args.serial)
+            app = dev.preflight()
+            if args.action == 'module':
+                return add_module(dev)
+            record = json.loads(path.read_text())
+            need(dev.serial == record['serial'] and record['kit'] == sha(KIT/'SHA256SUMS'), 'Wrong device or kit')
+            if args.action == 'restore':
+                return dev.helper('select-kit.sh', 'restore', record['launcher'])
+            need(app == record['app'], 'Client mismatch')
+            check_release(dev, record)
+            if args.action == 'status':
+                status(dev, record)
+                record['observed_tag'] = record['tag']
+                return save(path, record, 'started')
+            if args.action == 'select':
+                need(record['stage'] == 'started' and record.get('observed_tag') == record.get('tag')
+                     and args.confirmed_desktop, 'Confirm Finder first with --confirmed-desktop')
+                return dev.helper('select-kit.sh', 'select', record['launcher'])
+            need(record['stage'] in ('installed', 'started'), 'Guest installation not complete')
+            return start(dev, path, record)
+        if args.network_dns:
+            import ipaddress
+            dns = ipaddress.IPv4Address(args.network_dns)
+            need((KIT/'network/xnu-net').is_file() and not (
+                dns.is_multicast or dns.is_loopback or dns.is_reserved or dns.is_unspecified or dns.is_link_local
+                or dns in ipaddress.ip_network('192.168.77.0/24')), 'Invalid DNS or missing optional network package')
+        need(args.disk, 'Provide --disk local.img[.zst|.gz]')
+        if not args.firmware:
+            args.firmware = args.disk.parent/'firmware'
+        need(args.disk.is_file(), 'Only an existing local image is accepted')
+        verify_firmware(args.firmware)
+        if args.action != 'offline':
+            dev = Device(args.serial)
+            app = dev.preflight(install=args.action == 'install')
+            if not app:
+                tool('keytool')
+                tool('apksigner')
+            print('Client:', app or 'will sign and install locally')
+            if args.action == 'plan':
+                print('Preflight only. Storage (KiB):', dev.shell('df -k /data/local/tmp'))
+                return
+        fw = firmware(args.firmware.resolve(), state, args.stock_kc, args.offline or args.action == 'offline')
+        raw, digest = disk_source(args.disk, state, args.raw_sha256)
+        sys.path.insert(0, str(KIT))
+        from disk_layout import read_layout
+        read_layout(raw, raw.stat().st_size)
+        if args.action == 'offline':
+            with tempfile.TemporaryDirectory(dir=state) as temp:
+                bind(raw, fw, '/data/local/tmp/yudi-check/work.img', 1, APP, Path(temp)/'preview', args.network_dns)
+            print('Offline assembly verified. No device or image download.')
+            return
+        install(dev, app, state, raw, digest, fw, args)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, OSError, KeyError, subprocess.CalledProcessError, zipfile.BadZipFile) as e:
+        sys.exit(f'YUDI_STOP: {e}')

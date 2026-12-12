@@ -4,7 +4,45 @@
 
 只适用于小米 Pad 6 Max 14（yudi）。先核对[设备、解锁风险和空间要求](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/INSTALL.md)。主机用 Linux 或 WSL2、更新过的 Python 3.10 以上版本和 adb。以下命令在 Bash 下执行，不需要克隆仓库、编译驱动或安装 Xcode、NDK、Rust。
 
-## 1. 只下载一个包
+## 自动安装入口
+
+**适用范围**　小米 Pad 6 Max 14（yudi），已匹配 Android 5.10.272 FKI，已启用 root，ADB 已授权。请先读[设备和备份要求](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/INSTALL.md)。设备解锁可能清除数据。安装器不刷 Android 分区、不卸载已有应用、不切默认工作盘、不自动重启。这里的自动流程从已有合法输入开始。
+
+1. 在 Linux 或 WSL2 的 Linux 目录解压 [Build yudi installation kit](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/install-kit.yml) 成功任务的 **yudi-install-kit**。也可以用已登录的 GitHub CLI 和仓库中的 [get-yudi-kit.py](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/tools/get-yudi-kit.py) 自动下载。执行 `python3 -B get-yudi-kit.py` 后进入 `yudi-kit`。脚本按分支选择成功构建，核对来源、运行号、GitHub ZIP 摘要、逐文件清单和提交号。可用 `--run` 固定版本。复刻者指定自己的 `--repo 所有者/仓库 --branch 分支名`。只运行自己信任的构建。
+2. 使用更新过的 Python 3.10 以上版本、ADB 和 GNU coreutils。首次安装 Anland 还需 JDK 与 apksigner。Ubuntu 可用 `sudo apt install python3 adb zstd default-jdk-headless apksigner`。WSL 优先使用 Windows 的 adb.exe，用环境变量 ADB 可指定另一份可执行文件。连接多台设备时传入 `--serial`。所有命令在解压根目录执行。
+3. 准备本地 raw、zstd 或 gzip 系统盘，在它旁边的 `firmware/` 目录放当前构建配套的个人开发固件 `trustcache.bin` 和 `trustcache-manifest.json`。可用 `--firmware 目录` 指到其他位置。**这两项必须预先具备。** 程序校验摘要及四个访客文件是否配套，缺失或不匹配时在传盘前停止。公共包没有个人固件、Apple 系统盘、签名密钥或可直接刷的 Android boot。
+4. 原始 Apple KC 可放在同一固件目录的 `kc27-original.bin`，或提供与 CI 完全相同的最终 `kc.bin`。两者都没有时，安装命令只分段请求对应的原厂 KC 和校验工具，拒绝整包下载。传入 `--offline` 后禁止网络获取。压缩备份另需电脑空间用于解压，平板需容纳独立工作盘并保留 2 GiB 以上余量。
+
+```bash
+disk="$HOME/yudi-inputs/mac.img.zst"
+python3 -B yudi.py plan --disk "$disk"
+# 先保存工作并正常停止旧访客。以下命令会向设备写入全新的工作盘。
+python3 -B yudi.py install --disk "$disk"
+```
+
+`plan` 只读检查安装包、私有输入、设备、内核版本、关键接口、可用空间和 Anland 包名。它不验证外部厂商驱动 ABI 或桌面。需要完全不连接设备时，`python3 -B yudi.py offline --disk "$disk"` 会在电脑上完成解压、识别 APFS、校验 KC、模拟绑定和 Magisk 配置检查。它不生成可误装的虚拟版本。
+
+`install` 自动选择已有客户端。缺少客户端时在电脑本地生成长期密钥、签名、验签，再用 adb 安装。它会校验本地盘和上传副本的一致性，生成独立目录、绑定磁盘、暂存、安装访客组件、等待回执、启动，并同时核对共享帧数据和显示桥状态。看到 `YUDI_SHARED_FRAME` 后请确认 Finder 可以交互。不要把一帧成功当作完整桌面验收。也可用 `--no-start` 暂停在访客安装完成处。
+
+| 按需使用 | 行为 |
+| --- | --- |
+| `--raw-sha256 摘要` | 从备份清单取得解压后原始盘的 SHA-256，额外核对来源 |
+| `--network-dns 地址` | 用自己选择的可达 IPv4 DNS 启用访客联网。仅处理 xnu0，提供 DHCP 和用户态 IPv4 转发。默认关闭，拒绝已被管理的接口。不会修改全局防火墙、默认路由或 Android DNS。进程就绪不能证明已联网 |
+| `python3 -B yudi.py sign` | 仅在电脑生成并验签 Anland APK。每次复用同一身份目录，密钥不上传 |
+| `python3 -B yudi.py start` 或 `status` | 启动已装版本或检查本次启动的呈现证据。不会重新安装 |
+| `python3 -B yudi.py module` | 用已安装的 Magisk 客户端提交模块。已有匹配模块时跳过，其他版本保留。需要重启时由设备持有人安排 |
+| `python3 -B yudi.py select --confirmed-desktop` | 仅在看到共享帧、手动确认桌面可用并正常关闭访客之后执行。备份、切换、校验默认项，失败时恢复 |
+| `python3 -B yudi.py restore` | 停止访客后恢复本次切换前的配置。当前项已被别人换过时拒绝覆盖。首次选择前没有配置时恢复到未选择状态 |
+
+**升级和中断**　默认状态目录为 `~/.local/share/yudi-kit/current`，也可为新版本指定空的 `--state` 目录。所有子命令使用同一目录。需备份其中的 `identity/`、`session.json`、设备上的工作盘和配套 keystore。更换目录前请保留原有签名身份。不要公开这些文件。上传失败可重新运行原命令，未完成的上传会重传。断开连接导致无法判断是否已写入访客或是否已经启动时，安装器停止并保留现场，不会盲目重复写盘。请查看 `session.json`、平板工作盘旁的 `.yudi/setup-*.log` 与 `.yudi/visible-ab/`。
+
+**Android 内核**　已运行配套 FKI 的平板不必刷机。旧版 pre.1 缺少同步接口。包内 `android/Image` 是原始内核。可在本机执行 `python3 -B yudi.py boot --template /path/to/verified-yudi-boot.img`。默认仅识别公开 pre.1 的 16 GiB 配置模板。自备已核实的同布局模板另传 `--template-sha256`。工具只取启动头和 ramdisk，核对内存参数，使用新内核重新装配并回读。输出 `boot-v4.for-signing` 与清单，不沿用旧签名。**此中间文件不可直接刷入。** 正式发布仍需配套的设备签名、验证和实机验收。
+
+## 分步安装和排障
+
+以下保留手动命令，自动安装已完成的步骤不用再执行。
+
+### 1. 只下载一个包
 
 登录 GitHub，在 [Actions](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/install-kit.yml) 打开 **Build yudi installation kit** 的成功记录，在底部 Artifacts 下载 **yudi-install-kit**。解压到空目录，在解压根目录执行以下命令。把本机输入、输出和备份放在包外。
 
@@ -16,6 +54,8 @@ cat REVISIONS.json
 
 | 目录 | Actions 提供的内容 |
 | --- | --- |
+| android | 通过接口清单核对的 ARM64 Linux Image，供本地准备启动镜像 |
+| network | 可选 xnu0 用户态 IPv4 组件和依赖声明 |
 | modules | 配套 FKI 源码编出的 xnu、yudi_dma16、yudi_scanout 和接口版本清单 |
 | kernel | arm64e XNU 内核、8 个编译好的驱动、离线装配与校验工具 |
 | host | 自带运行库的渲染器、显示桥和共享传输组件 |
@@ -23,11 +63,11 @@ cat REVISIONS.json
 | components | Magisk 手动启动模块、Anland 守护进程 |
 | anland | 未签名 APK。已有兼容客户端可保留，首次安装使用自己的长期签名密钥 |
 
-单独的 `yudi-device-kit` 只是图形和应用子包，缺少两个内核任务的产物。复刻仓库时将含本工作流的分支设为默认分支并启用 Actions。选择 **Run workflow** 后六个构建任务使用同一提交，任一必需任务失败都不会发布安装包。首个候选通过 `INPUTS.json` 记录的三份同仓库归档合包，固定每份的构建号、源码提交和 ZIP 摘要。后续手动构建不依赖这些临时归档。不要把不同构建的清单和动态库混用。
+单独的 `yudi-device-kit` 只是图形和应用子包，缺少两个内核任务的产物。复刻仓库时将含本工作流的分支设为默认分支并启用 Actions。选择 **Run workflow** 后所有构建任务使用同一提交，任一必需任务失败都不会发布安装包。候选分支推送时，使用 `INPUTS.json` 记录的固定归档与当前网络组件合包，固定每份的构建号、源码提交和 ZIP 摘要。后续手动构建不依赖这些临时归档。不要把不同构建的清单和动态库混用。
 
-## 2. 准备设备与独立工作盘
+### 2. 准备设备与独立工作盘
 
-[Android 内核要求](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/KERNEL.md)包含设备固件和备份步骤。Android boot 不在本包内。必须匹配 5.10.272 FKI 并导出 fki_file_sync，单看版本号不足以判断兼容性。既有预发布 boot 没有这个接口时应停下，不要强制加载模块。已运行的环境先保留原盘、工作盘、配套 keystore、整个 release 和 active.conf。
+[Android 内核要求](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/KERNEL.md)包含设备固件和备份步骤。可刷写的 Android boot 不在本包内。必须匹配 5.10.272 FKI 并导出 fki_file_sync，单看版本号不足以判断兼容性。既有预发布 boot 没有这个接口时应停下，不要强制加载模块。已运行的环境先保留原盘、工作盘、配套 keystore、整个 release 和 active.conf。
 
 已有 zstd 冷备份时完全跳过 Tart 下载。确保电脑和设备各自都有足够容纳新工作盘的空闲空间。下例备份的原始大小为 50,000,000,000 字节。对应的两个摘要从制作备份时的记录取得。若已经有验证过的独立 raw 副本，先设定 `work` 为其所在目录，文件名用 `disk.img`，设置 `ANDROID_SERIAL` 和 `RAW_SHA256`，从识别卷标识开始。
 
@@ -59,7 +99,7 @@ test "$("${dev[@]}" shell "sha256sum $disk.partial" | cut -d' ' -f1)" = "$RAW_SH
 read -r inode bytes < <("${dev[@]}" shell "stat -c '%i %s' $disk" | tr -d '\r')
 ```
 
-## 3. 装配与绑定
+### 3. 装配与绑定
 
 如果没有原始 KC，在 Linux x86_64 或 WSL2 x86_64 中先执行下列可选步骤。下载器使用锁定版本的 [DroidVM 脚本](https://github.com/Droid-VM/macOS-DroidVM/tree/524d27bf57ae92375aa39e3a81e11727c08973ff/scripts) 和 [ipsw 工具](https://github.com/blacktop/ipsw/releases/tag/v3.1.749)。只向 Apple 请求固件目录、构建清单和对应机型的 KernelCache 成员。服务器不支持分段读取时会停止。已有系统盘或 KC 的用户无需重新下载镜像。
 
@@ -84,7 +124,7 @@ python3 -B prepare.py --firmware "$FW_DIR" --disk "$disk" \
 
 自动识别适用于本项目的单个 Apple_APFS 分区、4 KiB 容器块、单层容器对象映射和唯一 System/Data 卷组。备份没有配套 UUID 清单时可以直接使用上面的命令。其他布局请用制盘工具记录的 `--root-uuid` 和 `--boot-uuid` 替换 `--disk-image`。若 Preboot 下的启动目录名与卷组编号不同，手工模式另传 `--preboot-uuid`。遇到校验错误先检查镜像完整性。已装早期客户端时可选 `--consumer com.anland.consumer.yudisafefence`。工作盘重新复制后需要按新的 inode 绑定。
 
-## 4. 暂存，保留现有启动选择
+### 4. 暂存，保留现有启动选择
 
 ```bash
 rev=$(sed -n 's/^revision=//p' "$work/prepared/candidate.conf")
@@ -97,7 +137,7 @@ digest=$(sha256sum "$archive" | cut -d' ' -f1)
 
 看到 `YUDI_KIT_STAGED` 表示已将独立目录放在平板上。该步骤不会开机、刷 boot、覆盖工作盘或改 active.conf。
 
-## 5. 在新盘安装插件并启动
+### 5. 在新盘安装插件并启动
 
 使用当前独立安装包顶层的脚本。不要运行早期归档里绑定其他磁盘的安装脚本。先在原桌面保存文件并安全停止原访客，确保原会话没有占用 xnu、yudi_scanout、yudi_dma16。安装器遇到已有模块时直接停止。已装好本次插件的工作盘可以跳过安装步骤。
 
