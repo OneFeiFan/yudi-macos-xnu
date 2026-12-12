@@ -1,10 +1,14 @@
 # yudi Android FKI 内核
 
+> **2026-12-12 访客驱动要求**　新 `xnu.ko` 引用了 `fki_file_sync`。早期 `pre.1` 的 boot 归档摘要以 `642ea309` 开头，解出的内核摘要以 `42a8619c` 开头，没有这个导出，不能用来加载本次模块。已运行版本的内核摘要以 `958a83d6` 开头。即便同为 5.10.272 也要检查接口。已有匹配内核的设备无需重刷。
+
+在已取得 root 的目标 Android 上运行 `grep -w fki_file_sync /proc/kallsyms` 初筛。完整匹配还需要核对所有导入接口的版本。云端 [Build yudi FKI modules](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/fki-modules.yml) 同一次构建保存 3 个模块、接口版本清单及独立的 `yudi-fki-5.10.272-Image`。后者是原始 Linux 内核，**不要直接刷向 boot 分区**。制作 boot 还需要对应机型的启动头、内存参数、ramdisk 和设备适用的完整性验证流程。该步骤目前仍需按设备处理。
+
 早期组合验收使用小米 Pad 6 Max `yudi`、Android 16 和 Linux 5.10.272。Android 内核需要内置 `CONFIG_FKI=y`，并为 XNU 访客划出专用内存。`xnu.ko`、`yudi_dma16.ko` 和原厂 KGSL 必须与 Android 内核 ABI 匹配。
 
-## 下载实机对应的 Android boot 镜像
+## 旧版本存档，仅用于此前的配套组件
 
-预发布提供实机当前启动槽逐字节核对过的 FKI9 boot 镜像。核对的环境为小米 Pad 6 Max 14、设备代号 `yudi`、HyperOS `OS3.0.306.4.WMHCNXM`、Linux `5.10.272`。这份镜像包含 KernelSU ramdisk。它的命令行使用 `mem=8G`、`fki.carve_mb=7424` 与 `fki.carve_shm_mb=1024`。
+预发布提供早期实机曾使用的 FKI9 boot 镜像。核对环境为小米 Pad 6 Max 14、设备代号 `yudi`、HyperOS `OS3.0.306.4.WMHCNXM`、Linux `5.10.272`。这份镜像包含 KernelSU ramdisk。它的命令行使用 `mem=8G`、`fki.carve_mb=7424` 与 `fki.carve_shm_mb=1024`。
 
 [预发布](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases/tag/yudi-fki-5.10.272-pre.1) · [下载 Android boot 镜像](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases/download/yudi-fki-5.10.272-pre.1/yudi-5.10.272-fki9-carve7424-shm1024-ksu-boot.img) · [下载 SHA256SUMS](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases/download/yudi-fki-5.10.272-pre.1/SHA256SUMS)
 

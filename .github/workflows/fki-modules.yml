@@ -42,3 +42,8 @@ jobs:
           name: yudi-fki-5.10.272-modules
           path: out/fki-dist/
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yudi-fki-5.10.272-Image
+          path: out/fki-image/
+          if-no-files-found: error
