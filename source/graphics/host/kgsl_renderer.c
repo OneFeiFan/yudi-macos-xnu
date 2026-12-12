@@ -107,6 +107,15 @@ static const uint64_t vbo_size_ladder[] = {
    0x00100000000ull, /* 4 GiB   */
 };
 
+/* Keep 2 GiB per process. 32 live Metal contexts already fill the old 64 GiB
+ * window before a video player opens. On A725 only, try 48 or 40 slots first.
+ * The larger windows must leave a separate contiguous range for native BOs
+ * and dma-buf imports. The probe VBO is virtual only and freed immediately. */
+static const uint64_t a725_vbo_sizes[] = {
+   96ull << 30, 80ull << 30, 64ull << 30, 16ull << 30, 4ull << 30,
+};
+#define A725_IMPORT_HEADROOM (16ull << 30)
+
 /* Filled at probe, consumed at context create.  Global because the capset is
  * global; every context must reproduce the same VA layout.
  */
@@ -4396,19 +4405,18 @@ kgsl_alloc_vbo(int fd, uint32_t *out_id, uint64_t *out_base, uint64_t *out_size)
     * va_len.  GPUOBJ_ALLOC does not return the gpuaddr, so query it separately
     * with GPUOBJ_INFO.
     */
-   for (unsigned i = 0; i < ARRAY_SIZE(vbo_size_ladder); i++) {
-      /* Leave GPU VA for dma-buf imports outside the guest's VBO on Adreno 725. */
-      if (g_gpu_id == 725 && vbo_size_ladder[i] > (64ULL << 30))
-         continue;
-
+   const bool a725 = g_gpu_id == 725;
+   const uint64_t *sizes = a725 ? a725_vbo_sizes : vbo_size_ladder;
+   const unsigned count = a725 ? ARRAY_SIZE(a725_vbo_sizes) : ARRAY_SIZE(vbo_size_ladder);
+   for (unsigned i = 0; i < count; i++) {
       struct kgsl_gpuobj_alloc req = {
-         .size = vbo_size_ladder[i],
+         .size = sizes[i],
          .flags = KGSL_MEMFLAGS_VBO,
       };
 
       if (kgsl_ioctl(fd, IOCTL_KGSL_GPUOBJ_ALLOC, &req)) {
          drm_dbg("GPUOBJ_ALLOC(VBO, size=0x%" PRIx64 ") failed: %s",
-                 vbo_size_ladder[i], strerror(errno));
+                 sizes[i], strerror(errno));
          continue;
       }
 
@@ -4419,11 +4427,26 @@ kgsl_alloc_vbo(int fd, uint32_t *out_id, uint64_t *out_base, uint64_t *out_size)
          continue;
       }
 
+      if (a725 && sizes[i] > (64ull << 30)) {
+         struct kgsl_gpuobj_alloc room = {
+            .size = A725_IMPORT_HEADROOM,
+            .flags = KGSL_MEMFLAGS_VBO,
+         };
+         if (kgsl_ioctl(fd, IOCTL_KGSL_GPUOBJ_ALLOC, &room)) {
+            if (kgsl_free_gpuobj(fd, req.id))
+               return -EIO;
+            continue;
+         }
+         if (kgsl_free_gpuobj(fd, room.id)) {
+            kgsl_free_gpuobj(fd, req.id);
+            return -EIO;
+         }
+      }
       drm_log("VBO ok: id=%u gpuaddr=0x%" PRIx64 " size=0x%" PRIx64,
-              req.id, (uint64_t)info.gpuaddr, vbo_size_ladder[i]);
+              req.id, (uint64_t)info.gpuaddr, sizes[i]);
       *out_id = req.id;
       *out_base = info.gpuaddr;
-      *out_size = vbo_size_ladder[i];
+      *out_size = sizes[i];
       return 0;
    }
 
@@ -4691,6 +4714,11 @@ kgsl_renderer_probe(int fd, struct virgl_renderer_capset_drm *capset)
       }
       g_va_slice_size = slice;
       g_va_nslices = want;
+      if (g_gpu_id == 725 && kgsl_diag_enabled())
+         kgsl_diag_log("KGSL_DIAG va-slices=%u bytes_per_slice=%" PRIu64
+                       " vbo_bytes=%" PRIu64 " import_probe_bytes=%" PRIu64,
+                       want, slice, g_va_size,
+                       (uint64_t)(g_va_size > (64ull << 30) ? A725_IMPORT_HEADROOM : 0));
       drm_log("VA slices: %u x %lluGB over VBO 0x%" PRIx64,
               g_va_nslices, (unsigned long long)(slice >> 30), g_va_size);
    }
