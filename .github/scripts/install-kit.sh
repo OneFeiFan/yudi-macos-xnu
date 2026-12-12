@@ -38,7 +38,7 @@ elif [[ "${GITHUB_ACTIONS:-}" == true ]]; then
     echo 'Missing guest networking build' >&2
     exit 1
 fi
-cp tools/installer/{yudi.py,kernel_release.py,select-kit.sh} "$dest/"
+cp tools/installer/{yudi.py,guest_pair.py,kernel_release.py,select-kit.sh} "$dest/"
 sh -n "$dest/select-kit.sh"
 cp tools/prepare-kit.py "$dest/prepare.py"
 cp tools/disk_layout.py "$dest/disk_layout.py"
@@ -48,7 +48,24 @@ cp tools/device-launch/install-kit-guest.sh "$dest/install-kit-guest.sh"
 sh -n "$dest/install-kit-guest.sh"
 sh -n "$dest/stage-kit.sh"
 cp tools/assemble-kernel.py "$dest/kernel/"
-cp tools/get-stock-kc.py "$dest/kernel/"
+cp tools/get-stock-kc.py tools/build-guest-trustcache.py "$dest/kernel/"
+# Build Apple's BSD-licensed decoder on the runner. Never ship the original KC.
+lzfse_rev=e634ca58b4821d9f3d560cdc6df5dec02ffc93fd
+decoder=$(mktemp -d)
+trap 'rm -rf -- "$decoder"' EXIT
+curl --fail --silent --show-error --location --proto '=https' --retry 3 --max-time 90 \
+    "https://codeload.github.com/lzfse/lzfse/tar.gz/$lzfse_rev" -o "$decoder/source.tar.gz"
+echo "ca98aa6644d44500e3315858daa747ce15bd06d49e3edb12a5458e5525e8ebdb  $decoder/source.tar.gz" | sha256sum -c -
+tar -xzf "$decoder/source.tar.gz" -C "$decoder"
+src="$decoder/lzfse-$lzfse_rev"
+test "$(uname -m)" = x86_64
+cc -O2 -DNDEBUG "$src"/src/*.c -o "$dest/kernel/lzfse-linux-x86_64"
+cp "$src/LICENSE" "$dest/kernel/LZFSE-LICENSE"
+# Rebuild the exact four-component guest pair in disposable storage.
+# Only public metadata and the installer recipe are included in the ZIP.
+python3 -I -B "$dest/guest_pair.py"
+test -s "$dest/guest/release/trustcache-manifest.json"
+test -z "$(find "$dest" -type f \( -name trustcache.bin -o -name 'StaticTrustCache*.bin' -o -name kc.bin \) -print -quit)"
 # Render the installer from this revision, keeping the exact signed payload.
 python3 - "$dest/guest/release" <<'PY'
 import json, sys

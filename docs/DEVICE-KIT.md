@@ -6,23 +6,32 @@
 
 ## 自动安装入口
 
-**从自己的备份重装**　已安装且持有经验证的配套开发固件时，用 `pack` 保存一份独立的私有配套包。压缩盘和配套包放在同一目录，保留文件名。例如，`mac.img.zst` 对应 `mac.img.zst.yudi-inputs.zip`。也可用 `--firmware` 显式指定该 ZIP 或原目录。重装只需给出本地盘路径，不依赖原工程位置。请把配套包与个人系统盘一起保管，不上传到公开仓库或 Actions。
+**第一次安装**　准备自己的 macOS 27.2（26B123）系统盘，下载并解压本次 Actions 的 `yudi-install-kit`。无需从能启动的旧设备导出文件。新版安装器会在电脑上自动生成 `kc.bin`、`trustcache.bin` 和 `trustcache-manifest.json`。本流程针对 Linux x86_64 或 WSL2 x86_64。Android 内核仍由独立仓库提供。
+
+直接使用下方 `install` 即可。也可以先断开平板，在安装包根目录单独准备这三个文件。这一步不读取系统盘、不连接设备，第一次需要电脑能访问 Apple CDN。
 
 ```bash
-# 在拥有匹配固件的一端只做一次。指定真实备份路径和已知的原始盘摘要。
-python3 -B yudi.py pack --disk "$disk" --firmware "$FW_DIR" --raw-sha256 "$RAW_SHA256" --offline
-# 在新目录使用同一版本安装包。下面只读检查平板，不启动或安装。
-python3 -B yudi.py plan --disk "$disk" --offline --network-dns auto
+python3 -B yudi.py inputs
+# 看到 YUDI_INPUTS_READY 后，可在同一状态目录断网复用
+python3 -B yudi.py inputs --offline
 ```
 
-配套包只含这一版的 KC、已有的开发固件及其清单、版本元数据，不收集 keystore、应用签名密钥或账号信息。用本地原始 KC 离线装配也可以生成配套包。安装时检查四个访客文件、整套载荷、内核和输入摘要。没有旧工作区的用户可携带自己的匹配配套包首次安装。**仅有系统盘和公共 ZIP 时，仍缺合法配套的开发固件。**
+首次合计只请求约 23.6 MB 的原厂 KC 和静态缓存。安装器只接受指定范围，服务器返回整包时会停止。公开安装包提供本次 4 个签名组件的清单和 Actions 预期摘要，不含 Apple 原始数据或私钥。与公开清单不符时停止，不能拿只有 4 条记录的 `guest-metal.trustcache` 代替完整文件。
+
+**已经有配套包**　可以沿用旧版本的 `--firmware` 目录或 ZIP。安装器优先选择明确指定的输入，然后检查与系统盘同名的 `.yudi-inputs.zip` 和同级 `firmware/`。已有文件出错时会停止，避免静默更换。旧设备更新启动器时请使用原来配套的文件，见下方 `reuse`。在新状态目录做全新安装时，系统盘旁不要混放其他版本的配套包。
+
+```bash
+# 可选。把当前版本配套包保存在本机，输出文件不得已存在
+disk="$HOME/yudi-inputs/mac.img.zst"
+python3 -B yudi.py pack --disk "$disk" --offline
+```
 
 **适用范围**　小米 Pad 6 Max 14（yudi），已匹配 Android 5.10.272 FKI，已启用 root，ADB 已授权。请先读[设备和备份要求](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/INSTALL.md)。设备解锁可能清除数据。安装器不刷 Android 分区、不卸载已有应用、不切默认工作盘、不自动重启。这里的自动流程从已有合法输入开始。
 
 1. 在 Linux 或 WSL2 的 Linux 目录解压 [Build yudi installation kit](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/install-kit.yml) 成功任务的 **yudi-install-kit**。也可以用已登录的 GitHub CLI 和仓库中的 [get-yudi-kit.py](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/tools/get-yudi-kit.py) 自动下载。执行 `python3 -B get-yudi-kit.py` 后进入 `yudi-kit`。脚本按分支选择成功构建，核对来源、运行号、GitHub ZIP 摘要、逐文件清单和提交号。可用 `--run` 固定版本。复刻者指定自己的 `--repo 所有者/仓库 --branch 分支名`。只运行自己信任的构建。
 2. 使用更新过的 Python 3.10 以上版本、ADB 和 GNU coreutils。首次安装 Anland 还需 JDK 与 apksigner。Ubuntu 可用 `sudo apt install python3 adb zstd default-jdk-headless apksigner`。WSL 优先使用 Windows 的 adb.exe，用环境变量 ADB 可指定另一份可执行文件。ADB 同时连接手机和平板时只自动选中唯一的 `device:yudi`。连接多台 yudi 时传入 `--serial`。所有命令在解压根目录执行。
-3. 准备本地 raw、zstd 或 gzip 系统盘。没有私有配套包时，在它旁边的 `firmware/` 目录放当前构建配套的个人开发固件 `trustcache.bin` 和 `trustcache-manifest.json`。可用 `--firmware 目录` 指到其他位置。**这两项须由自己的开发环境提供或已封装在私有配套包内。** 程序校验摘要及四个访客文件是否配套，缺失或不匹配时在传盘前停止。公共包没有个人固件、Apple 系统盘、签名密钥或可直接刷的 Android boot。
-4. 原始 Apple KC 可放在同一固件目录的 `kc27-original.bin`，或提供与 CI 完全相同的最终 `kc.bin`。两者都没有时，安装命令只分段请求对应的原厂 KC 和校验工具，拒绝整包下载。传入 `--offline` 后禁止网络获取。压缩备份另需电脑空间用于解压，平板需容纳独立工作盘并保留 2 GiB 以上余量。
+3. 准备本地 raw、zstd 或 gzip 格式的 26B123 系统盘。首次安装使用与安装包匹配的兼容系统盘。压缩备份需在电脑留足解压空间，平板需容纳独立工作盘并保留 2 GiB 以上余量。
+4. `inputs`、`plan`、`install` 和 `stage` 等命令共用同一 `--state`。已在电脑生成配套文件后可以添加 `--offline`。未准备这些文件时省略它。完全离线的另一台机器可带上 `pack` 保存的 ZIP。
 
 ```bash
 disk="$HOME/yudi-inputs/mac.img.zst"
@@ -31,7 +40,7 @@ python3 -B yudi.py plan --disk "$disk"
 python3 -B yudi.py install --disk "$disk"
 ```
 
-`plan` 只读检查安装包、私有输入、设备、内核版本、关键接口、可用空间和 Anland 包名。它不验证外部厂商驱动 ABI 或桌面。需要完全不连接设备时，`python3 -B yudi.py offline --disk "$disk"` 会在电脑上完成解压、识别 APFS、校验 KC、模拟绑定和 Magisk 配置检查。它不生成可误装的虚拟版本。
+`plan` 在电脑核对访客输入，缺少系统静态缓存时会按需取回这一小段数据。它只读检查设备、内核版本、关键接口、可用空间和 Anland 包名。它不验证外部厂商驱动 ABI 或桌面。需要完全不连接设备时，`python3 -B yudi.py offline --disk "$disk"` 会在电脑上完成解压、识别 APFS、校验 KC、模拟绑定和 Magisk 配置检查。它不生成可误装的虚拟版本。
 
 `install` 自动选择已启用的客户端。两个版本并存时优先使用实际拥有 SurfaceView 的包，后续沿用保存的选择。都未显示时优先使用已经过实机验证的 yudisafefence 版。可用 `--consumer` 指定已安装的包名。缺少客户端时在电脑本地生成长期密钥、签名、验签，再用 adb 安装。它会校验本地盘和上传副本的一致性，生成独立目录、绑定磁盘、暂存、安装访客组件、等待回执、启动，并同时核对共享帧数据和显示桥状态。看到 `YUDI_SHARED_FRAME` 后请确认 Finder 可以交互。不要把一帧成功当作完整桌面验收。也可用 `--no-start` 暂停在访客安装完成处。
 
@@ -125,19 +134,12 @@ read -r inode bytes < <("${dev[@]}" shell "stat -c '%i %s' $disk" | tr -d '\r')
 
 ### 3. 装配与绑定
 
-如果没有原始 KC，在 Linux x86_64 或 WSL2 x86_64 中先执行下列可选步骤。下载器使用锁定版本的 [DroidVM 脚本](https://github.com/Droid-VM/macOS-DroidVM/tree/524d27bf57ae92375aa39e3a81e11727c08973ff/scripts) 和 [ipsw 工具](https://github.com/blacktop/ipsw/releases/tag/v3.1.749)。只向 Apple 请求固件目录、构建清单和对应机型的 KernelCache 成员。服务器不支持分段读取时会停止。已有系统盘或 KC 的用户无需重新下载镜像。
+在同一状态目录生成或复用本机配套文件。输入由[锁定版本的 DroidVM 清单工具](https://github.com/Droid-VM/macOS-DroidVM/tree/524d27bf57ae92375aa39e3a81e11727c08973ff/scripts)确定。安装器按 26B123 的 vma2macosap 清单核对两个原厂成员的 SHA-384，并使用 Actions 随包构建的 [Apple LZFSE 解码器](https://github.com/lzfse/lzfse/tree/e634ca58b4821d9f3d560cdc6df5dec02ffc93fd) 解包 KC。解包后核对原厂摘要、8 个驱动和最终 KC 摘要。用户也可通过 `--stock-kc` 提供对应的未压缩原厂 KC。
 
 ```bash
-STOCK_KC="$work/kc27-original.bin"
-python3 -B kernel/get-stock-kc.py --fetch "$STOCK_KC"
-```
-
-使用自己合法取得的 macOS 27.2 26B123 vma2 原始、已解包的 KernelCache。已有缓存时用下面的命令离线校验，工具不会访问网络。没有原始 KC 时可选用本节的分段获取命令。系统盘本身无法替代它。装配工具只会生成新文件，校验 8 个驱动、原厂代码度量和云端 KC 摘要。使用已经为本次访客版本准备好的开发环境文件 `trustcache.bin` 与 `trustcache-manifest.json`，放入空的私有固件目录。固件与应用签名材料均不随公共包分发。
-
-```bash
-: "${STOCK_KC:?}" "${FW_DIR:?}"
-python3 -B kernel/get-stock-kc.py "$STOCK_KC"
-python3 -B kernel/assemble-kernel.py "$STOCK_KC" "$FW_DIR/kc.bin"
+python3 -B yudi.py inputs --state "$work/inputs" > "$work/inputs.log"
+FW_DIR=$(sed -n 's/^YUDI_INPUTS_READY //p' "$work/inputs.log")
+test -n "$FW_DIR" && test -d "$FW_DIR" || exit 1
 python3 -B prepare.py --firmware "$FW_DIR" --disk "$disk" \
   --disk-inode "$inode" --disk-bytes "$bytes" \
   --disk-image "$work/disk.img" \

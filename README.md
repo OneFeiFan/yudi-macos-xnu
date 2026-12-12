@@ -12,7 +12,7 @@
 
 **平板上已有能运行的工作盘**　[复用已传的工作盘](docs/DEVICE-KIT.md#更新启动器或联网组件沿用已传的工作盘)时，只要访客图形载荷和配套固件相同，就可直接更新启动器和联网组件，无需再传系统盘。
 
-**已有自己的系统盘和配套开发固件**　新版安装包提供 [自动安装入口](docs/DEVICE-KIT.md#自动安装入口)。先运行 `python3 -B yudi.py plan --disk 本地盘路径`。首次安装用 `install` 一次完成传盘和访客安装。下载器不会下载完整 Apple 镜像。Android boot 由[内核项目](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases)独立发布。配套固件可用 `pack` 在本机私下保存，重装时随盘自动识别。全新设备仍需验收。
+**首次安装**　准备 macOS 27.2（26B123）系统盘和[配套 Android 内核](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases)。在新版安装包目录运行 `python3 -B yudi.py inputs` 即可自动准备访客 KC、完整缓存和清单。首次只下载约 23.6 MB 原厂成员，不需要从旧设备导出配套文件。也可直接使用[自动安装入口](docs/DEVICE-KIT.md#自动安装入口)，由安装器按需准备。新生成的配套文件还需单独验证首次启动。
 
 **优先[下载 GitHub Actions 安装包](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/install-kit.yml)**。选择成功的构建，下载页面底部的 `yudi-install-kit`，按[免编译安装说明](docs/DEVICE-KIT.md)准备本机输入。有冷备份可以完全跳过系统镜像下载。安装包不包含系统盘、Android boot、设备签名密钥或访客的私人固件。云端构建通过和整机首次安装通过分别记录。
 
