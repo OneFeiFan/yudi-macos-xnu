@@ -158,7 +158,7 @@ int main(void) {
 enum { MAX_CLIENTS=4, MAX_FENCES=4, YUDI_SURFACE_PROBE_OP=32,
        DRM_COMMAND_BASE=64, DRM_VIRTGPU_RESOURCE_CREATE_BLOB=1 };
 static struct { int used, alias_pages, completion_lost; } clients[MAX_CLIENTS];
-static struct fence { int used, terminal; uint32_t client; } fences[MAX_FENCES];
+static struct fence { int used, terminal; uint32_t client; uint64_t vid; } fences[MAX_FENCES];
 static pthread_mutex_t fence_lk = PTHREAD_MUTEX_INITIALIZER;
 static int verbose, socket_mode, verify_fki_pages, virgl_renderer_yudi_enable_alias_pages;
 static uint8_t *expected;
@@ -168,8 +168,23 @@ static int rc;
 #define drop_client(c) (0)
 #define do_unmap(c,h) (0)
 #define allocation_pressure_hint() (7)
-#define virgl_renderer_poll() ((void)0)
-#define virgl_renderer_yudi_context_faulted(c) (0)
+static int faulted, create_error, immediate;
+static uint64_t last_id, next_fence_generation = UINT64_C(1) << 32;
+#define virgl_renderer_yudi_context_faulted(c) faulted
+#define VIRTGPU_EXECBUF_FENCE_FD_IN 1
+#define VIRTGPU_EXECBUF_FENCE_FD_OUT 2
+struct drm_virtgpu_execbuffer {
+    uint32_t flags, size, command, ring_idx, num_in_syncobjs, num_out_syncobjs;
+    int fence_fd;
+};
+#define virgl_renderer_submit_cmd(p, client, size) (0)
+''' + section(host, 'static void cb_context_fence(', 'static uint8_t *payload_of(') + r'''
+static int virgl_renderer_context_create_fence(int c, int flags, uint32_t ring, uint64_t id) {
+    last_id = id;
+    if (immediate) cb_context_fence(NULL, c, ring, id);
+    return create_error;
+}
+''' + section(host, 'static int do_execbuffer(', 'static int do_context_init(') + r'''
 static int do_ioctl(unsigned c, unsigned cmd, uint8_t *pl, unsigned len) {
     assert(c == 1 && cmd == 65 && pl == expected && len == 4 && pl[3] == 42);
     pl[0] = 33;
@@ -215,6 +230,31 @@ int main(void) {
     h->payload_len = 4;
     assert(serve(frame, n+3, &fd) == n && fd == -1 && h->status == -EINVAL);
     assert(buf[0] == 789 && !h->payload_len && !h->arg0);
+    struct drm_virtgpu_execbuffer req = {.flags=2, .size=4, .command=4, .ring_idx=1};
+    assert(!do_execbuffer(1, (void *)&req, sizeof(req)));
+    const uint64_t stale = last_id;
+    *h = (struct xnudrm_hdr){.magic=XNUDRM_MAGIC, .client=1, .op=XNUDRM_FENCE_CLOSE,
+                             .arg0=req.fence_fd};
+    assert(serve(frame, n, &fd) == n && !h->status);
+    assert(!do_execbuffer(1, (void *)&req, sizeof(req)));
+    assert(req.fence_fd == h->arg0 && stale != last_id && last_id > UINT32_MAX);
+    h->op = XNUDRM_FENCE_WAIT;
+    cb_context_fence(NULL, 1, 1, stale);
+    cb_context_fence(NULL, 2, 1, last_id);
+    assert(serve(frame, n, &fd) == n && h->status == -XNUDRM_ETIME);
+    cb_context_fence(NULL, 1, 1, last_id);
+    assert(serve(frame, n, &fd) == n && !h->status);
+    faulted = 1;
+    assert(serve(frame, n, &fd) == n && h->status == -EIO);
+    faulted = 0;
+    immediate = 1;
+    assert(!do_execbuffer(1, (void *)&req, sizeof(req)) && req.fence_fd != h->arg0);
+    h->arg0 = req.fence_fd;
+    assert(serve(frame, n, &fd) == n && !h->status);
+    immediate = 0;
+    create_error = -ENOMEM;
+    assert(do_execbuffer(1, (void *)&req, sizeof(req)) == -EIO);
+    assert(serve(frame, n, &fd) == n && h->status == -EIO);
     assert(serve(frame, 3, &fd) == n && !buf[0] && h->status == -EINVAL);
 }
 ''')

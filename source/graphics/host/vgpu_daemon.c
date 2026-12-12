@@ -101,7 +101,7 @@ static struct res resv[MAX_RES];
 static struct map maps[MAX_MAPS];
 static struct fence fences[MAX_FENCES];
 static uint32_t next_handle = 1;
-static uint64_t next_fence_id = 1;
+static uint64_t next_fence_generation = 1;
 static int verbose;
 static int hc = -1;	/* /dev/xnu-hostcall */
 static int verify_fki_pages;
@@ -148,13 +148,10 @@ static void cb_context_fence(void *cookie, uint32_t ctx_id, uint32_t ring_idx,
 			     uint64_t fence_id)
 {
 	(void)cookie; (void)ring_idx;
+	struct fence *f = &fences[fence_id % MAX_FENCES];
 	pthread_mutex_lock(&fence_lk);
-	for (uint32_t i = 1; i < MAX_FENCES; i++) {
-		if (fences[i].used && fences[i].client == ctx_id && fences[i].vid == fence_id) {
-			fences[i].terminal = true;
-			break;
-		}
-	}
+	if (f->used && f->client == ctx_id && f->vid == fence_id)
+		f->terminal = true;
 	pthread_mutex_unlock(&fence_lk);
 }
 
@@ -174,6 +171,9 @@ static int renderer_init(void)
 		.version = VIRGL_RENDERER_CALLBACKS_VERSION,
 		.write_context_fence = cb_context_fence,
 	};
+	/* Only DRM contexts are accepted. They retire via the callback
+	 * above. Polling the renderer would walk every context for a no-op.
+	 */
 	int flags = VIRGL_RENDERER_NO_VIRGL | VIRGL_RENDERER_DRM |
 		    VIRGL_RENDERER_ASYNC_FENCE_CB | VIRGL_RENDERER_THREAD_SYNC |
 		    VIRGL_RENDERER_USE_EXTERNAL_BLOB;
@@ -365,7 +365,10 @@ static int do_execbuffer(uint32_t client, uint8_t *p, uint32_t plen)
 			pthread_mutex_unlock(&fence_lk);
 			return -EMFILE;
 		}
-		fid = next_fence_id++;
+		/* The opaque 64-bit ID carries the slot and a generation. Late
+		 * callbacks cannot signal a new occupant of the same guest slot.
+		 */
+		fid = next_fence_generation++ * MAX_FENCES + (uint32_t)slot;
 		fences[slot] = (struct fence){ .used = 1, .client = client, .vid = fid };
 		pthread_mutex_unlock(&fence_lk);
 	}
@@ -791,7 +794,6 @@ static size_t serve(uint8_t *frame, size_t inlen, int *out_fd)
 			break;
 		}
 
-		virgl_renderer_poll();
 		pthread_mutex_lock(&fence_lk);
 		const bool terminal = f->terminal;
 		pthread_mutex_unlock(&fence_lk);
@@ -912,7 +914,6 @@ static int run_socket(const char *path)
 			perror("poll");
 			return 1;
 		}
-		virgl_renderer_poll();
 		int npolled = np;	/* only these have valid revents */
 		int drop[64] = { 0 };
 		if (pf[0].revents & POLLIN && nconns < 64) {
