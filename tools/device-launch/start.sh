@@ -1,20 +1,17 @@
 #!/system/bin/sh
 set -eu
-s=${YUDI_STATE_DIR:-/data/local/tmp/xnu-native-e2e-test}
-r=$s/visible-ab
-c=/data/local/chroots/debian-arm64/rootfs
-repair=/data/local/tmp/yudi-redeploy-20261207/github-47723555518
-runtime_dir=${YUDI_RUNTIME_DIR:-}
-modules_dir=${YUDI_MODULES_DIR:-/data/local/tmp/yudi-redeploy-20261207}
+# The verified release wrapper always binds these paths together.
 here=$(cd "$(dirname "$0")" && pwd)
-# A release directory carries the startup helpers beside this script; the
-# temporary deploy path stays the fallback for the historical layout.
-if [ -f "$here/run-startup-worker.sh" ]; then repair=$here; fi
-# A release directory also carries the runtime bundle itself (bin/ and lib/),
-# so start.sh runs without a chroot there unless YUDI_RUNTIME_DIR says otherwise.
-if [ -z "$runtime_dir" ] && [ -x "$here/bin/vgpu-daemon-m2v-fence" ] && [ -d "$here/lib" ]; then
-    runtime_dir=$here
-fi
+repair=$here
+runtime_dir=$here
+modules_dir=$here/modules
+s=${YUDI_STATE_DIR:?missing bound state directory}
+test "$s" = "${YUDI_WORK_DISK:?missing bound work disk}.yudi" || exit 2
+r=$s/visible-ab
+case "${YUDI_RECOVERED_NETWORK:-0}" in
+    0) ;;
+    *) echo 'The kit uses an externally configured xnu0. Legacy network helpers are unavailable.' >&2; exit 2 ;;
+esac
 tag=${1:-zero-diag-launcher-$(cut -c1-8 /proc/sys/kernel/random/boot_id)-$(cut -d' ' -f1 /proc/uptime | tr -d '.')}
 mode=${2:-observe}
 consumer=${YUDI_CONSUMER:-com.anland.consumer}
@@ -24,7 +21,7 @@ case "$consumer" in
 esac
 case "$tag" in zero-diag-[a-z]*) : ;; *) printf '%s\n' 'STARTUP_FAILED invalid session tag' >&2; exit 2 ;; esac
 case "$tag" in *[!a-zA-Z0-9_-]*) printf '%s\n' 'STARTUP_FAILED invalid tag characters' >&2; exit 2 ;; esac
-case "$mode" in observe|stop-on-gpu) : ;; *) printf '%s\n' 'STARTUP_FAILED invalid observation mode' >&2; exit 2 ;; esac
+case "$mode" in observe) : ;; *) printf '%s\n' 'STARTUP_FAILED invalid observation mode' >&2; exit 2 ;; esac
 mkdir -p "$s" "$r"
 base=$r/$tag
 test ! -e "$base.launcher.status" || { printf '%s\n' 'STARTUP_FAILED session tag already used' >&2; exit 2; }
@@ -75,11 +72,7 @@ launch() {
 start_host() {
     stage=host
     record "event=host_start order=$1"
-    if [ -n "$runtime_dir" ]; then
-        launch host "$base.host.log" sh "$here/host-runtime.sh" "$runtime_dir" host
-    else
-        launch host "$base.host.log" sh "$repair/host.sh" host
-    fi
+    launch host "$base.host.log" sh "$here/host-runtime.sh" "$runtime_dir" host
     hp=$(cat "$base.host.pid")
     if [ "$1" = before_insmod ]; then early_host=$hp; fi
     for tick in $(seq 1 300); do
@@ -104,18 +97,11 @@ if [ ! -d /sys/module/yudi_scanout ]; then
     insmod "$modules_dir/yudi_scanout.ko" || fail 'display module yudi_scanout failed to load'
 fi
 require 'page-group provider is unavailable' test -r /sys/module/yudi_dma16/parameters/pressure_epoch
-if [ -n "$runtime_dir" ]; then
-    require 'runtime directory is missing' test -d "$runtime_dir"
-    require 'runtime host executable is missing' test -x "$runtime_dir/bin/vgpu-daemon-m2v-fence"
-    require 'runtime bridge executable is missing' test -x "$runtime_dir/bin/display-bridge"
-    require 'runtime host launcher is missing' test -x "$here/host-runtime.sh"
-    require 'runtime bridge launcher is missing' test -x "$here/bridge-runtime.sh"
-else
-    require 'renderer checksum mismatch' test "$(toybox sha256sum "$c/tmp/yudi-github-20261207/libvirglrenderer.so.1" | cut -d ' ' -f 1)" = b6b2f16f0e032c475c146cf4eb140992b664191de2d3f4d81d7c6a3cb32d4c59
-    require 'host executable is missing' test -x "$c/tmp/yudi-github-20261207/vgpu-daemon-m2v-fence"
-    require 'host checksum mismatch' test "$(toybox sha256sum "$c/tmp/yudi-github-20261207/vgpu-daemon-m2v-fence" | cut -d ' ' -f 1)" = f0c3d8691955b4b3cb96e215ba704bc1034c4dbaaccbb6d8756450ff657cc1a2
-    require 'display bridge is missing' test -x "$c/tmp/yudi-github-20261207/display-bridge"
-fi
+require 'runtime directory is missing' test -d "$runtime_dir"
+require 'runtime host executable is missing' test -x "$runtime_dir/bin/vgpu-daemon-m2v-fence"
+require 'runtime bridge executable is missing' test -x "$runtime_dir/bin/display-bridge"
+require 'runtime host launcher is missing' test -x "$here/host-runtime.sh"
+require 'runtime bridge launcher is missing' test -x "$here/bridge-runtime.sh"
 record "event=disk_identity value=$(stat -c '%i,%s,%Y' "${YUDI_WORK_DISK:?missing bound disk}")"
 stage=consumer
 record event=stage_start
@@ -131,10 +117,6 @@ for i in $(seq 1 80); do
     sleep .25
 done
 surface_ready || fail 'consumer framebuffer did not become ready'
-if [ -z "$runtime_dir" ] && test -S "$c/tmp/yudi-scanout-lease/scanout.sock"; then
-    if ps -A | grep -E 'mac-anland-desk|vgpu-daemon-lea' | grep -v grep; then fail 'legacy scanout process remains'; fi
-    rm -f "$c/tmp/yudi-scanout-lease/scanout.sock"
-fi
 stage=trace
 record event=stage_start
 trace=/sys/kernel/tracing/instances/$tag
@@ -167,9 +149,8 @@ record event=capture_ready
 launch pool "$base.pool.log" sh "$repair/pool-watch.sh" "$tag" "$trace"
 # Built-in FKI publishes hostcall independently of xnu.ko. Let KGSL reserve
 # its VA and the daemon open that channel before WindowServer can request
-# Metal. The legacy chroot needs xnufb, and some hosts register hostcall only
-# during insmod, so neither can wait for the daemon here.
-if [ -n "$runtime_dir" ] && [ -r /sys/class/misc/xnu-hostcall/dev ]; then
+# Metal. Some hosts register hostcall only during insmod.
+if [ -r /sys/class/misc/xnu-hostcall/dev ]; then
     start_host before_insmod
 fi
 stage=insmod
@@ -186,15 +167,7 @@ if [ "$host_ready" -eq 0 ]; then start_host after_insmod; fi
 require 'host exited before bridge startup' kill -0 "$hp"
 stage=bridge
 record event=stage_start
-if [ -n "$runtime_dir" ]; then
-    launch bridge "$base.bridge.log" sh "$here/bridge-runtime.sh" "$runtime_dir" "$tag"
-else
-    launch bridge "$base.bridge.log" sh "$repair/bridge.sh" "$tag"
-fi
-stage=network
-case "${YUDI_RECOVERED_NETWORK:-1}" in
-    1) launch net "$base.net.log" sh "$repair/start-network.sh" ;;
-esac
+launch bridge "$base.bridge.log" sh "$here/bridge-runtime.sh" "$runtime_dir" "$tag"
 stage=ready
 record event=launcher_ready
 cat "$base.start" "$base.host.pid" "$base.bridge.pid"

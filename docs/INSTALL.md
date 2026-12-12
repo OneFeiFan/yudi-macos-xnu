@@ -1,6 +1,6 @@
 # 在小米 Pad 6 Max 上安装与启动
 
-> **首次安装前请读**　[独立盘的登录问题](CI-20261212.md#独立盘首次启动)尚未解决。请为候选版准备独立工作盘，保留能启动的原有配置。早期 `pre.1` 的 boot 缺少[新版模块所需的磁盘同步接口](KERNEL.md#新增的磁盘同步接口)。
+> **首次安装前请读**　包含 0030 的访客内核已通过[冷备份恢复与桌面验收](CI-20261212.md#独立盘首次启动)。请为候选版准备独立工作盘，保留能启动的原有配置。早期 `pre.1` 的 boot 缺少[新版模块所需的磁盘同步接口](KERNEL.md#新增的磁盘同步接口)。
 
 **当前候选的首选入口**是 [GitHub Actions 安装包](DEVICE-KIT.md)。先阅读本页的机型、容量、内核和备份要求。下载完整安装包后，按包内 README 绑定独立工作盘。下方分组件表和独立宿主归档适合排障，单独解压宿主归档不能启动新设备。
 
@@ -108,7 +108,7 @@
    adb install anland-signed.apk
    ```
 2. 使用安装包里的 `components/yudi-macos-magisk.zip`。在已准备好 root 与 Magisk 的设备中打开 Magisk，进入「模块」，选择「从本地安装」并选中该 ZIP。按照 Magisk 的提示重启 Android。 [Magisk 模块指南](https://topjohnwu.github.io/Magisk/guides.html#magisk-modules)
-3. 按 [Magisk 接入步骤](MAGISK.md) 将匹配启动器放进版本目录、生成 `active.conf` 并核对摘要。
+3. 先在独立工作盘验收，再按 [Magisk 接入步骤](MAGISK.md) 选择已暂存的版本并核对摘要。
 4. 打开 Anland，使显示界面和 Surface 就绪，再到 Magisk 的 `Yudi macOS Launcher` 卡片点「操作」。首启时核对 Anland 是否出现 macOS 登录界面，以及 Android 侧 `/sys/module/xnu` 是否存在。Action 的实机端到端接入尚待验收，项目基线使用已配好的设备启动器。
 
 ### 首次登录和解锁

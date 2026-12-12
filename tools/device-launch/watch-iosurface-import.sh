@@ -1,11 +1,11 @@
 #!/system/bin/sh
 set -eu
 set -o pipefail
-s=${YUDI_STATE_DIR:-/data/local/tmp/xnu-native-e2e-test}
+s=${YUDI_STATE_DIR:?missing bound state directory}
 r=$s/visible-ab
 tag=$1
 trace=$2
-mode=$3
+test "$3" = observe || exit 2
 seconds=${4:-600}
 start=$(cat "$r/$tag.start")
 marker="YUDI_STARTUP_CAPTURE_READY $tag"
@@ -25,22 +25,15 @@ while IFS= read -r line; do
                 cp "$trace/trace" "$r/$tag.trace-fault"
                 cat /sys/module/yudi_dma16/parameters/pool_stats > "$r/$tag.pool-at-fault"
             fi
-            if test "$mode" = stop-on-gpu; then
-                stop_code=0
-                sh "$r/stop-iosurface-import.sh" "$tag" xnu-iosurface.ko || stop_code=$?
-                printf 'WATCH_STOP_EXIT exit_code=%s\n' "$stop_code"
-                exit "$stop_code"
-            fi
             ;;
         *'Denying core dump for pid '*' (WindowServer)'*|*'Kernel panic'*|*'XNU panic'*)
             test ! -f "$r/$tag.trace-exit" || exit
             cp "$trace/trace" "$r/$tag.trace-exit"
             cat /sys/module/yudi_dma16/parameters/pool_stats > "$r/$tag.pool-at-exit"
             printf '%s\n' "$line" > "$r/$tag.exit-trigger"
-            stop_code=0
-            sh "$r/stop-iosurface-import.sh" "$tag" xnu-iosurface.ko || stop_code=$?
-            printf 'WATCH_STOP_EXIT exit_code=%s\n' "$stop_code"
-            exit "$stop_code"
+            # Observation must leave the session and the first fault intact.
+            printf 'WATCH_EXIT_CAPTURED session=%s\n' "$tag"
+            exit 0
             ;;
     esac
 done

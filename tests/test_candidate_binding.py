@@ -80,6 +80,13 @@ class Binding(unittest.TestCase):
         self.assertIn('input_in="$s/input"', probe)
         self.assertIn('"$E/input"', (self.root / 'bridge-runtime.sh').read_text())
         self.assertIn('"$repair/pool-watch.sh"', (self.root / 'start-main.sh').read_text())
+        self.assertFalse((self.root / 'start-network.sh').exists())
+        for script in ('start-main.sh', 'bridge-runtime.sh', 'watch-iosurface-import.sh'):
+            text = (self.root / script).read_text()
+            for private in ('/data/local/chroots', 'xnu-native-e2e-test', 'yudi-redeploy-',
+                            'stop-iosurface-import.sh', 'start-network.sh'):
+                self.assertNotIn(private, text)
+        self.assertIn('WATCH_EXIT_CAPTURED', (self.root / 'watch-iosurface-import.sh').read_text())
         self.assertIn('hostdisk="$s/yudi-payload.img" hostdisk_rw=0', probe)
         self.assertIn("yudi-shared-copy-only=1", probe)
         self.assertIn("export VIRGL_FKI_VIDEO_GROUP_FIRST=0", launcher.read_text())
