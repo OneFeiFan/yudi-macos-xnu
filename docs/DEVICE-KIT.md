@@ -29,7 +29,7 @@ cat REVISIONS.json
 
 [Android 内核要求](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/KERNEL.md)包含设备固件和备份步骤。Android boot 不在本包内。必须匹配 5.10.272 FKI 并导出 fki_file_sync，单看版本号不足以判断兼容性。既有预发布 boot 没有这个接口时应停下，不要强制加载模块。已运行的环境先保留原盘、工作盘、配套 keystore、整个 release 和 active.conf。
 
-已有 zstd 冷备份时完全跳过 Tart 下载。确保电脑和设备各自都有足够容纳新工作盘的空闲空间。下例备份的原始大小为 50,000,000,000 字节。对应的两个摘要从制作备份时的记录取得。若已经有验证过的独立 raw 副本，从传输步骤开始。
+已有 zstd 冷备份时完全跳过 Tart 下载。确保电脑和设备各自都有足够容纳新工作盘的空闲空间。下例备份的原始大小为 50,000,000,000 字节。对应的两个摘要从制作备份时的记录取得。若已经有验证过的独立 raw 副本，先设定 `work` 为其所在目录，文件名用 `disk.img`，设置 `ANDROID_SERIAL` 和 `RAW_SHA256`，从识别卷标识开始。
 
 ```bash
 set -euo pipefail
@@ -45,6 +45,10 @@ mv "$work/disk.partial" "$work/disk.img"
 在同一终端执行。选一个还不存在的设备目录，不要使用原盘、硬链接或软链接。ADB 同时连接多台设备时始终指定序列号。
 
 ```bash
+set -euo pipefail
+umask 077
+: "${work:?}" "${ANDROID_SERIAL:?}" "${RAW_SHA256:?}"
+python3 -B disk_layout.py "$work/disk.img"
 dev=(adb -s "$ANDROID_SERIAL")
 dir=/data/local/tmp/yudi-work-01
 disk=$dir/work.img
@@ -60,15 +64,17 @@ read -r inode bytes < <("${dev[@]}" shell "stat -c '%i %s' $disk" | tr -d '\r')
 使用自己合法取得的 macOS 27.2 26B123 vma2 原始、已解包的 KernelCache。已有缓存时检查 `kernel/kernel.json` 的 stock_sha256 即可，缺少时见 [DroidVM 的输入说明](https://github.com/Droid-VM/macOS-DroidVM/tree/524d27bf57ae92375aa39e3a81e11727c08973ff)。只需要此成员。系统盘本身无法替代它。装配工具只会生成新文件，校验 8 个驱动、原厂代码度量和云端 KC 摘要。使用已经为本次访客版本准备好的开发环境文件 `trustcache.bin` 与 `trustcache-manifest.json`，放入空的私有固件目录。固件与应用签名材料均不随公共包分发。
 
 ```bash
-: "${STOCK_KC:?}" "${FW_DIR:?}" "${ROOT_UUID:?}" "${BOOT_UUID:?}"
+: "${STOCK_KC:?}" "${FW_DIR:?}"
 python3 -B kernel/assemble-kernel.py "$STOCK_KC" "$FW_DIR/kc.bin"
 python3 -B prepare.py --firmware "$FW_DIR" --disk "$disk" \
   --disk-inode "$inode" --disk-bytes "$bytes" \
-  --root-uuid "$ROOT_UUID" --boot-uuid "$BOOT_UUID" \
+  --disk-image "$work/disk.img" \
   --consumer com.anland.consumer --output "$work/prepared"
 ```
 
-卷 UUID 取自自己这份盘的制作记录。Preboot 和 Boot 不同的盘另传 `--preboot-uuid`。已装早期客户端时可选 `--consumer com.anland.consumer.yudisafefence`。工作盘重新复制后需要按新的 inode 绑定。文件不匹配请核对对应的构建号，勿手工改校验值。
+`--disk-image` 指向本次传输用的电脑端 raw 文件。`--disk` 是平板上的独立工作盘路径。工具只读 GPT、APFS 检查点和卷元数据，不挂载镜像。它按 System 卷和配对的 Data 卷组识别启动编号，不检查系统文件是否齐全。必须先确认电脑和设备文件的 SHA-256 相同，文件大小相同不足以确认来源。
+
+自动识别适用于本项目的单个 Apple_APFS 分区、4 KiB 容器块、单层容器对象映射和唯一 System/Data 卷组。备份没有配套 UUID 清单时可以直接使用上面的命令。其他布局请用制盘工具记录的 `--root-uuid` 和 `--boot-uuid` 替换 `--disk-image`。若 Preboot 下的启动目录名与卷组编号不同，手工模式另传 `--preboot-uuid`。遇到校验错误先检查镜像完整性。已装早期客户端时可选 `--consumer com.anland.consumer.yudisafefence`。工作盘重新复制后需要按新的 inode 绑定。
 
 ## 4. 暂存，保留现有启动选择
 

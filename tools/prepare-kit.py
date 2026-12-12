@@ -91,6 +91,17 @@ def prepare(args):
         print('FKI modules and guest build metadata verified')
         if args.check:
             return
+        if args.disk_image:
+            if any((args.root_uuid, args.boot_uuid, args.preboot_uuid)):
+                raise ValueError('Choose --disk-image or explicit UUIDs, not both')
+            # Keep the verified kit free of generated __pycache__ files.
+            sys.dont_write_bytecode = True
+            from disk_layout import read_layout
+            layout = read_layout(args.disk_image, args.disk_bytes)
+            args.root_uuid = layout['root_uuid']
+            args.boot_uuid = layout['boot_uuid']
+            args.preboot_uuid = layout['preboot_uuid']
+            print('Matched a single System/Data volume group in the local image')
         for key in ('output', 'firmware', 'disk', 'disk_inode', 'disk_bytes', 'root_uuid', 'boot_uuid'):
             if not getattr(args, key):
                 raise ValueError('Missing --' + key.replace('_', '-'))
@@ -139,6 +150,7 @@ if __name__ == '__main__':
     p.add_argument('--disk')
     p.add_argument('--disk-inode', type=int)
     p.add_argument('--disk-bytes', type=int)
+    p.add_argument('--disk-image', type=Path, help='Read volume IDs from the same offline raw image transferred to Android')
     p.add_argument('--root-uuid')
     p.add_argument('--boot-uuid')
     p.add_argument('--preboot-uuid')
