@@ -1,8 +1,8 @@
 # Yudi macOS 开发预览
 
-在小米 Pad 6 Max 14（`yudi`）上运行 macOS 27.2。已配置好的实机曾完成 Safari、多窗口、4K 视频和锁屏解锁组合测试。宿主图形守护进程已从公开源码重建并在平板启动。12 月 7 日使用 GitHub 构建的宿主和访客图形包部署到恢复工作盘，启动到了 loginwindow。WindowServer 拒载插件，首故障已定位为临时启动探针覆盖通用启动器的默认参数，漏传自编 XNU 开发补丁所需的 `amfi_get_out_of_my_way=1`。12 月 8 日修复 arm64e Rust 运行时的指针认证（返回地址、间接调用和函数指针签名）后，重建的访客包在工作盘上完成桌面启动验收：WindowServer 稳定运行，显示桥以共享单拷贝路径持续呈现帧，并抓到可见桌面截图。开始安装前，请确认工作盘、启动包与访客图形组件相互配套。[实机验证记录](docs/VERIFIED-GRAPHICS-20261206.md) · [干净构建记录](docs/BUILD-RUNTIME.md)
+在小米 Pad 6 Max 14（`yudi`）上运行 macOS 27.2。这个分支是开发预览版。2026 年 12 月 12 日，上游移植候选在恢复工作盘进入了桌面，完成四段散页映射、Safari、多窗口、4K 视频和动态锁屏组合验收。随后调整了视频分配顺序，单独验证了 4K、动态锁屏、唤醒和解锁。
 
-本轮从公开源码运行了 GitHub Actions，构建结果、实际下载产物与仍需配套的安装环节见[复现记录](docs/REPRODUCIBILITY.md)。
+建议先看[本次实机结果与限制](docs/DEVICE-20261212.md)、[三个上游的移植清单](docs/UPSTREAM-PORTS.md)和[构建复现记录](docs/REPRODUCIBILITY.md)。组合测试用本地网页，未验证外网。当前版本仍有帧率和内存回收方面的限制。
 
 ## 从哪里开始
 
@@ -21,10 +21,10 @@
 | --- | --- |
 | Anland 守护进程、Magisk 启动模块 | WSL2 本地构建成功 |
 | Anland Android APK | GitHub Actions 构建成功，产物需要签名 |
-| DMA16、scanout、XNU 宿主模块 | 三个 `.ko` 构建成功，前两个已在临时启动的 FKI 内核上加载 |
+| DMA16、scanout、XNU 宿主模块 | 三个模块均在 Android 5.10.272 上加载并配套运行。更新内核前仍要核对 KMI |
 | ARM64 Linux 宿主显示组件 | 显示桥、producer 库、KGSL 渲染库和图形守护进程编译成功 |
 | macOS 访客 Metal 插件 | WindowServer 候选只构建 arm64e。已补齐 yudi Turnip 传输源码及其 XnuDrm 客户端。[构建范围与架构检查](docs/BUILD-RUNTIME.md#macos-访客的-metal-插件) |
-| 访客启动包 | 工作盘需要配套 KC、trust cache 和访客组件。2026-12-08 修复 arm64e 指针认证后，GitHub 重建的访客包完成最小桌面启动验收：显示桥共享单拷贝持续呈现，WindowServer 无新崩溃 |
+| 访客启动包 | 工作盘需要匹配的 KC、平台构建清单和访客组件。[本次配套步骤](docs/DEVICE-20261212.md)使用带八个驱动的 k27 KC |
 
 在 Linux 或 WSL2 的仓库根目录执行以下命令，会生成 `out/anland-daemon-linux-arm64.tar.gz` 和 `out/yudi-macos-magisk.zip`。需要 Python 3、POSIX shell 和 `aarch64-linux-gnu-gcc`。
 
