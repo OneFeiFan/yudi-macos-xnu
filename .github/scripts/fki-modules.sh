@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Recreate the public kernel's build directory here, never on the user's tablet.
+# Build only the external modules against the public FKI header and ABI contract.
 set -euo pipefail
 root=$PWD
 test "$(git -C fki rev-parse HEAD)" = "$FKI_REVISION"
@@ -49,18 +49,16 @@ PY
     for flag in FKI MODVERSIONS TRIM_UNUSED_KSYMS LTO_CLANG_THIN CFI_CLANG; do
         grep -Fx "CONFIG_$flag=y" "$out/.config"
     done
-    make "${args[@]}" -j"$(nproc)" Image modules >"$out/build.log" || { tail -60 "$out/build.log"; exit 1; }
+    make "${args[@]}" -j"$(nproc)" modules_prepare
 )
 test "$(cat "$out/include/config/kernel.release")" = 5.10.272
+# Pinned 82bdfaa export CRCs from builds 48956344546 and 48959557348.
+# Kbuild also needs an empty namespace column for these vmlinux symbols.
+test "$FKI_REVISION" = 82bdfaa2874b02ff07b61e857a7db7f73cc58c2d
+abi="$root/.github/abi/yudi-5.10.272.symvers"
+echo "9cf6c855fa735e3e566e132dbb7c45d882b18532a194dec3eff9906bcc745670  $abi" | sha256sum -c -
+awk '{print $0 "\t"}' "$abi" > "$out/Module.symvers"
 grep -qw fki_file_sync "$out/Module.symvers"
-mkdir -p "$root/out/fki-image"
-cp "$out/arch/arm64/boot/Image" "$root/out/fki-image/"
-(
-    cd "$root/out/fki-image"
-    printf '%s\n' "$FKI_REVISION" > KERNEL-REVISION
-    printf '%s\n' "$GITHUB_SHA" > SOURCE-REVISION
-    sha256sum Image KERNEL-REVISION SOURCE-REVISION > SHA256SUMS
-)
 bash tools/build-kmods.sh "$out" "$root/out/kmods"
 cp out/kmods/{yudi_dma16,yudi_scanout,xnu}.ko "$dist/"
 cp "$out/Module.symvers" "$dist/"
