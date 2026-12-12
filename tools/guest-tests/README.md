@@ -39,6 +39,17 @@ MAP 和 UNMAP 回执配对，显式解除映射早于关闭连接。驱动枚举
 普通 API 返回 PASS 和宿主回执 PASS 共同构成这一最小用例的验收。
 后续组合压力与锁屏验收见 [VALIDATION](../../docs/VALIDATION.md)。
 
+## 区分连续映射与四段散页
+
+对 [上游移植候选](../../docs/UPSTREAM-PORTS.md) 启用同一会话的宿主守护进程详细日志，保留原始 stderr。沿用上面的客户端输出和宿主消息头。
+
+```sh
+python3 verify-host-receipt.py windows.json guest-output.txt \
+    --alias-host-log daemon.stderr < host-headers.trace
+```
+
+额外检查要求唯一一条 `YUDI_ALIAS_MAP` 对应同一 MAP 序号、客户、映射 ID、句柄和 16384 字节，且物理范围数恰好为 4。返回 `alias_frames=4` 和 `physical_runs=4` 表示本次请求经过四个不相邻的 4 KiB 页。分配到连续页、部分连续页或缺日志时，这项检查为 `INCOMPLETE`，仍可单独判定常规映射用例。字节校验来自访客读回，宿主回执只能证明映射与释放，不能证明 GPU 已经消费了这些字节。
+
 ## 第 33 个 GPU 上下文
 
 这个用例只连接单独启动的测试守护进程。它在一个私有 Unix socket 上发送
