@@ -1,0 +1,237 @@
+From: xnulinux contributors
+Subject: [PATCH] linux64: alias pages for host frames that make a 16 KB VM page
+
+Adapted for the yudi EL1 k27 tree. See docs/UPSTREAM-PORTS.md.
+---
+--- a/bsd/kern/linux64_host.c
++++ b/bsd/kern/linux64_host.c
+@@ -19,6 +19,10 @@
+ #include <sys/param.h>
+ #include <sys/systm.h>
+ #include <net/ethernet.h>
++#include <kern/kalloc.h>
++#include <kern/locks.h>
++#include <mach/vm_param.h>
++#include <os/atomic_private.h>
+ #include <linux64/linux64.h>
+ 
+ #define L64_FRAME_MAX   (ETHER_MAX_LEN + 64)
+@@ -134,3 +138,171 @@
+ 	linux64_call(LINUX64_CALL_HOSTCALL, &q);
+ 	return q.result;
+ }
++
++/*
++ * Alias pages (linux64/linux64.h). A VM page of 16 KB is four of the hardware's 4 KB frames, and the kernel names a
++ * physical page by one number, its frames taken to follow each other. The host's memory comes as single frames,
++ * wherever Linux has them (a GPU buffer mapped into a task by kexts/XnuDrm). An alias page is a page number above all
++ * memory that stands for such a page's frames: the VM layer and IOKit handle it as any physical page that is not the
++ * kernel's own, and where pmap writes its page table entries each gets its own frame (write_pte_fast).
++ *
++ * The table: alias page number -> its frames (the first 0: it stands for none), in chunks that stay once made, so
++ * pmap reads it without a lock. The numbers free again are kept as extents in address order, joined where they meet.
++ */
++#define L64_ALIAS_CHUNK_SHIFT   12                      /* alias pages a chunk (128 KB) */
++#define L64_ALIAS_PAGES         (LINUX64_ALIAS_SIZE / LINUX64_ALIAS_PAGE_SIZE)
++#define L64_ALIAS_CHUNKS        (L64_ALIAS_PAGES >> L64_ALIAS_CHUNK_SHIFT)
++#define L64_ALIAS_FRAMES        (LINUX64_ALIAS_PAGE_SIZE / 4096)
++
++struct l64_alias {
++	uint64_t frame[L64_ALIAS_FRAMES];
++};
++struct l64_alias_extent {
++	uint64_t start, count;
++	struct l64_alias_extent *next;
++};
++
++extern boolean_t pmap_valid_page(ppnum_t pn);         /* osfmk/arm/pmap/pmap.c: a page of the kernel's own */
++
++static LCK_GRP_DECLARE(linux64_alias_grp, "linux64_alias");
++static LCK_MTX_DECLARE(linux64_alias_mtx, &linux64_alias_grp);
++static struct l64_alias *_Atomic l64_alias_chunk[L64_ALIAS_CHUNKS];
++static struct l64_alias_extent *l64_alias_free;         /* under the mutex, as l64_alias_used */
++static uint64_t l64_alias_used;                         /* alias pages ever handed out: the ones above are new */
++
++static struct l64_alias *
++l64_alias_at(uint64_t page)
++{
++	struct l64_alias *chunk = os_atomic_load(&l64_alias_chunk[page >> L64_ALIAS_CHUNK_SHIFT], acquire);
++
++	return chunk ? &chunk[page & ((1u << L64_ALIAS_CHUNK_SHIFT) - 1)] : NULL;
++}
++
++/* The frames an alias page stands for; NULL: none (no alias page, or one that is free). */
++const uint64_t *
++linux64_alias_frames(uint64_t pa)
++{
++	uint64_t page = (pa - LINUX64_ALIAS_BASE) / LINUX64_ALIAS_PAGE_SIZE;
++	struct l64_alias *alias;
++
++	if (pa - LINUX64_ALIAS_BASE >= LINUX64_ALIAS_SIZE) {
++		return NULL;
++	}
++	alias = l64_alias_at(page);
++	return alias && os_atomic_load(&alias->frame[0], acquire) ? alias->frame : NULL;
++}
++
++/* Alias pages [start, start + count) are free again. */
++static void
++l64_alias_release(uint64_t start, uint64_t count)
++{
++	struct l64_alias_extent **pp = &l64_alias_free, *e, *next;
++
++	LCK_MTX_ASSERT(&linux64_alias_mtx, LCK_MTX_ASSERT_OWNED);
++	while (*pp && (*pp)->start + (*pp)->count < start) {
++		pp = &(*pp)->next;
++	}
++	e = *pp;
++	if (e && e->start + e->count == start) {
++		e->count += count;
++	} else {
++		e = kalloc_type(struct l64_alias_extent, Z_WAITOK | Z_NOFAIL);
++		*e = (struct l64_alias_extent){ .start = start, .count = count, .next = *pp };
++		*pp = e;
++	}
++	next = e->next;
++	if (next && e->start + e->count == next->start) {
++		e->count += next->count;
++		e->next = next->next;
++		kfree_type(struct l64_alias_extent, next);
++	}
++}
++
++/*
++ * `pages` alias pages in a row for `frames` (L64_ALIAS_FRAMES each, in order: 4 KB aligned addresses of the host's
++ * memory, none of it the kernel's own, which pmap keeps its own records of). The first one's physical address, the
++ * others follow it; 0: none (a frame that is no such address, no numbers or no memory left).
++ */
++uint64_t linux64_alias_map(const uint64_t *frames, uint64_t pages);
++uint64_t
++linux64_alias_map(const uint64_t *frames, uint64_t pages)
++{
++	struct l64_alias_extent **pp, *e;
++	uint64_t start, i;
++	bool ok = true;
++
++	if (linux64_hook == 0 || pages == 0 || pages > L64_ALIAS_PAGES) {
++		return 0;
++	}
++	for (i = 0; i < pages * L64_ALIAS_FRAMES; i++) {
++		if (frames[i] == 0 || (frames[i] & 0xfff) || frames[i] >= LINUX64_ALIAS_BASE ||
++		    pmap_valid_page((ppnum_t)atop_64(frames[i]))) {
++			return 0;
++		}
++	}
++	lck_mtx_lock(&linux64_alias_mtx);
++	for (pp = &l64_alias_free; (e = *pp) && e->count < pages; pp = &e->next) {
++	}
++	if (e) {
++		start = e->start;
++		e->start += pages;
++		e->count -= pages;
++		if (e->count == 0) {
++			*pp = e->next;
++			kfree_type(struct l64_alias_extent, e);
++		}
++	} else if (pages <= L64_ALIAS_PAGES - l64_alias_used) {
++		start = l64_alias_used;
++		l64_alias_used += pages;
++	} else {
++		lck_mtx_unlock(&linux64_alias_mtx);
++		return 0;
++	}
++	for (i = start >> L64_ALIAS_CHUNK_SHIFT; ok && i <= (start + pages - 1) >> L64_ALIAS_CHUNK_SHIFT; i++) {
++		if (os_atomic_load(&l64_alias_chunk[i], relaxed) == NULL) {
++			struct l64_alias *chunk = kalloc_data(sizeof(struct l64_alias) << L64_ALIAS_CHUNK_SHIFT, Z_WAITOK | Z_ZERO);
++
++			ok = chunk != NULL;
++			os_atomic_store(&l64_alias_chunk[i], chunk, release);
++		}
++	}
++	if (!ok) {
++		l64_alias_release(start, pages);
++		lck_mtx_unlock(&linux64_alias_mtx);
++		return 0;
++	}
++	for (i = 0; i < pages; i++) {
++		struct l64_alias *alias = l64_alias_at(start + i);
++
++		/* the first frame last: with it the page stands for its frames */
++		for (unsigned int f = L64_ALIAS_FRAMES; f-- > 0;) {
++			os_atomic_store(&alias->frame[f], frames[i * L64_ALIAS_FRAMES + f], release);
++		}
++	}
++	lck_mtx_unlock(&linux64_alias_mtx);
++	return LINUX64_ALIAS_BASE + start * LINUX64_ALIAS_PAGE_SIZE;
++}
++
++/* The end of linux64_alias_map's pages, all of them at once: nothing maps them any more. */
++void linux64_alias_unmap(uint64_t pa, uint64_t pages);
++void
++linux64_alias_unmap(uint64_t pa, uint64_t pages)
++{
++	uint64_t start = (pa - LINUX64_ALIAS_BASE) / LINUX64_ALIAS_PAGE_SIZE;
++
++	lck_mtx_lock(&linux64_alias_mtx);
++	if (pa < LINUX64_ALIAS_BASE || (pa & (LINUX64_ALIAS_PAGE_SIZE - 1)) || pages == 0 || start >= l64_alias_used ||
++	    pages > l64_alias_used - start) {
++		panic("%s: 0x%llx, %llu pages: not alias pages that were handed out", __func__, pa, pages);
++	}
++	for (uint64_t i = 0; i < pages; i++) {
++		struct l64_alias *alias = l64_alias_at(start + i);
++
++		if (alias->frame[0] == 0) {
++			panic("%s: alias page 0x%llx is free already", __func__, pa + i * LINUX64_ALIAS_PAGE_SIZE);
++		}
++		os_atomic_store(&alias->frame[0], 0, release);
++	}
++	l64_alias_release(start, pages);
++	lck_mtx_unlock(&linux64_alias_mtx);
++}
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -99,6 +99,7 @@
+ 
+ #include <san/kasan.h>
+ #include <sys/cdefs.h>
++#include <linux64/linux64.h>
+ 
+ #if defined(HAS_APPLE_PAC)
+ #include <ptrauth.h>
+@@ -726,6 +727,36 @@
+ 			*(ptep + 1) = pte;
+ 			*(ptep + 2) = pte;
+ 			*(ptep + 3) = pte;
++		} else if (__improbable((pte & ARM_PTE_PAGE_MASK) - LINUX64_ALIAS_BASE < LINUX64_ALIAS_SIZE)) {
++			/*
++			 * LINUX64: an alias page (linux64/linux64.h) stands for four of the host's frames, wherever they
++			 * are: each entry gets its own, and the mark that says so.
++			 */
++			const uint64_t *frame = linux64_alias_frames(pte & ARM_PTE_PAGE_MASK);
++
++			if (frame == NULL) {
++				panic("%s: no frames behind alias page, ptep=%p, pte=%p",
++				    __func__, ptep, (void*)pte);
++			}
++			pte = (pte & ~ARM_PTE_PAGE_MASK) | LINUX64_PTE_ALIAS;
++			*ptep = pte | frame[0];
++			*(ptep + 1) = pte | frame[1];
++			*(ptep + 2) = pte | frame[2];
++			*(ptep + 3) = pte | frame[3];
++		} else if (__improbable(pte & LINUX64_PTE_ALIAS)) {
++			/*
++			 * LINUX64: an alias page's entries written again from the first one's contents (a change of
++			 * protection or wiring): each entry keeps its frame.
++			 */
++			for (unsigned int i = 0; i < 4; i++) {
++				const pt_entry_t old = *(ptep + i);
++
++				if (!(old & LINUX64_PTE_ALIAS)) {
++					panic("%s: entry %u of an alias page has no frame, ptep=%p, pte=%p",
++					    __func__, i, ptep, (void*)pte);
++				}
++				*(ptep + i) = (pte & ~ARM_PTE_PAGE_MASK) | (old & ARM_PTE_PAGE_MASK);
++			}
+ 		} else {
+ 			*ptep = pte;
+ 			*(ptep + 1) = pte | 0x1000;

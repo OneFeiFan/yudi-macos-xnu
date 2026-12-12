@@ -16,6 +16,15 @@ def event(seq, time, op, handle=0, reply_id=0, size=0, client=30):
 
 
 class Tests(unittest.TestCase):
+    def test_alias_requires_same_generation_and_four_runs(self):
+        receipt = dict(map_seq=53, client=9, map_id=7, handle=6, bytes=16384)
+        row = "YUDI_ALIAS_MAP seq=53 client=9 map=7 h=6 bytes=16384 ranges=4"
+        old = row.replace("seq=53", "seq=38")
+        self.assertEqual(tool.require_split_frames(receipt, [old, row])['alias_frames'], 4)
+        for lines in ([], [old], [row, row], [row[:-1] + "3"], [row.replace("h=6", "h=9")]):
+            with self.assertRaises(ValueError):
+                tool.require_split_frames(receipt, lines)
+
     def setUp(self):
         self.windows = dict(begin="0", connect="1", allocate="2", release="3", finish="4", end="5",
                             transport="xnu-hostcall", session="test", host_starttime="100",

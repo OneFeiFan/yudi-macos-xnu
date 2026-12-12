@@ -299,6 +299,9 @@ static const char dma_heap_path[] = "/dev/dma_heap/system";
 static const char fki_dma_heap_path[] = "/dev/dma_heap/qcom,user-contig";
 
 enum { FKI_GUEST_PAGE_SIZE = 16384, FKI_GROUP_HEAP_MAX_BYTES = 64 * 1024 * 1024 };
+/* 16 bytes/range at 4 KiB granularity, with room for transport headers.
+ * This is a protocol limit, not a physical memory reservation. */
+#define FKI_ALIAS_MAX_BYTES (UINT64_C(1) << 30)
 enum { FKI_SYSTEM_PAGE_HEADS_MAX_BYTES = 8 * 1024 * 1024 };
 
 /* Set by the matching daemon before it dispatches any allocations. */
@@ -492,6 +495,7 @@ struct kgsl_context {
    bool fki_group_fast_fallback;
    bool fki_small_fast_unsupported;
    bool fki_video_group_first;
+   bool fki_alias_pages; /* requested by this client, never process-wide */
    bool dma_heap_backing;
    bool fki_pages;
    bool trace_alloc;
@@ -1284,6 +1288,25 @@ kgsl_fki_alloc_dmabuf(struct kgsl_context *kctx, size_t size,
       size >= 1024 * 1024 && size <= 8 * 1024 * 1024;
    if (mode != KGSL_GROUP_LEGACY && !use_group_fast)
       return -ENOMEM;
+   /* Only the paired kext can consume scattered 4K frames. Avoid probing
+    * physical contiguity here: MAP translates once and pins its own VMA.
+    * Limit the worst-case number of ranges to one hostcall. Keep TRY as
+    * the bounded retry and preserve the dedicated video allocation order. */
+   const bool alias_system = kctx->fki_alias_pages && !video_group_first &&
+      size <= FKI_ALIAS_MAX_BYTES;
+   const char *system_path = "/dev/dma_heap/system";
+   if (alias_system && mode != KGSL_GROUP_TRY) {
+      const int heap = open(system_path, O_RDONLY | O_CLOEXEC);
+      if (heap >= 0) {
+         uint64_t start = kctx->trace_alloc ? kgsl_alloc_time_ns() : 0;
+         int fd = kgsl_dma_heap_alloc(heap, size);
+         int error = fd < 0 ? errno : 0;
+         close(heap);
+         kgsl_trace_alloc(system_path, size, start, error);
+         if (fd >= 0)
+            return fd;
+      }
+   }
    if (mode == KGSL_GROUP_TRY) {
       kgsl_native_reap(kctx, false);
       int error;
@@ -1314,11 +1337,10 @@ kgsl_fki_alloc_dmabuf(struct kgsl_context *kctx, size_t size,
          return -ENOMEM;
    }
 
-   const char *system_path = "/dev/dma_heap/system";
    const char *display_path = "/dev/dma_heap/qcom,display";
    bool deferred_group_wait = false;
    const char *paths[] = {
-      size >= 64 * 1024 ? system_path : fki_dma_heap_path,
+      size >= 64 * 1024 ? (alias_system ? NULL : system_path) : fki_dma_heap_path,
       /* Use the bounded, 16 KiB grouped heap after ordinary RAM fails its
        * layout check, before asking CMA for a large contiguous extent. */
       group_after_system ? kctx->fki_group_heap : NULL,
@@ -4285,6 +4307,22 @@ void virgl_renderer_yudi_enable_system_page_heads(void);
 __attribute__((visibility("default")))
 const uint64_t *virgl_renderer_yudi_get_system_page_heads(uint32_t client_id,
                                                          uint32_t res_id, uint64_t len);
+
+__attribute__((visibility("default")))
+bool virgl_renderer_yudi_enable_alias_pages(uint32_t client_id);
+
+bool
+virgl_renderer_yudi_enable_alias_pages(uint32_t client_id)
+{
+   struct virgl_context *ctx = virgl_context_lookup(client_id);
+   if (!ctx || ctx->destroy != kgsl_renderer_destroy)
+      return false;
+   struct kgsl_context *kctx = to_kgsl_context(to_drm_context(ctx));
+   if (!kctx->fki_pages || !kctx->dma_heap_backing)
+      return false;
+   kctx->fki_alias_pages = true;
+   return true;
+}
 
 /* Dispatcher only. A matching daemon knows how to use the borrowed heads. */
 void

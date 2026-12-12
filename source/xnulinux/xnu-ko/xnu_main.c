@@ -241,6 +241,14 @@ struct boot_args_v2 {			/* pexpert/arm64/boot.h layout */
  */
 static char *model = "VirtualMac2,1";	/* Apple's own virtual Mac's model identifier */
 module_param(model, charp, 0444);
+/* System Information, from xnulinux #182 and 8653855. Optional descriptions
+ * remain absent unless set. Do not derive guest IDs from the host. */
+static char *soc_name = "Apple Virtual";
+static char *dram_type, *dram_vendor, *disk_medium;
+module_param(soc_name, charp, 0444);
+module_param(dram_type, charp, 0444);
+module_param(dram_vendor, charp, 0444);
+module_param(disk_medium, charp, 0444);
 
 /* the compressor's limit is in VM pages: 6 GB either way */
 static const char *cmdline = "debug=0x8 -v -noprogress serial=0 startup_debug=1";
@@ -518,7 +526,18 @@ long xnu_hook(unsigned long call, unsigned long a1, unsigned long a2)
 	long r = xnu_hook_body(call, a1, a2);
 	in_call_slot[in_s] = 0;
 	acct_add(call, fki_counter() - t0);
-	if (!r) in_xnu = 1;
+	if (r) {
+		/* A guest panic on a secondary CPU must wake the loading CPU, too.
+		 * Convert guest slots to the pinned Linux CPU indices. */
+		WRITE_ONCE(stop_run, 1);
+		for (int c = 0; c < cpus; ++c)
+			if (c != linux_cpu_of_slot[in_s] && (c == 0 || cpu_running[c]))
+				fki_kick_cpu(lcpu(c));
+	} else if (READ_ONCE(stop_run)) {
+		return 1;
+	} else {
+		in_xnu = 1;
+	}
 	return r;
 }
 
@@ -538,7 +557,7 @@ static long __nocfi xnu_hook_body(unsigned long call, unsigned long a1, unsigned
 	if (call == LINUX64_CALL_INPUT_READ) {		/* input events: whole 8-byte records of input_in, into q->buf */
 		struct linux64_buf_req *q = (struct linux64_buf_req *)a1;
 		if (!q) return 0;
-		q->result = 0;
+		q->result = in_file ? 0 : -19; /* ENODEV: no polling thread without a source */
 		if (in_file && q->len >= 8) {
 			long n = fki_file_rw(in_file, 0, q->buf, (unsigned long)(q->len & ~7ULL), in_off);
 			if (n > 0) { n &= ~7L; in_off += n; q->result = n; }
@@ -810,11 +829,16 @@ static struct boot_args_v2 *build_boot(unsigned char *base_va, u64_t phys, u64_t
 	}
 	const bool empty_syscfg = mode == 3 && yudi_copy_no_syscfg;
 	adt_node(&a, 22 + (boot_uuid ? 1 : 0) + (preboot_uuid ? 1 : 0) +
-		 (root_matching[0] ? 1 : 0) + (empty_syscfg ? 1 : 0), 3);	/* /chosen */
+		 (root_matching[0] ? 1 : 0) + (empty_syscfg ? 1 : 0) +
+		 (dram_type && *dram_type) + (dram_vendor && *dram_vendor) +
+		 (disk_medium && *disk_medium), 3);	/* /chosen */
 	if (root_matching[0]) adt_prop_str(&a, "root-matching", root_matching);
 	if (boot_uuid) adt_prop_str(&a, "boot-uuid", boot_uuid);
 	if (preboot_uuid) adt_prop_str(&a, "apfs-preboot-uuid", preboot_uuid);
 	adt_prop_str(&a, "name", "chosen");
+	if (dram_type && *dram_type) adt_prop_str(&a, "dram-type", dram_type);
+	if (dram_vendor && *dram_vendor) adt_prop_str(&a, "dram-vendor", dram_vendor);
+	if (disk_medium && *disk_medium) adt_prop_str(&a, "disk-medium-type", disk_medium);
 	if (empty_syscfg) {
 		/* SCfg, little-endian format. The record count at byte 20 is zero. */
 		static const unsigned char no_factory_records[24] = { 0x67, 0x66, 0x43, 0x53 };
@@ -892,7 +916,7 @@ static struct boot_args_v2 *build_boot(unsigned char *base_va, u64_t phys, u64_t
 	}
 	adt_node(&a, 1, 0);				/* /defaults: XNU looks these up without checking */
 	adt_prop_str(&a, "name", "defaults");
-	adt_node(&a, 4, 0);				/* /product */
+	adt_node(&a, 4 + (soc_name && *soc_name), 0);	/* /product */
 	adt_prop_str(&a, "name", "product");
 	/*
 	 * MobileGestalt's product type in sandboxed processes: their profiles let them read only these two /product
@@ -901,6 +925,7 @@ static struct boot_args_v2 *build_boot(unsigned char *base_va, u64_t phys, u64_t
 	adt_prop_str(&a, "sub-product-type", model);
 	adt_prop_str(&a, "unique-model", model);
 	adt_prop_str(&a, "product-name", "xnulinux");
+	if (soc_name && *soc_name) adt_prop_str(&a, "product-soc-name", soc_name);
 	adt_node(&a, 1, 0);				/* /options: NVRAM's node (AppleImage4 keeps its nonce seeds there) */
 	adt_prop_str(&a, "name", "options");
 	adt_node(&a, 3, FB_SIZE ? 1 : 0);		/* /arm-io: XNU needs a nonzero SoC base */

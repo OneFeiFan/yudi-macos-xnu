@@ -14,6 +14,7 @@
 #undef TARGET_OS_OSX
 #define TARGET_OS_OSX 1
 #include <IOKit/IOLib.h>
+#include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/storage/IOBlockStorageDevice.h>
@@ -32,6 +33,7 @@ constexpr IOByteCount kBounce = 1024 * 1024; // the largest piece one upcall mov
 
 class XnuDisk : public IOBlockStorageDevice {
     OSDeclareDefaultStructors(XnuDisk)
+    UInt64 fBlockSize = kBlockSize;
     UInt64 fBlocks = 0;
     IOLock *fLock = nullptr;
     uint8_t *fBounce = nullptr;
@@ -46,14 +48,14 @@ public:
     UInt32 doGetFormatCapacities(UInt64 *capacities, UInt32 max) const override
     {
         if (capacities && max)
-            capacities[0] = fBlocks * kBlockSize;
+            capacities[0] = fBlocks * fBlockSize;
         return 1;
     }
     char *getVendorString() override { return fVendor; }
     char *getProductString() override { return fProduct; }
     char *getRevisionString() override { return fRevision; }
     char *getAdditionalDeviceInfoString() override { return fInfo; }
-    IOReturn reportBlockSize(UInt64 *size) override { *size = kBlockSize; return kIOReturnSuccess; }
+    IOReturn reportBlockSize(UInt64 *size) override { *size = fBlockSize; return kIOReturnSuccess; }
     IOReturn reportEjectability(bool *ejectable) override { *ejectable = false; return kIOReturnSuccess; }
     IOReturn reportMaxValidBlock(UInt64 *block) override { *block = fBlocks - 1; return kIOReturnSuccess; }
     IOReturn reportMediaState(bool *present, bool *changed) override
@@ -79,7 +81,13 @@ bool XnuDisk::start(IOService *provider)
     UInt64 bytes = linux64_disk_size();
     if (bytes < kBlockSize || !IOBlockStorageDevice::start(provider))
         return false;
-    fBlocks = bytes / kBlockSize;
+    // Only select 4 KiB sectors on a positive match. Do not infer geometry
+    // from an interrupted read of LBA 1 on a 512 B disk.
+    if (bytes >= 8192 && !(bytes & 4095) &&
+        linux64_disk_rw(0, fBounce, 8, 512) == 8 && memcmp(fBounce, "EFI PART", 8) &&
+        linux64_disk_rw(0, fBounce, 8, 4096) == 8 && !memcmp(fBounce, "EFI PART", 8))
+        fBlockSize = 4096;
+    fBlocks = bytes / fBlockSize;
     fLock = IOLockAlloc();
     fBounce = (uint8_t *)IOMallocData(kBounce);
     if (!fLock || !fBounce)
@@ -96,6 +104,15 @@ bool XnuDisk::start(IOService *provider)
         protocol->setObject(kIOPropertyPhysicalInterconnectLocationKey, internal);
         device->setObject(kIOPropertyProductNameKey, product);
         device->setObject(kIOPropertyVendorNameKey, vendor);
+        IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
+        OSData *medium = chosen ? OSDynamicCast(OSData, chosen->getProperty("disk-medium-type")) : nullptr;
+        if (medium && medium->getLength() > 1 && !((const char *)medium->getBytesNoCopy())[medium->getLength() - 1]) {
+            OSString *type = OSString::withCString((const char *)medium->getBytesNoCopy());
+            if (type)
+                device->setObject(kIOPropertyMediumTypeKey, type);
+            OSSafeReleaseNULL(type);
+        }
+        OSSafeReleaseNULL(chosen);
         setProperty(kIOPropertyProtocolCharacteristicsKey, protocol);
         setProperty(kIOPropertyDeviceCharacteristicsKey, device);
         OSSafeReleaseNULL(virt);
@@ -121,7 +138,7 @@ bool XnuDisk::start(IOService *provider)
         release();
         registerService();
     }
-    IOLog("XnuDisk: %llu blocks of %llu bytes (%llu MB)\n", fBlocks, kBlockSize, bytes >> 20);
+    IOLog("XnuDisk: %llu blocks of %llu bytes (%llu MB)\n", fBlocks, fBlockSize, bytes >> 20);
     return true;
 }
 
@@ -150,10 +167,10 @@ void XnuDisk::free()
 IOReturn XnuDisk::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block, UInt64 nblks, IOStorageAttributes *,
                                    IOStorageCompletion *completion)
 {
-    if (!buffer || block + nblks > fBlocks)
+    if (!buffer || block > fBlocks || nblks > fBlocks - block)
         return kIOReturnBadArgument;
     bool write = buffer->getDirection() == kIODirectionOut;
-    IOByteCount total = nblks * kBlockSize, done = 0;
+    IOByteCount total = nblks * fBlockSize, done = 0;
     IOReturn status = buffer->prepare();
     if (status == kIOReturnSuccess) {
         IOLockLock(fLock);
@@ -167,7 +184,7 @@ IOReturn XnuDisk::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block, UIn
             unsigned retries = 0;
             while (moved < (long)piece) {
                 long r = linux64_disk_rw(write, fBounce + moved, piece - moved,
-                                         block * kBlockSize + done + moved);
+                                         block * fBlockSize + done + moved);
                 if (r > 0) {   // short reads and writes resume where they stopped
                     moved += r;
                     continue;
@@ -183,7 +200,7 @@ IOReturn XnuDisk::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block, UIn
             }
             if (moved != (long)piece) {
                 IOLog("XnuDisk: %s of %llu bytes at block %llu failed (%ld)\n", write ? "write" : "read", (UInt64)piece,
-                      block + done / kBlockSize, moved);
+                      block + done / fBlockSize, moved);
                 status = kIOReturnIOError;
                 break;
             }

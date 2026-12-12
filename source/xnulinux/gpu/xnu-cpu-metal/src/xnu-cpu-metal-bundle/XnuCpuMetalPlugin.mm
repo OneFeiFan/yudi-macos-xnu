@@ -2539,6 +2539,14 @@ static void xcmSharedEventNotified(void *context, uint64_t value) {
 }
 - (void)useHeap:(id<MTLHeap>)heap { (void)heap; }
 - (void)useHeaps:(const id<MTLHeap> *)heaps count:(NSUInteger)count { (void)heaps; (void)count; }
+- (void)dispatchThreadgroupsWithIndirectBuffer:(id<MTLBuffer>)indirectBuffer indirectBufferOffset:(NSUInteger)indirectBufferOffset
+                         threadsPerThreadgroup:(MTLSize)threadsPerThreadgroup {
+    if (!_handle || ![(id)indirectBuffer isKindOfClass:[XcmBuffer class]]) return;
+    [_cmdBuf retainResource:indirectBuffer];
+    if (!xm2v_compute_encoder_dispatch_threadgroups_indirect(_handle, ((XcmBuffer *)indirectBuffer)->_handle, indirectBufferOffset,
+            threadsPerThreadgroup.width, threadsPerThreadgroup.height, threadsPerThreadgroup.depth))
+        fprintf(stderr, "XCM dispatchThreadgroups(indirect) FAILED: %s\n", xm2v_last_error());
+}
 - (void)dispatchThreadgroups:(MTLSize)threadgroupsPerGrid threadsPerThreadgroup:(MTLSize)threadsPerThreadgroup {
     if (_handle) {
         xm2v_compute_encoder_dispatch_threadgroups(_handle,
@@ -3065,9 +3073,36 @@ static void xcmReportColorStore(XcmCommandBuffer *cb, XcmTexture *texture, NSUIn
         os_log(OS_LOG_DEFAULT, "YUDI_RENDER_ARRAY op=scissors count=%lu", (unsigned long)count);
 }
 // State the CPU backend keeps at its defaults (fill, clip, bias, blend constant, stencil reference) and residency hints.
-- (void)setTriangleFillMode:(MTLTriangleFillMode)mode { (void)mode; }
-- (void)setDepthClipMode:(MTLDepthClipMode)mode { (void)mode; }
-- (void)setDepthBias:(float)b slopeScale:(float)s clamp:(float)c { (void)b; (void)s; (void)c; }
+- (void)drawPrimitives:(MTLPrimitiveType)primitiveType indirectBuffer:(id<MTLBuffer>)indirectBuffer
+  indirectBufferOffset:(NSUInteger)indirectBufferOffset {
+    if (!_handle || !_hasPipeline || ![(id)indirectBuffer isKindOfClass:[XcmBuffer class]]) return;
+    [_cmdBuf retainResource:indirectBuffer];
+    if (!xm2v_render_encoder_draw_primitives_indirect(_handle, (uint64_t)primitiveType, ((XcmBuffer *)indirectBuffer)->_handle,
+                                                      indirectBufferOffset))
+        fprintf(stderr, "XCM drawPrimitives(indirect) FAILED: %s\n", xm2v_last_error());
+}
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)primitiveType indexType:(MTLIndexType)indexType
+                  indexBuffer:(id<MTLBuffer>)indexBuffer indexBufferOffset:(NSUInteger)indexBufferOffset
+               indirectBuffer:(id<MTLBuffer>)indirectBuffer indirectBufferOffset:(NSUInteger)indirectBufferOffset {
+    if (!_handle || !_hasPipeline || ![(id)indexBuffer isKindOfClass:[XcmBuffer class]] ||
+        ![(id)indirectBuffer isKindOfClass:[XcmBuffer class]]) return;
+    [_cmdBuf retainResource:indexBuffer]; [_cmdBuf retainResource:indirectBuffer];
+    if (!xm2v_render_encoder_draw_indexed_primitives_indirect(_handle, (uint64_t)primitiveType, (uint64_t)indexType,
+            ((XcmBuffer *)indexBuffer)->_handle, indexBufferOffset, ((XcmBuffer *)indirectBuffer)->_handle, indirectBufferOffset))
+        fprintf(stderr, "XCM drawIndexedPrimitives(indirect) FAILED: %s\n", xm2v_last_error());
+}
+- (void)setTriangleFillMode:(MTLTriangleFillMode)mode {
+    if (_handle && !xm2v_render_encoder_set_triangle_fill_mode(_handle, (uint64_t)mode))
+        fprintf(stderr, "XCM setTriangleFillMode(%lu) FAILED: %s\n", (unsigned long)mode, xm2v_last_error());
+}
+- (void)setDepthClipMode:(MTLDepthClipMode)mode {
+    if (_handle && !xm2v_render_encoder_set_depth_clip_mode(_handle, (uint64_t)mode))
+        fprintf(stderr, "XCM setDepthClipMode(%lu) FAILED: %s\n", (unsigned long)mode, xm2v_last_error());
+}
+- (void)setDepthBias:(float)b slopeScale:(float)s clamp:(float)c {
+    if (_handle && !xm2v_render_encoder_set_depth_bias(_handle, b, s, c))
+        fprintf(stderr, "XCM setDepthBias FAILED: %s\n", xm2v_last_error());
+}
 - (void)setBlendColorRed:(float)r green:(float)g blue:(float)b alpha:(float)a {
     if (_handle) xm2v_render_encoder_set_blend_color(_handle, r, g, b, a);
 }
@@ -3100,7 +3135,10 @@ static void xcmReportColorStore(XcmCommandBuffer *cb, XcmTexture *texture, NSUIn
 - (void)setStencilFrontReferenceValue:(uint32_t)f backReferenceValue:(uint32_t)b {
     if (_handle) xm2v_render_encoder_set_stencil_reference_values(_handle, f, b);
 }
-- (void)setVisibilityResultMode:(MTLVisibilityResultMode)mode offset:(NSUInteger)offset { (void)mode; (void)offset; }
+- (void)setVisibilityResultMode:(MTLVisibilityResultMode)mode offset:(NSUInteger)offset {
+    if (_handle && !xm2v_render_encoder_set_visibility_result_mode(_handle, (uint64_t)mode, offset))
+        fprintf(stderr, "XCM setVisibilityResultMode(%lu, %lu) FAILED: %s\n", (unsigned long)mode, (unsigned long)offset, xm2v_last_error());
+}
 - (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u stages:(MTLRenderStages)st {
     if (!_handle || !r) return;
     [_cmdBuf retainResource:r];
@@ -3328,6 +3366,52 @@ static void xcmReportColorStore(XcmCommandBuffer *cb, XcmTexture *texture, NSUIn
     if (!_handle || !buffer || ![(id)buffer isKindOfClass:[XcmBuffer class]]) return;
     [_cmdBuf retainResource:buffer];
     xm2v_blit_encoder_fill_buffer(_handle, ((XcmBuffer *)buffer)->_handle, range.location, range.length, value);
+}
+- (void)copyFromTexture:(id<MTLTexture>)src toTexture:(id<MTLTexture>)dst {
+    if (!_handle || ![(id)src isKindOfClass:[XcmTexture class]] || ![(id)dst isKindOfClass:[XcmTexture class]]) return;
+    [_cmdBuf retainResource:src]; [_cmdBuf retainResource:dst];
+    if (![(XcmTexture *)src prepareIOSurfaceRead]) return;
+    XcmTexture *target = (XcmTexture *)dst;
+    const bool writesIOSurface = target->_iosurface;
+    const bool copied = xm2v_blit_encoder_copy_texture(_handle, ((XcmTexture *)src)->_handle, ((XcmTexture *)dst)->_handle);
+    if (copied && writesIOSurface) [_cmdBuf markDirtyIOSurfaceTexture:target];
+}
+- (void)copyFromTexture:(id<MTLTexture>)src sourceSlice:(NSUInteger)ss sourceLevel:(NSUInteger)sl
+              toTexture:(id<MTLTexture>)dst destinationSlice:(NSUInteger)ds destinationLevel:(NSUInteger)dl
+             sliceCount:(NSUInteger)sliceCount levelCount:(NSUInteger)levelCount {
+    if (!_handle || ![(id)src isKindOfClass:[XcmTexture class]] || ![(id)dst isKindOfClass:[XcmTexture class]]) return;
+    [_cmdBuf retainResource:src]; [_cmdBuf retainResource:dst];
+    if (![(XcmTexture *)src prepareIOSurfaceRead]) return;
+    XcmTexture *target = (XcmTexture *)dst;
+    const bool writesIOSurface = target->_iosurface && ds == 0 && dl == 0;
+    const bool copied = xm2v_blit_encoder_copy_texture_slices(_handle, ((XcmTexture *)src)->_handle, ss, sl, ((XcmTexture *)dst)->_handle, ds, dl,
+        sliceCount, levelCount);
+    if (copied && writesIOSurface) [_cmdBuf markDirtyIOSurfaceTexture:target];
+}
+- (void)optimizeContentsForGPUAccess:(id<MTLTexture>)texture {
+    if (!_handle || !texture || ![(id)texture isKindOfClass:[XcmTexture class]]) return;
+    [_cmdBuf retainResource:texture];
+    xm2v_blit_encoder_optimize_contents(_handle, ((XcmTexture *)texture)->_handle, true);
+}
+- (void)optimizeContentsForGPUAccess:(id<MTLTexture>)texture slice:(NSUInteger)slice level:(NSUInteger)level {
+    if (!_handle || !texture || ![(id)texture isKindOfClass:[XcmTexture class]]) return;
+    [_cmdBuf retainResource:texture];
+    xm2v_blit_encoder_optimize_contents_slice_level(_handle, ((XcmTexture *)texture)->_handle, slice, level, true);
+}
+- (void)optimizeContentsForCPUAccess:(id<MTLTexture>)texture {
+    if (!_handle || !texture || ![(id)texture isKindOfClass:[XcmTexture class]]) return;
+    [_cmdBuf retainResource:texture];
+    xm2v_blit_encoder_optimize_contents(_handle, ((XcmTexture *)texture)->_handle, false);
+}
+- (void)optimizeContentsForCPUAccess:(id<MTLTexture>)texture slice:(NSUInteger)slice level:(NSUInteger)level {
+    if (!_handle || !texture || ![(id)texture isKindOfClass:[XcmTexture class]]) return;
+    [_cmdBuf retainResource:texture];
+    xm2v_blit_encoder_optimize_contents_slice_level(_handle, ((XcmTexture *)texture)->_handle, slice, level, false);
+}
+- (void)synchronizeTexture:(id<MTLTexture>)texture slice:(NSUInteger)slice level:(NSUInteger)level {
+    if (!_handle || !texture || ![(id)texture isKindOfClass:[XcmTexture class]]) return;
+    [_cmdBuf retainResource:texture];
+    xm2v_blit_encoder_synchronize_texture_slice_level(_handle, ((XcmTexture *)texture)->_handle, slice, level);
 }
 - (void)generateMipmapsForTexture:(id<MTLTexture>)texture {
     if (!_handle || !texture || ![(id)texture isKindOfClass:[XcmTexture class]]) return;
@@ -3734,6 +3818,11 @@ static bool xcmIsAbandonedRenderError(const char *error) {
     }
     Xm2vRenderPassDesc rd = {};
     rd.color_attachment_count = 8;
+    if (desc.visibilityResultBuffer && [(id)desc.visibilityResultBuffer isKindOfClass:[XcmBuffer class]]) {
+        [self retainResource:desc.visibilityResultBuffer];
+        rd.visibility_result_buffer = ((XcmBuffer *)desc.visibilityResultBuffer)->_handle;
+    }
+
     XcmTexture *writebackTextures[8] = {};
     for (int i = 0; i < 8; i++) {
         MTLRenderPassColorAttachmentDescriptor *ca = desc.colorAttachments[i];
@@ -3936,7 +4025,9 @@ static NSUInteger xcmDev_minTileAlign(id, SEL, MTLPixelFormat) { return 16; }
 static NSUInteger xcmDev_align16(id, SEL) { return 16; }
 static NSUInteger xcmDev_rwTexTier(id, SEL) { return MTLReadWriteTextureTier2; }
 static BOOL xcmDev_yes(id, SEL) { return YES; }
-static BOOL xcmDev_supportsSampleCount(id, SEL, NSUInteger c) { return c == 1; }
+static BOOL xcmDev_supportsSampleCount(id, SEL, NSUInteger c) {
+    return c == 1 || (gXm2vDevice && xm2v_device_supports_texture_sample_count(gXm2vDevice, c));
+}
 static BOOL xcmDev_supportsFeatureSet(id, SEL, NSUInteger) { return YES; }
 static BOOL xcmDev_supportsFamily(id, SEL, MTLGPUFamily family) {
     if (gXm2vDevice && xm2v_device_supports_family(gXm2vDevice, (int64_t)family)) return YES;

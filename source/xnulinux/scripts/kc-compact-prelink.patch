@@ -1,0 +1,21 @@
+diff --git a/scripts/kc-build.py b/scripts/kc-build.py
+--- a/scripts/kc-build.py
++++ b/scripts/kc-build.py
+@@ -393,6 +393,17 @@
+     plist['_PrelinkInfoDictionary'] = entries
+     blob = plistlib.dumps(plist, fmt=plistlib.FMT_XML) + b'\0'
+     info_size = up(len(blob))
++    if info_start + info_size > data_start:
++        # Only remove plistlib's indentation in front of markup. Literal
++        # '<' in a string is escaped. Keep the original capacity check.
++        import re
++        compact = re.sub(rb'(?m)^\t+(?=<)', b'', blob)
++        if plistlib.loads(compact[:-1]) != plistlib.loads(blob[:-1]):
++            raise SystemExit('prelink metadata changed during XML compaction')
++        print(f'prelink XML {len(blob)} -> {len(compact)} bytes, '
++              f'{data_start - info_start} bytes available')
++        blob = compact
++        info_size = up(len(blob))
+     if info_start + info_size > data_start:
+         raise SystemExit('pruned prelink info does not fit before __DATA')
+     image[info_start:info_start + len(blob)] = blob
