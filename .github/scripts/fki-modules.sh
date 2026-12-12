@@ -52,6 +52,15 @@ PY
     make "${args[@]}" -j"$(nproc)" Image modules >"$out/build.log" || { tail -60 "$out/build.log"; exit 1; }
 )
 test "$(cat "$out/include/config/kernel.release")" = 5.10.272
+grep -qw fki_file_sync "$out/Module.symvers"
+mkdir -p "$root/out/fki-image"
+cp "$out/arch/arm64/boot/Image" "$root/out/fki-image/"
+(
+    cd "$root/out/fki-image"
+    printf '%s\n' "$FKI_REVISION" > KERNEL-REVISION
+    printf '%s\n' "$GITHUB_SHA" > SOURCE-REVISION
+    sha256sum Image KERNEL-REVISION SOURCE-REVISION > SHA256SUMS
+)
 bash tools/build-kmods.sh "$out" "$root/out/kmods"
 cp out/kmods/{yudi_dma16,yudi_scanout,xnu}.ko "$dist/"
 cp "$out/Module.symvers" "$dist/"
