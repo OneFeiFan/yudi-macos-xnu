@@ -6,11 +6,22 @@
 
 ## 自动安装入口
 
+**从自己的备份重装**　已安装且持有经验证的配套开发固件时，用 `pack` 保存一份独立的私有配套包。压缩盘和配套包放在同一目录，保留文件名。例如，`mac.img.zst` 对应 `mac.img.zst.yudi-inputs.zip`。也可用 `--firmware` 显式指定该 ZIP 或原目录。重装只需给出本地盘路径，不依赖原工程位置。请把配套包与个人系统盘一起保管，不上传到公开仓库或 Actions。
+
+```bash
+# 在拥有匹配固件的一端只做一次。指定真实备份路径和已知的原始盘摘要。
+python3 -B yudi.py pack --disk "$disk" --firmware "$FW_DIR" --raw-sha256 "$RAW_SHA256" --offline
+# 在新目录使用同一版本安装包。下面只读检查平板，不启动或安装。
+python3 -B yudi.py plan --disk "$disk" --offline --network-dns auto
+```
+
+配套包只含这一版的 KC、已有的开发固件及其清单、版本元数据，不收集 keystore、应用签名密钥或账号信息。用本地原始 KC 离线装配也可以生成配套包。安装时检查四个访客文件、整套载荷、内核和输入摘要。没有旧工作区的用户可携带自己的匹配配套包首次安装。**仅有系统盘和公共 ZIP 时，仍缺合法配套的开发固件。**
+
 **适用范围**　小米 Pad 6 Max 14（yudi），已匹配 Android 5.10.272 FKI，已启用 root，ADB 已授权。请先读[设备和备份要求](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/INSTALL.md)。设备解锁可能清除数据。安装器不刷 Android 分区、不卸载已有应用、不切默认工作盘、不自动重启。这里的自动流程从已有合法输入开始。
 
 1. 在 Linux 或 WSL2 的 Linux 目录解压 [Build yudi installation kit](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/install-kit.yml) 成功任务的 **yudi-install-kit**。也可以用已登录的 GitHub CLI 和仓库中的 [get-yudi-kit.py](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/tools/get-yudi-kit.py) 自动下载。执行 `python3 -B get-yudi-kit.py` 后进入 `yudi-kit`。脚本按分支选择成功构建，核对来源、运行号、GitHub ZIP 摘要、逐文件清单和提交号。可用 `--run` 固定版本。复刻者指定自己的 `--repo 所有者/仓库 --branch 分支名`。只运行自己信任的构建。
 2. 使用更新过的 Python 3.10 以上版本、ADB 和 GNU coreutils。首次安装 Anland 还需 JDK 与 apksigner。Ubuntu 可用 `sudo apt install python3 adb zstd default-jdk-headless apksigner`。WSL 优先使用 Windows 的 adb.exe，用环境变量 ADB 可指定另一份可执行文件。ADB 同时连接手机和平板时只自动选中唯一的 `device:yudi`。连接多台 yudi 时传入 `--serial`。所有命令在解压根目录执行。
-3. 准备本地 raw、zstd 或 gzip 系统盘，在它旁边的 `firmware/` 目录放当前构建配套的个人开发固件 `trustcache.bin` 和 `trustcache-manifest.json`。可用 `--firmware 目录` 指到其他位置。**这两项必须预先具备。** 程序校验摘要及四个访客文件是否配套，缺失或不匹配时在传盘前停止。公共包没有个人固件、Apple 系统盘、签名密钥或可直接刷的 Android boot。
+3. 准备本地 raw、zstd 或 gzip 系统盘。没有私有配套包时，在它旁边的 `firmware/` 目录放当前构建配套的个人开发固件 `trustcache.bin` 和 `trustcache-manifest.json`。可用 `--firmware 目录` 指到其他位置。**这两项须由自己的开发环境提供或已封装在私有配套包内。** 程序校验摘要及四个访客文件是否配套，缺失或不匹配时在传盘前停止。公共包没有个人固件、Apple 系统盘、签名密钥或可直接刷的 Android boot。
 4. 原始 Apple KC 可放在同一固件目录的 `kc27-original.bin`，或提供与 CI 完全相同的最终 `kc.bin`。两者都没有时，安装命令只分段请求对应的原厂 KC 和校验工具，拒绝整包下载。传入 `--offline` 后禁止网络获取。压缩备份另需电脑空间用于解压，平板需容纳独立工作盘并保留 2 GiB 以上余量。
 
 ```bash
@@ -27,10 +38,11 @@ python3 -B yudi.py install --disk "$disk"
 | 按需使用 | 行为 |
 | --- | --- |
 | `--raw-sha256 摘要` | 从备份清单取得解压后原始盘的 SHA-256，额外核对来源 |
-| `--network-dns 地址` | 用自己选择的可达 IPv4 DNS 启用访客联网。仅处理 xnu0，提供 DHCP 和用户态 IPv4 转发。默认关闭，拒绝已被管理的接口。不会修改全局防火墙、默认路由或 Android DNS。进程就绪不能证明已联网 |
+| `stage` 和 `finish` | 已有访客运行时用 `stage --disk "$disk"` 将新工作盘和运行包暂存到独立目录，不向访客写入或切换默认项。保存工作并正常关闭旧访客后，在同一个 `--state` 下执行 `finish` 完成安装和首次启动，不重复传盘。必须使用同一份安装包。 |
+| `--network-dns auto` 或 `--network-dns 地址` | `auto` 读取当前 Android 默认网络的 IPv4 DNS，并在装配时写入所选地址。 用自己选择的可达 IPv4 DNS 启用访客联网。仅处理 xnu0，提供 DHCP 和用户态 IPv4 转发。默认关闭，拒绝已被管理的接口。不会修改全局防火墙、默认路由或 Android DNS。进程就绪不能证明已联网 |
 | `python3 -B yudi.py sign` | 仅在电脑生成并验签 Anland APK。每次复用同一身份目录，密钥不上传 |
 | `python3 -B yudi.py start` 或 `status` | 启动已装版本或检查本次启动的呈现证据。不会重新安装 |
-| `python3 -B yudi.py module` | 用已安装的 Magisk 客户端提交模块。已有匹配模块时跳过，其他版本保留。需要重启时由设备持有人安排 |
+| `python3 -B yudi.py module` | 识别 KernelSU 或 Magisk 并向对应管理器提交模块。已有匹配模块时跳过，其他版本保留。需要重启时由设备持有人安排 |
 | `python3 -B yudi.py select --confirmed-desktop` | 仅在看到共享帧、手动确认桌面可用并正常关闭访客之后执行。备份、切换、校验默认项，失败时恢复 |
 | `python3 -B yudi.py restore` | 停止访客后恢复本次切换前的配置。当前项已被别人换过时拒绝覆盖。首次选择前没有配置时恢复到未选择状态 |
 

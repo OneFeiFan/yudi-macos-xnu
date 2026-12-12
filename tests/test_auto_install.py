@@ -60,6 +60,52 @@ class Installer(unittest.TestCase):
             manifest.write_text(json.dumps(doc))
             yudi.verify_firmware(self.root)
 
+    def test_companion_is_portable_without_private_keys_and_checked_on_import(self):
+        src = self.root/'private'
+        src.mkdir()
+        (src/'kc.bin').write_bytes(b'kernel')
+        (src/'keystore.bin').write_bytes(b'never copy this')
+        (src/'trustcache.bin').write_bytes(b'existing input')
+        (src/'trustcache-manifest.json').write_text(json.dumps({
+            'trustcache_sha256': yudi.sha(src/'trustcache.bin'), 'binaries': [{'sha256': 'approved'}]}))
+        bundle = self.root/'kit'
+        (bundle/'guest/release').mkdir(parents=True)
+        (bundle/'kernel').mkdir()
+        (bundle/'kernel/kernel.json').write_text(json.dumps({'result_sha256': yudi.sha(src/'kc.bin')}))
+        meta = bundle/'guest/release/MANIFEST.json'
+        meta.write_text(json.dumps({'guest_code_directories': [{'sha256': 'approved'}],
+                                    'hostdisk_payload_sha256': 'abc'}))
+        disk = self.root/'mac.img.zst'
+        sidecar = yudi.companion(disk)
+        with patch.object(yudi, 'KIT', bundle):
+            yudi.pack_inputs(src, sidecar, 'a'*64)
+            with zipfile.ZipFile(sidecar) as f:
+                self.assertEqual(set(f.namelist()), set(yudi.INPUT_FILES) | {'inputs.json'})
+            dest, digest = yudi.resolve_inputs(None, disk, self.root/'clean', None)
+            self.assertEqual(digest, 'a'*64)
+            self.assertEqual((dest/'kc.bin').read_bytes(), b'kernel')
+            with self.assertRaisesRegex(ValueError, 'Conflicting'):
+                yudi.resolve_inputs(None, disk, self.root/'clean', 'b'*64)
+            meta.write_text(json.dumps({'hostdisk_payload_sha256': 'different'}))
+            with self.assertRaisesRegex(ValueError, 'different guest'):
+                yudi.resolve_inputs(None, disk, self.root/'clean', None)
+
+    def test_cli_sign_and_saved_status_are_independent_of_disk_argument(self):
+        with patch.object(yudi, 'run'), patch.object(yudi, 'sign') as sign, \
+                patch('sys.argv', ['yudi.py', 'sign', '--state', str(self.root)]), \
+                patch.object(yudi.os, 'umask'):
+            yudi.main()
+            sign.assert_called_once_with(self.root)
+
+    def test_dns_uses_active_network_only(self):
+        dev = Mock()
+        dev.shell.return_value = ('Active default network: 102\nnetwork{100} DnsAddresses: [ /192.0.2.3 ]\n'
+                                  'network{102} DnsAddresses: [ /::1, /127.0.0.1, /192.168.1.1 ]')
+        self.assertEqual(yudi.android_dns(dev), '192.168.1.1')
+        dev.shell.return_value = 'Active default network: 101\nnetwork{100} DnsAddresses: [ /192.0.2.3 ]'
+        with self.assertRaisesRegex(ValueError, 'No usable IPv4'):
+            yudi.android_dns(dev)
+
     def test_local_archive_mismatch_and_resume(self):
         src = self.root/'backup.gz'
         src.write_bytes(gzip.compress(b'raw'))
@@ -172,6 +218,11 @@ class Installer(unittest.TestCase):
         dev.helper.side_effect = ['YUDI_KIT_STAGED ' + yudi.ROOT+'/releases/kit-'+'a'*16,
                                   'YUDI_GUEST_INSTALLED ' + 'b'*32]
         with patch.object(yudi, 'bind', side_effect=bind), patch.object(yudi, 'KIT', self.root):
+            args.action = 'stage'
+            yudi.install(dev, yudi.LEGACY, state, raw, 'digest', self.root, args)
+            self.assertEqual(dev.helper.call_count, 1)
+            self.assertEqual(json.loads((state/'session.json').read_text())['stage'], 'staged')
+            args.action = 'install'
             for _ in range(2):
                 yudi.install(dev, yudi.LEGACY, state, raw, 'digest', self.root, args)
             self.assertEqual(dev.push.call_count, 2)
