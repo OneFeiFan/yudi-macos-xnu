@@ -2,7 +2,7 @@
 # Combine only named artifacts from this workflow run. No device files are read.
 set -euo pipefail
 root=$(realpath "$1")
-cp docs/DEVICE-KIT.md "$root/README.md"
+printf '%s\n' '# yudi 图形与应用子包' '' '完整安装请在 GitHub Actions 的 Build yudi installation kit 中下载 yudi-install-kit。本子包只含图形组件和应用，不包括内核模块、访客内核和设备绑定工具。' > "$root/README.md"
 cd "$root"
 for part in host guest guest/release; do
     (cd "$part" && sha256sum --strict -c SHA256SUMS)

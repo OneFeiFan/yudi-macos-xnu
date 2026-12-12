@@ -79,6 +79,25 @@ digest=$(sha256sum "$archive" | cut -d' ' -f1)
 "${dev[@]}" shell "su -c 'sh $dir/stage-kit.sh $dir $sha $digest'"
 ```
 
-看到 `YUDI_KIT_STAGED` 表示已将独立目录放在平板上。该步骤不会开机、刷 boot、覆盖工作盘或改 active.conf。新工作盘还需在访客安装环境执行当前载荷的安装事务。只在该盘已经安装本包插件、原访客已安全停止、配套模块未被旧会话占用后，才用 `su -c 'sh /data/adb/yudi-macos/releases/实际版本/start.sh'` 启动。查看该目录 `run/state/visible-ab/` 中的启动和帧日志，确认桌面可交互且持续呈现共享帧。网络默认关闭。
+看到 `YUDI_KIT_STAGED` 表示已将独立目录放在平板上。该步骤不会开机、刷 boot、覆盖工作盘或改 active.conf。
+
+## 5. 在新盘安装插件并启动
+
+使用当前独立安装包顶层的脚本。不要运行早期归档里绑定其他磁盘的安装脚本。先在原桌面保存文件并安全停止原访客，确保原会话没有占用 xnu、yudi_scanout、yudi_dma16。安装器遇到已有模块时直接停止。已装好本次插件的工作盘可以跳过安装步骤。
+
+```bash
+"${dev[@]}" push install-kit-guest.sh "$dir/"
+"${dev[@]}" shell "su -c 'sh $dir/install-kit-guest.sh $sha'"
+```
+
+看到 `YUDI_GUEST_INSTALLED` 表示单用户访客已完成这次安装、同步并退出。缺少回执时保留现场，查看新版本 `run/state/setup-*.log`。脚本不会自动重启 Android。原盘、备份和 active.conf 均不参与此次写盘。
+
+确认已有可用的 Anland 客户端后，从自己的版本目录启动。
+
+```bash
+"${dev[@]}" shell "su -c 'sh /data/adb/yudi-macos/releases/$rev/start.sh'"
+```
+
+查看该目录 `run/state/visible-ab/` 中的启动和帧日志，确认桌面可交互且持续呈现共享帧。网络默认关闭。
 
 首次手动启动通过后再按 [Magisk 说明](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/MAGISK.md) 选择 candidate.conf 对应的版本。原配置和原盘要配套保留。当前工作流不含系统盘、Android 厂商启动镜像、个人密钥或访客私有固件。尚未验证一台完全空白的设备能从本包自动完成首次安装。

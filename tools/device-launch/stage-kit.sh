@@ -23,8 +23,10 @@ target=$root/releases/$rev
 test ! -e "$target" && test ! -L "$target" || fail 'release already exists'
 tmp=$(mktemp -d "$root/releases/.stage-XXXXXXXX")
 tar -xzf "$archive" -C "$tmp"
+chown -R 0:0 "$tmp"
 test "$(sha256sum "$tmp/start.sh" | cut -d ' ' -f1)" = "$sha" || fail 'launcher checksum'
 chmod 700 "$tmp" "$tmp/start.sh"
+test "$(stat -c '%u:%g:%a' "$tmp")" = 0:0:700 || fail 'release ownership'
 sh "$tmp/start.sh" --check
 mv -n "$tmp" "$target"
 test ! -d "$tmp" || fail 'release name collision'

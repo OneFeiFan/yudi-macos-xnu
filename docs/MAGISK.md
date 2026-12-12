@@ -1,5 +1,7 @@
 # 接入 Magisk 手动启动
 
+> **当前 Actions 候选**请先读[免编译安装包指南](DEVICE-KIT.md)。下文的早期构建记录可能引用专用路径、旧版固件和启动参数，请勿与当前安装包混用。以包内的启动模板、摘要及安装事务为准。
+
 先按 [平板安装手册](INSTALL.md) 装好匹配的 Android FKI 内核、yudi 运行包、已签名 Anland APK 和 Launcher 模块。Magisk 的「操作」按钮通过已准备的设备启动器启动 macOS。
 
 ## 1. 放入设备启动器
