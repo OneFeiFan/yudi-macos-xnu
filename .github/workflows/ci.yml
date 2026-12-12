@@ -1,6 +1,7 @@
 name: Build public components
 
 on:
+  workflow_call:
   pull_request:
   push:
     paths:

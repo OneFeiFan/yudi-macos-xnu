@@ -1,5 +1,6 @@
 name: Build yudi Metal guest bundle (arm64e)
 on:
+  workflow_call:
   workflow_dispatch:
   push:
     branches: [main]
