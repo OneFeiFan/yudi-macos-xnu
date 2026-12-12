@@ -47,14 +47,37 @@ class Binding(unittest.TestCase):
                      "paired_runtime_sha256": host, "android_module_sha256": modules,
                      "graphics_source": "fixture"}
 
-    def bind(self):
-        binder.bind(self.root, self.args, 167, 50000000000)
+    def bind(self, size=50000000000, **kwargs):
+        params = dict(disk='/data/local/tmp/repro/new.img',
+                      root_uuid='12345678-aaaa-bbbb-cccc-111122223333',
+                      boot_uuid='87654321-dddd-eeee-ffff-999988887777')
+        params.update(kwargs)
+        binder.bind(self.root, self.args, 167, size, **params)
+
+    def test_invalid_binding(self):
+        for disk in ('/data/local/tmp/xnu/mac2.img', '/data/local/tmp/a/../x.img',
+                     '/data/local/tmp/repro/x;id.img', '/sdcard/work.img'):
+            with self.assertRaises(ValueError):
+                self.bind(disk=disk)
+        with self.assertRaises(ValueError):
+            self.bind(root_uuid='not-a-uuid')
+        with self.assertRaises(ValueError):
+            self.bind(consumer='com.example')
+        self.assertFalse((self.root / "start-main.sh").exists())
 
     def test_launch(self):
         self.bind()
         launcher = self.root / "start.sh"
         probe = (self.root / "boot-probe.sh").read_text()
         self.assertIn("167 50000000000", probe)
+        self.assertIn('disk=/data/local/tmp/repro/new.img', probe)
+        self.assertIn('root_uuid=12345678-AAAA-BBBB-CCCC-111122223333', probe)
+        self.assertIn('preboot_uuid=87654321-DDDD-EEEE-FFFF-999988887777', probe)
+        self.assertNotIn('yudi-redeploy-', probe)
+        self.assertIn('YUDI_CONSUMER=com.anland.consumer\n', launcher.read_text())
+        self.assertIn('input_in="$s/input"', probe)
+        self.assertIn('"$E/input"', (self.root / 'bridge-runtime.sh').read_text())
+        self.assertIn('"$repair/pool-watch.sh"', (self.root / 'start-main.sh').read_text())
         self.assertIn('hostdisk="$here/guest/yudi-payload.img" hostdisk_rw=0', probe)
         self.assertIn("yudi-shared-copy-only=1", probe)
         self.assertIn("export VIRGL_FKI_VIDEO_GROUP_FIRST=0", launcher.read_text())
@@ -77,7 +100,7 @@ class Binding(unittest.TestCase):
             self.assertFalse((self.root / "start-main.sh").exists())
             path.write_bytes(original)
         with self.assertRaisesRegex(ValueError, "disk identity"):
-            binder.bind(self.root, self.args, 167, 123)
+            self.bind(size=123)
         (self.root / "foreign").symlink_to(self.root / "start.sh")
         with self.assertRaisesRegex(ValueError, "regular files"):
             self.bind()

@@ -1,6 +1,6 @@
 #!/system/bin/sh
 set -eu
-s=/data/local/tmp/xnu-native-e2e-test
+s=${YUDI_STATE_DIR:-/data/local/tmp/xnu-native-e2e-test}
 r=$s/visible-ab
 c=/data/local/chroots/debian-arm64/rootfs
 repair=/data/local/tmp/yudi-redeploy-20261207/github-47723555518
@@ -17,7 +17,11 @@ if [ -z "$runtime_dir" ] && [ -x "$here/bin/vgpu-daemon-m2v-fence" ] && [ -d "$h
 fi
 tag=${1:-zero-diag-launcher-$(cut -c1-8 /proc/sys/kernel/random/boot_id)-$(cut -d' ' -f1 /proc/uptime | tr -d '.')}
 mode=${2:-observe}
-consumer=com.anland.consumer.yudisafefence
+consumer=${YUDI_CONSUMER:-com.anland.consumer}
+case "$consumer" in
+    com.anland.consumer|com.anland.consumer.yudisafefence) ;;
+    *) echo 'Unsupported Anland application ID' >&2; exit 2 ;;
+esac
 case "$tag" in zero-diag-[a-z]*) : ;; *) printf '%s\n' 'STARTUP_FAILED invalid session tag' >&2; exit 2 ;; esac
 case "$tag" in *[!a-zA-Z0-9_-]*) printf '%s\n' 'STARTUP_FAILED invalid tag characters' >&2; exit 2 ;; esac
 case "$mode" in observe|stop-on-gpu) : ;; *) printf '%s\n' 'STARTUP_FAILED invalid observation mode' >&2; exit 2 ;; esac
@@ -112,12 +116,12 @@ else
     require 'host checksum mismatch' test "$(toybox sha256sum "$c/tmp/yudi-github-20261207/vgpu-daemon-m2v-fence" | cut -d ' ' -f 1)" = f0c3d8691955b4b3cb96e215ba704bc1034c4dbaaccbb6d8756450ff657cc1a2
     require 'display bridge is missing' test -x "$c/tmp/yudi-github-20261207/display-bridge"
 fi
-record "event=disk_identity value=$(stat -c '%i,%s,%Y' "/data/local/tmp/yudi-redeploy-20261207/work-disk.img")"
+record "event=disk_identity value=$(stat -c '%i,%s,%Y' "${YUDI_WORK_DISK:?missing bound disk}")"
 stage=consumer
 record event=stage_start
 surface_ready() {
     dumpsys SurfaceFlinger --list |
-        grep -E 'SurfaceView.*com[.]anland[.]consumer[.]yudisafefence' |
+        grep -F 'SurfaceView' | grep -F "$consumer/" |
         grep -v '!handle' | grep -q .
 }
 require 'consumer force-stop failed' am force-stop "$consumer"
@@ -127,7 +131,7 @@ for i in $(seq 1 80); do
     sleep .25
 done
 surface_ready || fail 'consumer framebuffer did not become ready'
-if test -S "$c/tmp/yudi-scanout-lease/scanout.sock"; then
+if [ -z "$runtime_dir" ] && test -S "$c/tmp/yudi-scanout-lease/scanout.sock"; then
     if ps -A | grep -E 'mac-anland-desk|vgpu-daemon-lea' | grep -v grep; then fail 'legacy scanout process remains'; fi
     rm -f "$c/tmp/yudi-scanout-lease/scanout.sock"
 fi
@@ -160,7 +164,7 @@ grep -Fq "$marker" "$base.kernel.log" || fail 'raw kernel collector did not rece
 require 'kernel collector exited before module loading' kill -0 "$(cat "$base.kernel.pid")"
 require 'watcher exited before module loading' kill -0 "$(cat "$base.watch.pid")"
 record event=capture_ready
-launch pool "$base.pool.log" sh "$s/unified-dma16/pool-watch.sh" "$tag" "$trace"
+launch pool "$base.pool.log" sh "$repair/pool-watch.sh" "$tag" "$trace"
 # Built-in FKI publishes hostcall independently of xnu.ko. Let KGSL reserve
 # its VA and the daemon open that channel before WindowServer can request
 # Metal. The legacy chroot needs xnufb, and some hosts register hostcall only

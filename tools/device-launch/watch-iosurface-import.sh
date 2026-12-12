@@ -1,7 +1,7 @@
 #!/system/bin/sh
 set -eu
 set -o pipefail
-s=/data/local/tmp/xnu-native-e2e-test
+s=${YUDI_STATE_DIR:-/data/local/tmp/xnu-native-e2e-test}
 r=$s/visible-ab
 tag=$1
 trace=$2

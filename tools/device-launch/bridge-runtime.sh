@@ -10,7 +10,7 @@ P=${1:?runtime directory}
 TAG=${2:?session tag}
 LIB=$P/lib
 RUN=$P/run
-E=/data/local/tmp/xnu-native-e2e-test
+E=${YUDI_STATE_DIR:-/data/local/tmp/xnu-native-e2e-test}
 mkdir -p "$RUN"
 
 dev=$(cat /sys/class/misc/xnufb/dev)
@@ -23,4 +23,4 @@ export VK_DRIVER_FILES="$P/share/freedreno_icd.json"
 export YUDI_GPU_FRAME_LOG="$E/visible-ab/$TAG.frames.csv"
 exec "$LIB/ld-linux-aarch64.so.1" --library-path "$LIB" \
     "$P/bin/display-bridge" /data/local/tmp/display_daemon.sock \
-    "$E/no-raw-fallback" 1280 800 "$E/input-in"
+    "$E/no-raw-fallback" 1280 800 "$E/input"
