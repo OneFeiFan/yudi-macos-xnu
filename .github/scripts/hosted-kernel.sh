@@ -5,12 +5,8 @@ export XNULINUX_SRC="$GITHUB_WORKSPACE/yudi/source/xnulinux"
 export YUDI_KC_BUILD_ONLY=1
 git config --global user.name 'CI build'
 git config --global user.email 'ci@users.noreply.github.com'
-python3 scripts/setup-env.py sources --part inputs
-profile=configs/macos-27.2-26B123.json
-python3 scripts/macos-inputs.py --profile "$profile" --output out/kc/metadata
-python3 scripts/macos-fetch-member.py KernelCache --profile "$profile" \
-  --inventory out/kc/metadata/identities.json --identity vma2macosap --output-dir out/kc
-toolchains/ipsw/ipsw img4 im4p extract -o out/kc/kc27.bin out/kc/kernelcache.release.vma2
+mkdir -p out/kc
+python3 -B "$GITHUB_WORKSPACE/yudi/tools/get-stock-kc.py" --fetch out/kc/kc27.bin
 test -s out/kc/kc27.bin
 python3 scripts/setup-env.py toolchain
 python3 scripts/setup-env.py x12377
