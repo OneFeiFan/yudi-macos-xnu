@@ -9,6 +9,10 @@ on:
       - '.github/scripts/install-kit.sh'
       - 'tools/prepare-kit.py'
       - 'tools/installer/**'
+      - 'tools/build.py'
+      - 'magisk/**'
+      - 'tests/test_runtime_update.py'
+      - 'tests/test_update_channel.js'
       - 'tools/get-yudi-kit.py'
       - 'tests/test_auto_install.py'
       - 'tests/test_guest_inputs.py'
@@ -20,6 +24,8 @@ on:
       - 'tools/device-launch/**'
       - 'tools/guest-install.sh.in'
       - 'docs/DEVICE-KIT.md'
+      - 'docs/UPGRADE.md'
+      - '.github/workflows/publish-runtime.yml'
 permissions:
   contents: read
   actions: read
@@ -101,6 +107,15 @@ jobs:
           python3 -B dist/yudi.py sign --state "$RUNNER_TEMP/yudi-private"
           apksigner verify --verbose "$RUNNER_TEMP/yudi-private/anland.apk"
           python3 -B dist/prepare.py --check
+          python3 -B tests/test_runtime_update.py
+          node tests/test_update_channel.js
+          python3 -B dist/updates.py pack --kit dist --output release-assets
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yudi-release-assets
+          path: release-assets/
+          if-no-files-found: error
+          compression-level: 0
       - uses: actions/upload-artifact@v4
         with:
           name: yudi-install-kit

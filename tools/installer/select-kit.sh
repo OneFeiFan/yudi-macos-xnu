@@ -16,6 +16,7 @@ test "$(readlink -f "$r")" = "$r"
 test "$(stat -c '%u:%g:%a' "$r")" = 0:0:700
 exec 9>"$r/.select.lock"
 flock -n 0 <&9
+test ! -e "$r/.upgrade-pending" || { echo "Resolve pending upgrade first" >&2; exit 1; }
 rev=kit-$(printf '%.16s' "$sha")
 slot="$r/selection-$rev"
 active="$r/active.conf"

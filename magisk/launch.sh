@@ -69,6 +69,7 @@ printf 'Runtime release %s verified.\n' "$revision"
 if [ "$mode" = --start ]; then
     [ "$runtime" = /data/adb/yudi-macos ] && [ "$owner" = 0 ] ||
         fail "Launch requires the Android runtime directory and root."
+    [ ! -e "$runtime/.upgrade-pending" ] || fail "Finish or restore the pending runtime update first."
     if [ -d /sys/module/xnu ]; then
         printf 'The macOS runtime is already loaded.\n'
         exit 0

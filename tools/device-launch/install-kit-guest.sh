@@ -119,5 +119,9 @@ fi
 if [ "$(cat /sys/module/firmware_class/parameters/path)" = "$root/firmware" ]; then
     printf '%s\n' "$old_path" > /sys/module/firmware_class/parameters/path
 fi
+for provider in yudi_scanout yudi_dma16; do
+    test "$(cat "/sys/module/$provider/refcnt")" = 0 || fail "provider still busy: $provider"
+    rmmod "$provider"
+done
 sync
 echo "YUDI_GUEST_INSTALLED $nonce"

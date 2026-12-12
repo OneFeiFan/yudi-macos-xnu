@@ -1,0 +1,39 @@
+name: Publish yudi runtime
+on:
+  push:
+    tags: ['runtime-v*']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Use only a successful kit built for the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$GITHUB_REF_NAME
+          [[ $tag =~ ^runtime-v[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.]+)?$ ]]
+          repo=$GITHUB_REPOSITORY
+          gh api "repos/$repo/actions/runs?head_sha=$GITHUB_SHA&per_page=100" > runs.json
+          id=$(jq -er --arg repo "$repo" --arg sha "$GITHUB_SHA" '
+             [.workflow_runs[] | select(.path==".github/workflows/install-kit.yml"
+              and .conclusion=="success" and .head_sha==$sha and .head_repository.full_name==$repo
+              and (.event=="workflow_dispatch" or .event=="push"))][0].id' runs.json)
+          gh run download "$id" -R "$repo" -n yudi-release-assets -D release
+          cd release
+          index="yudi-runtime-26B123-$GITHUB_SHA.json"
+          jq -e --arg rev "$GITHUB_SHA" '.device=="yudi" and .revision==$rev and .build=="26B123" and .schema==1' "$index"
+          test -s yudi-macos-magisk.zip && test -s yudi-install-kit.zip
+          for group in guest network kernel host anland modules components installer; do
+            digest=$(jq -er --arg g "$group" '.parts[$g]' "$index")
+            echo "$digest  yudi-$group.zip" | sha256sum --strict -c -
+          done
+          options=(--latest=false)
+          if [[ $tag == runtime-v*-* ]]; then options+=(--prerelease); fi
+          gh release create "$tag" --repo "$repo" --verify-tag --title "Yudi · $tag" \
+            --notes "yudi · 26B123 · 运行组件更新。保留 macOS 工作盘，不含 Android boot。构建 $id。https://github.com/$repo/blob/$GITHUB_SHA/docs/UPGRADE.md" \
+            "${options[@]}" --draft ./*.zip "$index"
+          gh release edit "$tag" --repo "$repo" --draft=false --latest=false

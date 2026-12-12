@@ -407,7 +407,7 @@ def work_disk(record):
     return disk
 
 
-def running_disk(dev, fw):
+def running_disk(dev, fw, *, upgrade=False):
     """Pin layout to the live guest. Never read or transfer an OS image."""
     from uuid import UUID
     data = dev.shell('cd /sys/module/xnu/parameters; '
@@ -430,7 +430,11 @@ def running_disk(dev, fw):
     links, inode, size = map(int, actual[0].split())
     need(links == 1 and inode > 0 and size > 0 and size % 512 == 0, 'Invalid running disk identity')
     expected = [pairing()['payload'], sha(fw/'kc.bin'), sha(fw/'trustcache.bin'), sha(fw/'trustcache-manifest.json')]
-    need([row.split()[0] for row in actual[1:]] == expected,
+    current = [row.split()[0] for row in actual[1:]]
+    if upgrade:
+        return dict(reuse=disk, inode=inode, bytes=size, uuids=uuids, previous=folder.rsplit('/', 1)[0],
+                    current=current, incoming=expected)
+    need(current == expected,
          'Guest payload or firmware changed. Reuse cannot install a different guest.')
     return dict(reuse=disk, inode=inode, bytes=size, uuids=uuids, previous=folder.rsplit('/', 1)[0])
 
@@ -608,7 +612,8 @@ def stage_archive(dev, record, path, prepared):
         need(sha(archive) == record['archive'], 'Local archive changed')
         if dev.shell(f'if test -e {release}; then echo staged; fi', True) != 'staged':
             dev.push(archive, folder + '/' + archive.name)
-            result = dev.helper('stage-kit.sh', folder, record['launcher'], record['archive'])
+            base = [record['previous_sha']] if record.get('upgrade') else []
+            result = dev.helper('stage-kit.sh', folder, record['launcher'], record['archive'], *base)
             need('YUDI_KIT_STAGED ' + release in result, 'No staging receipt')
         check_release(dev, record)
         save(path, record, 'staged')
@@ -665,6 +670,12 @@ def status(dev, record, wait=False):
                           f'tail -n 1 {base}.frames.csv 2>/dev/null || true; '
                           f'tail -n 1 {base}.bridge.log 2>/dev/null || true', True).splitlines()
         if len(lines) == 2 and shared(*lines):
+            if record.get('upgrade'):
+                # A stale log from an older launch on the same disk is insufficient.
+                dev.shell(f'test "$(cat /sys/module/firmware_class/parameters/path)" = {target(record)}/firmware; '
+                          f'pid=$(cat {base}.insmod.pid); case "$pid" in ""|*[!0-9]*) exit 1;; esac; '
+                          f'test "$(cut -d " " -f22 /proc/$pid/stat)" = "$(cat {base}.insmod.starttime)"; '
+                          f'tr "\\000" "\\n" </proc/$pid/cmdline | grep -Fxq {target(record)}/modules/xnu.ko', True)
             print('YUDI_SHARED_FRAME', *lines)
             if record.get('dns'):
                 ready = dev.shell(f'if grep -q YUDI_NET_READY {base}.net.log && '
@@ -687,20 +698,66 @@ def shared(frame, line):
             and int(fields.get('presented', '0')) > 0)
 
 
-def add_module(dev):
+def update_app(dev, state):
+    """Opt-in upgrade of the original Anland package with its saved identity."""
+    dev.shell(IDLE, True)
+    need(dev.preflight() == APP, 'This APK cannot replace a different Anland variant')
+    paths = dev.shell('pm path '+APP).splitlines()
+    need(len(paths) == 1 and paths[0].startswith('package:/data/app/') and paths[0].endswith('/base.apk'),
+         'Expected one ordinary Anland APK')
+    need((state/'identity/anland.p12').is_file(), 'Use the original --state that signed the installed app')
+    aapt = tool('aapt')
+    def signing_id(file):
+        info = run([tool('apksigner'), 'verify', '--print-certs', file], stdout=subprocess.PIPE, text=True).stdout
+        found = re.findall(r'certificate SHA-256 digest: ([0-9a-f]{64})', info)
+        need(len(found) == 1, 'Expected one application signer')
+        return found[0]
+    with tempfile.TemporaryDirectory(dir=state) as temp:
+        src = Path(temp)/'previous.apk'
+        run([*dev.cmd, 'pull', paths[0][8:], dev.local(src)])
+        old = signing_id(src)
+        apk = sign(state)
+        desc = run([aapt,'dump','badging',apk],stdout=subprocess.PIPE,text=True).stdout
+        need(desc.startswith("package: name='" + APP + "' ") and old == signing_id(apk),
+             'Package or signing certificate mismatch. Existing app untouched.')
+        if sha(src) == sha(apk):
+            print('YUDI_APP_CURRENT')
+            return
+        backup = state/('anland-before-'+sha(src)+'.apk')
+        if not backup.exists():
+            os.link(src,backup)
+        need(not backup.is_symlink() and sha(backup)==sha(src), 'APK backup mismatch')
+        run([*dev.cmd,'install','-r',dev.local(apk)])
+        print('YUDI_APP_UPDATED',APP,'Previous APK:',backup)
+
+
+def add_module(dev, update=False):
     package = KIT/'components/yudi-macos-magisk.zip'
     with zipfile.ZipFile(package) as zipped:
-        expected = hashlib.sha256(zipped.read('launch.sh')).hexdigest()
-    if dev.shell(f'if test -f {MODULE}; then echo yes; fi', True) == 'yes':
-        need(dev.shell(f'sha256sum {MODULE}', True).split()[0] == expected,
-             'Existing module is different. Preserved the installed module.')
-        print('Matching launcher already present.')
-        return
+        names = ['launch.sh','action.sh','module.prop','version.sh','webroot/index.html',
+                 'webroot/channel.js','webroot/app.js','webroot/style.css']
+        expected = [hashlib.sha256(zipped.read(name)).hexdigest() for name in names]
+    module_dir = MODULE.rsplit('/',1)[0]
+    present = dev.shell(f'if test -f {MODULE}; then echo yes; fi', True) == 'yes'
+    if present:
+        actual = dev.shell(f'cd {module_dir}; for f in {" ".join(names)}; do '
+                           'if test -f "$f"; then sha256sum "$f"; else echo missing; fi; done', True)
+        hashes = [line.split()[0] for line in actual.splitlines()]
+        if hashes == expected:
+            print('Matching launcher and WebUI already present.')
+            return
+        need(update, 'Module differs. Use module-update explicitly or update in the manager.')
+        need(hashes[:3] == ['d2cfce0d59921d6740ef2ee808ffb0ec977c461f064a86fc52c9990e966e4c48',
+                           '0f8e772b6daa1e821506e0e0fa70d1c3f40445024e15bcc2b8c55f1c1e37c416',
+                           'd63e621439013d9b7ccffc17ed6284df74f1732fc16c6032e9cde1b05fa2a28f']
+             and hashes[3:] == ['missing']*5, 'Unrecognized module. Preserving it. Use the manager.')
+    else:
+        need(not update, 'No installed module. Use module for first installation.')
     manager = dev.shell('if command -v ksud >/dev/null; then echo kernelsu; '
                         'elif command -v magisk >/dev/null; then echo magisk; fi', True)
     need(manager in ('kernelsu', 'magisk'), 'No supported module manager found')
     command = 'ksud module install' if manager == 'kernelsu' else 'magisk --install-module'
-    dev.shell('test ! -e /data/adb/modules/yudi.macos.launcher; '
+    dev.shell(('test ! -e /data/adb/modules/yudi.macos.launcher; ' if not present else '') +
               'test ! -e /data/adb/modules_update/yudi.macos.launcher', True)
     out = '/data/local/tmp/yudi-module-' + secrets.token_hex(10) + '.zip'
     dev.push(package, out)
@@ -712,7 +769,7 @@ def add_module(dev):
 def main():
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action', choices=('plan', 'inputs', 'offline', 'reuse', 'stage', 'finish', 'install', 'pack', 'sign', 'kernel', 'module', 'start',
+    p.add_argument('action', choices=('upgrade', 'apply', 'confirm', 'rollback', 'app-update', 'module-update', 'plan', 'inputs', 'offline', 'reuse', 'stage', 'finish', 'install', 'pack', 'sign', 'kernel', 'module', 'start',
                                       'status', 'select', 'restore'), nargs='?', default='plan')
     p.add_argument('--state', type=Path, default=Path.home()/'.local/share/yudi-kit/current')
     p.add_argument('--disk', type=Path)
@@ -726,27 +783,39 @@ def main():
     p.add_argument('--consumer', choices=(APP, LEGACY), help='Use an already installed Anland variant')
     p.add_argument('--no-start', action='store_true')
     p.add_argument('--tag', help='specific Android kernel project release')
+    p.add_argument('--shutdown-guest', action='store_true', help='After saving work, stop only the bound macOS guest')
     p.add_argument('--confirmed-desktop', action='store_true')
     args = p.parse_args()
+    need(not args.shutdown_guest or args.action in ('apply','rollback'), 'Only apply or rollback can stop a guest')
     run([*PY, KIT/'prepare.py', '--check'])
     state = args.state.absolute()
     private(state)
     with (state/'installer.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         path = state/'session.json'
+        if args.action == 'app-update':
+            return update_app(Device(args.serial), state)
         if args.action == 'sign':
             return sign(state)
         if args.action == 'kernel':
             from kernel_release import download
             need(not args.offline, 'Kernel download requires a network connection')
             return download(state, args.tag)
-        if args.action in ('module', 'finish', 'start', 'status', 'select', 'restore'):
+        if args.action in ('apply', 'confirm', 'rollback', 'module-update', 'module', 'finish', 'start', 'status', 'select', 'restore'):
             dev = Device(args.serial)
-            if args.action == 'module':
+            if args.action in ('module','module-update'):
                 dev.preflight(preferred=args.consumer)
-                return add_module(dev)
+                return add_module(dev, args.action == 'module-update')
             record = json.loads(path.read_text())
             need(dev.serial == record['serial'] and record['kit'] == sha(KIT/'SHA256SUMS'), 'Wrong device or kit')
+            if args.action in ('apply','rollback','confirm'):
+                import runtime_update
+                dev.preflight(preferred=record['app'])
+                return runtime_update.run(dev,path,record,args)
+            if record.get('upgrade'):
+                need(args.action in ('status','start'), 'Use apply, confirm or rollback for this upgrade')
+                if args.action == 'status':
+                    need(record['stage'] in ('launched','started','committed','starting'), 'No active trial')
             if args.action == 'restore':
                 need(dev.shell('getprop ro.product.device') == 'yudi', 'Wrong tablet')
                 target(record)
@@ -758,16 +827,18 @@ def main():
             check_release(dev, record)
             if args.action == 'status':
                 status(dev, record)
+                if record.get('stage') == 'committed':
+                    return
                 record['observed_tag'] = record['tag']
                 return save(path, record, 'started')
             if args.action == 'select':
                 need(record['stage'] == 'started' and record.get('observed_tag') == record.get('tag')
                      and args.confirmed_desktop, 'Confirm Finder first with --confirmed-desktop')
                 return dev.helper('select-kit.sh', 'select', record['launcher'])
-            need(record['stage'] in ('installed', 'reused', 'started'), 'Guest installation not complete')
+            need(record['stage'] in ('installed', 'reused', 'started', 'trial'), 'Guest installation not complete')
             return start(dev, path, record)
         if args.network_dns == 'auto':
-            need(args.action in ('plan', 'install', 'stage', 'reuse'), 'Automatic DNS needs a connected yudi tablet')
+            need(args.action in ('plan', 'install', 'stage', 'reuse', 'upgrade'), 'Automatic DNS needs a connected yudi tablet')
             dev = Device(args.serial)
             need(dev.shell('getprop ro.product.device') == 'yudi', 'Wrong tablet')
             args.serial = dev.serial
@@ -784,13 +855,16 @@ def main():
             result = firmware(src.resolve(), state, args.stock_kc, args.offline)
             print('YUDI_INPUTS_READY', result)
             return
-        if args.action == 'reuse':
+        if args.action in ('reuse','upgrade'):
             need(not args.disk and not args.raw_sha256 and not args.output,
                  'Use reuse without a local disk')
             dev = Device(args.serial)
             app = dev.preflight(preferred=args.consumer)
             src, _ = inputs_for(args, state)
             fw = firmware(src.resolve(), state, args.stock_kc, args.offline)
+            if args.action == 'upgrade':
+                import runtime_update
+                return runtime_update.prepare(dev, app, state, fw, args)
             return reuse(dev, app, state, fw, args)
         need(args.disk, 'Provide --disk local.img[.zst|.gz]')
         need(args.disk.is_file(), 'Only an existing local image is accepted')

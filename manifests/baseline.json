@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "0.1.0-alpha.1",
+  "version": "0.2.0-alpha.1",
   "device": "yudi",
   "macos_build": "26B123",
   "runtime_contract": "yudi-20261205",

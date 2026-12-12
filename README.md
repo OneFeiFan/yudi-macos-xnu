@@ -10,7 +10,9 @@
 
 ## 从哪里开始
 
-**平板上已有能运行的工作盘**　[复用已传的工作盘](docs/DEVICE-KIT.md#更新启动器或联网组件沿用已传的工作盘)时，只要访客图形载荷和配套固件相同，就可直接更新启动器和联网组件，无需再传系统盘。
+**已有安装包，想更新运行组件**　[原地升级与回退](docs/UPGRADE.md)支持沿用工作盘、增量传输、试启动后确认。新版 KernelSU 模块可以在 WebUI 手动检查 GitHub Releases。macOS 系统版本与 Android 启动分区保持不变。
+
+**只需更换启动器或网络**　[复用已传的工作盘](docs/DEVICE-KIT.md#更新启动器或联网组件沿用已传的工作盘)时，只要访客图形载荷和配套固件相同，就可直接更新启动器和联网组件，无需再传系统盘。
 
 **首次安装**　准备 macOS 27.2（26B123）系统盘和[配套 Android 内核](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases)。在新版安装包目录运行 `python3 -B yudi.py inputs` 即可自动准备访客 KC、完整缓存和清单。首次只下载约 23.6 MB 原厂成员，不需要从旧设备导出配套文件。也可直接使用[自动安装入口](docs/DEVICE-KIT.md#自动安装入口)，由安装器按需准备。新生成的配套文件还需单独验证首次启动。
 
@@ -46,6 +48,6 @@ python3 tools/build.py components --output out
 
 12 月 6 日的实机组合测试记录了 3,004 个共享单拷贝呈现帧、47 次视频页组分配拒绝和 1 次合成栅栏超时。这轮记录来自已配好的运行环境。长期稳定性和冷启动仍需跟踪。升级前请保留工作盘和配套启动包。[已知问题](docs/RELEASE-NOTES.md) · [组件校验值](manifests/verified-graphics-20261206.json) · [升级与恢复](docs/INSTALL.md#升级与恢复)
 
-Magisk 模块卡显示启动器版本，准备好配套运行包后，点「操作」可手动启动。升级已有配置时，可用 `python3 tools/build.py update-plan --installed /path/to/installed-version.json` 比对版本和摘要。[更新与恢复步骤](docs/INSTALL.md#升级与恢复) · [Magisk 接入](docs/MAGISK.md)
+模块卡片显示启动器版本，点「操作」可手动启动。已安装的工作盘优先按[增量更新流程](docs/UPGRADE.md)操作。[更新与恢复步骤](docs/INSTALL.md#升级与恢复) · [Magisk 接入](docs/MAGISK.md)
 
 仓库发布源码和构建配方。macOS 磁盘、SDK、厂商文件和个人配置由构建者在本地准备。[源码目录](source/README.md) · [上游与致谢](docs/UPSTREAMS.md) · [镜像工具来源](vendor/macos27/NOTICE)
