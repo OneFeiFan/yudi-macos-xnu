@@ -4,6 +4,8 @@
 
 建议先看[本次实机结果与限制](docs/DEVICE-20261212.md)、[三个上游的移植清单](docs/UPSTREAM-PORTS.md)和[构建复现记录](docs/REPRODUCIBILITY.md)。组合测试用本地网页，未验证外网。当前版本仍有帧率和内存回收方面的限制。
 
+[本轮云端构建、二进制差异和实机安装记录](docs/CI-20261212.md)
+
 ## 从哪里开始
 
 **优先[下载 GitHub Actions 安装包](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/install-kit.yml)**。选择成功的构建，下载页面底部的 `yudi-install-kit`，按[免编译安装说明](docs/DEVICE-KIT.md)准备本机输入。有冷备份可以完全跳过系统镜像下载。安装包不包含系统盘、Android boot、设备签名密钥或访客的私人固件。云端构建通过和整机首次安装通过分别记录。

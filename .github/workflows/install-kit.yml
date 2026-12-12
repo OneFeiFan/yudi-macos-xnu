@@ -3,7 +3,15 @@ on:
   workflow_dispatch:
   push:
     branches: [codex/yudi-upstream-20261212]
-    paths: ['.github/kit-inputs.json', '.github/workflows/install-kit.yml', '.github/scripts/install-kit.sh']
+    paths:
+      - '.github/kit-inputs.json'
+      - '.github/workflows/install-kit.yml'
+      - '.github/scripts/install-kit.sh'
+      - 'tools/prepare-kit.py'
+      - 'tools/assemble-kernel.py'
+      - 'tools/device-launch/**'
+      - 'tools/guest-install.sh.in'
+      - 'docs/DEVICE-KIT.md'
 permissions:
   contents: read
   actions: read
