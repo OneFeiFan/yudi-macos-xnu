@@ -8,6 +8,9 @@ on:
       - '.github/workflows/install-kit.yml'
       - '.github/scripts/install-kit.sh'
       - 'tools/prepare-kit.py'
+      - 'tools/installer/**'
+      - 'tools/get-yudi-kit.py'
+      - 'tests/test_auto_install.py'
       - 'tools/disk_layout.py'
       - 'tests/test_disk_layout.py'
       - 'tools/assemble-kernel.py'
@@ -28,10 +31,26 @@ jobs:
   kernel:
     if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/hosted-kernel.yml
+  guest-network:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build optional user-mode IPv4 for xnu0 and check a DHCP exchange
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y libslirp-dev pkg-config
+          bash tools/installer/network/build.sh network
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yudi-guest-network
+          path: network/
+          if-no-files-found: error
   assemble:
-    needs: [components, modules, kernel]
+    needs: [components, modules, kernel, guest-network]
     if: >-
-      always() && !cancelled() &&
+      always() && !cancelled() && needs.guest-network.result == 'success' &&
       ((github.event_name == 'push' && github.repository == 'OneFeiFan/yudi-macos-xnu') ||
       (needs.components.result == 'success' && needs.modules.result == 'success' && needs.kernel.result == 'success'))
     runs-on: ubuntu-24.04
@@ -39,11 +58,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Retrieve the three builds from this run
+      - uses: actions/download-artifact@v4
+        with:
+          name: yudi-guest-network
+          path: inputs/network
+      - name: Retrieve modules, Android Image, graphics and guest from this run
         if: github.event_name == 'workflow_dispatch'
         uses: actions/download-artifact@v4
         with:
-          pattern: '{yudi-device-kit,yudi-fki-5.10.272-modules,yudi-guest-kernel-arm64e}'
+          pattern: '{yudi-device-kit,yudi-fki-5.10.272-modules,yudi-fki-5.10.272-Image,yudi-guest-kernel-arm64e}'
           path: inputs
       - name: Verify fixed inputs for the published candidate
         if: github.event_name == 'push'
@@ -52,18 +75,27 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p inputs
-          for part in components modules kernel; do
+          for part in components modules kernel image image_modules; do
             read -r id name digest rev run < <(jq -r --arg part "$part" '.[$part] | [.artifact,.name,.sha256,.source,.run] | @tsv' .github/kit-inputs.json)
-            [[ "$id" =~ ^[0-9]+$ && "$name" =~ ^yudi-[a-z0-9.-]+$ ]]
+            [[ "$id" =~ ^[0-9]+$ && "$name" =~ ^yudi-[a-zA-Z0-9.-]+$ ]]
             api="repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
             gh api "$api" | jq -e --arg rev "$rev" --arg run "$run" --arg name "$name" \
               '.name==$name and .workflow_run.head_sha==$rev and (.workflow_run.id|tostring)==$run and .expired==false'
             gh api "$api/zip" > "$RUNNER_TEMP/$id.zip"
             echo "$digest  $RUNNER_TEMP/$id.zip" | sha256sum --strict -c -
+            if [[ "$part" == image_modules ]]; then name=paired-modules; fi
             unzip -q "$RUNNER_TEMP/$id.zip" -d "inputs/$name"
           done
       - name: Assemble and check the offline installer
         run: bash .github/scripts/install-kit.sh inputs dist
+      - name: Test installer and local Anland signing with a disposable CI key
+        run: |
+          export PATH="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1):$PATH"
+          python3 -B tests/test_auto_install.py
+          python3 -B dist/yudi.py sign --state "$RUNNER_TEMP/yudi-private"
+          python3 -B dist/yudi.py sign --state "$RUNNER_TEMP/yudi-private"
+          apksigner verify --verbose "$RUNNER_TEMP/yudi-private/anland.apk"
+          python3 -B dist/prepare.py --check
       - uses: actions/upload-artifact@v4
         with:
           name: yudi-install-kit

@@ -10,7 +10,7 @@ test "$s" = "${YUDI_WORK_DISK:?missing bound work disk}.yudi" || exit 2
 r=$s/visible-ab
 case "${YUDI_RECOVERED_NETWORK:-0}" in
     0) ;;
-    *) echo 'The kit uses an externally configured xnu0. Legacy network helpers are unavailable.' >&2; exit 2 ;;
+    *) echo 'Legacy network helpers are unavailable. Use --network-dns when preparing a kit.' >&2; exit 2 ;;
 esac
 tag=${1:-zero-diag-launcher-$(cut -c1-8 /proc/sys/kernel/random/boot_id)-$(cut -d' ' -f1 /proc/uptime | tr -d '.')}
 mode=${2:-observe}
@@ -168,6 +168,10 @@ require 'host exited before bridge startup' kill -0 "$hp"
 stage=bridge
 record event=stage_start
 launch bridge "$base.bridge.log" sh "$here/bridge-runtime.sh" "$runtime_dir" "$tag"
+if [ -f "$here/network/dns" ]; then
+    stage=network
+    launch net "$base.net.log" sh "$here/network/runtime.sh"
+fi
 stage=ready
 record event=launcher_ready
 cat "$base.start" "$base.host.pid" "$base.bridge.pid"

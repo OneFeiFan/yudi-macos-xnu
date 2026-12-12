@@ -4,11 +4,13 @@
 
 > 先按[安装包指南](DEVICE-KIT.md)完成独立安装。只有新盘已经进入可交互桌面、共享帧连续增长、原盘与回滚版本均已保留，才切换默认版本。若出现[登录程序加载失败](CI-20261212.md#独立盘首次启动)，停在检查步骤。
 
+新版安装包支持 [module、select 和 restore](DEVICE-KIT.md#自动安装入口)，自动处理下方安装、配置校验和恢复。启动依旧由用户点击模块的操作按钮。可在新工作盘装配时选择用户态 IPv4 网络，默认不开启。
+
 ## 1. 检查配套组件
 
 - 在 Magisk 选择安装包中的 `components/yudi-macos-magisk.zip`，按应用提示完成安装。确认模块卡片显示 **Yudi macOS Launcher**。已安装配套版本时无需重复安装。
 - 按[Anland 安装说明](INSTALL.md#3-安装-anland-并接入-magisk)使用对应的 APK。普通客户端和早期客户端的包名不同，必须与装配时的 `--consumer` 一致。
-- 桌面通过 `/data/local/tmp/display_daemon.sock` 与客户端连接。该本地连接不依赖浏览器外网。访客的 `XnuEthernet` 对应宿主的 `xnu0`，当前安装流程不配置外网转发、DHCP 或 DNS。Safari 本地回环用例只验证了访客本机页面。
+- 桌面通过 `/data/local/tmp/display_daemon.sock` 与客户端连接。该本地连接不依赖浏览器外网。访客的 `XnuEthernet` 对应宿主的 `xnu0`，默认不配置外网转发、DHCP 或 DNS。Safari 本地回环用例只验证了访客本机页面。
 
 安装包中的 `prepare.py` 在电脑的临时目录用同包 `launch.sh --check` 检查候选配置，实际默认配置保持不变。设备暂存工具已把完整目录放在 `/data/adb/yudi-macos/releases/kit-…`。保留整个目录，无需单独上传另一个 `start.sh`。
 

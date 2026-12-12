@@ -10,6 +10,8 @@
 
 ## 从哪里开始
 
+**已有自己的系统盘和配套开发固件**　新版安装包提供 [自动安装入口](docs/DEVICE-KIT.md#自动安装入口)。先运行 `python3 -B yudi.py plan --disk 本地盘路径`。只有 `install` 会传盘并安装访客。下载器不会下载完整 Apple 镜像。Android boot 仍需独立发布，当前未在全新设备完成全自动验收。
+
 **优先[下载 GitHub Actions 安装包](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/install-kit.yml)**。选择成功的构建，下载页面底部的 `yudi-install-kit`，按[免编译安装说明](docs/DEVICE-KIT.md)准备本机输入。有冷备份可以完全跳过系统镜像下载。安装包不包含系统盘、Android boot、设备签名密钥或访客的私人固件。云端构建通过和整机首次安装通过分别记录。
 
 | 你的起点 | 接下来做什么 |

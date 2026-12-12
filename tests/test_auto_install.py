@@ -1,0 +1,213 @@
+"""Local-only tests of the Actions installer and the Android selection transaction."""
+import gzip
+import importlib.util
+import zipfile
+import hashlib
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch, Mock
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT/'tools/installer'
+sys.path.insert(0, str(SCRIPTS))
+import android_boot
+import yudi
+
+
+class Installer(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.root = Path(root.name)
+
+    def test_download_checks_digest_traversal_and_files(self):
+        spec = importlib.util.spec_from_file_location('getter', ROOT/'tools/get-yudi-kit.py')
+        getter = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(getter)
+        archive = self.root/'input.zip'
+        with zipfile.ZipFile(archive, 'w') as z:
+            z.writestr('yudi.py', b'script')
+            z.writestr('REVISIONS.json', b'{}')
+            z.writestr('SHA256SUMS', hashlib.sha256(b'script').hexdigest()+'  ./yudi.py\n')
+        with self.assertRaisesRegex(ValueError, 'digest|SHA-256'):
+            getter.extract(archive, self.root/'bad', 'wrong')
+        getter.extract(archive, self.root/'ok', 'sha256:' + yudi.sha(archive))
+        self.assertEqual((self.root/'ok/yudi.py').read_bytes(), b'script')
+        with zipfile.ZipFile(archive, 'a') as z:
+            z.writestr('../outside', 'unexpected')
+        with self.assertRaisesRegex(ValueError, 'Unsafe'):
+            getter.extract(archive, self.root/'bad', 'sha256:' + yudi.sha(archive))
+        self.assertFalse((self.root/'outside').exists())
+
+    def test_check_guest_pair_before_disk_io(self):
+        kit = self.root/'guest/release'
+        kit.mkdir(parents=True)
+        (kit/'MANIFEST.json').write_text(json.dumps({'guest_code_directories': [{'sha256': 'current'}]}))
+        (self.root/'trustcache.bin').write_bytes(b'fixture')
+        doc = {'trustcache_sha256': yudi.sha(self.root/'trustcache.bin'), 'binaries': [{'sha256': 'old'}]}
+        manifest = self.root/'trustcache-manifest.json'
+        with patch.object(yudi, 'KIT', self.root):
+            manifest.write_text(json.dumps(doc))
+            with self.assertRaisesRegex(ValueError, 'does not match'):
+                yudi.verify_firmware(self.root)
+            doc['binaries'][0]['sha256'] = 'current'
+            manifest.write_text(json.dumps(doc))
+            yudi.verify_firmware(self.root)
+
+    def test_local_archive_mismatch_and_resume(self):
+        src = self.root/'backup.gz'
+        src.write_bytes(gzip.compress(b'raw'))
+        with self.assertRaisesRegex(ValueError, 'Wrong uncompressed'):
+            yudi.disk_source(src, self.root, '0'*64)
+        self.assertFalse(list(self.root.glob('*.img')))
+        result, digest = yudi.disk_source(src, self.root)
+        self.assertEqual(result.read_bytes(), b'raw')
+        with patch('gzip.open', side_effect=AssertionError('unnecessary restore')):
+            self.assertEqual(yudi.disk_source(src, self.root), (result, digest))
+        result.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            yudi.disk_source(src, self.root)
+
+    def test_ambiguous_device_stops(self):
+        with patch.object(yudi, 'run', return_value=SimpleNamespace(stdout='a\tdevice\nb\tdevice\n')), \
+                patch.object(yudi.shutil, 'which', return_value='adb'):
+            with self.assertRaisesRegex(ValueError, 'one authorized'):
+                yudi.Device(None)
+
+    def test_wrong_device_never_uses_root(self):
+        with patch.dict(os.environ, ADB='adb'):
+            dev = yudi.Device('test')
+        dev.shell = Mock(return_value='other')
+        with self.assertRaisesRegex(ValueError, 'Wrong tablet'):
+            dev.preflight()
+        dev.shell.assert_called_once_with('getprop ro.product.device')
+
+    def test_preflight_guards_and_reuses_existing_app(self):
+        with patch.dict(os.environ, ADB='adb'):
+            dev = yudi.Device('test')
+        dev.shell = Mock(side_effect=['yudi', '5.10.272', '0', '', '', '', '', 'package:' + yudi.LEGACY])
+        self.assertEqual(dev.preflight(True), yudi.LEGACY)
+        self.assertIn('fki_file_sync', dev.shell.call_args_list[3].args[0])
+        self.assertIn(yudi.IDLE, dev.shell.call_args_list[-2].args)
+
+    def test_frame_evidence_requires_both_sources(self):
+        frame = '17995221526572,1,shared,1,0'
+        line = 'source=shared snapshot=0 gpu_blits=3 host_uploads=0 shared_flips=3 presented=3'
+        self.assertTrue(yudi.shared(frame, line))
+        self.assertFalse(yudi.shared(frame, line.replace('presented=3', 'presented=0')))
+        self.assertFalse(yudi.shared(frame, line.replace('snapshot=0', 'snapshot=1')))
+        self.assertFalse(yudi.shared(frame[:-1] + '1', line))
+        self.assertFalse(yudi.shared(frame.replace('shared', 'raw'), line))
+
+    def test_copy_never_selects_an_existing_disk(self):
+        dev = Mock()
+        record = {'dir': '/data/local/tmp/xnu', 'stage': 'copy'}
+        with self.assertRaisesRegex(ValueError, 'work directory'):
+            yudi.copy_disk(dev, record, self.root/'session', None)
+        dev.shell.assert_not_called()
+        record.update(dir='/data/local/tmp/yudi-kit-' + 'a'*20, raw='correct')
+        dev.shell.side_effect = ['', '', '', 'wrong partial']
+        with self.assertRaisesRegex(ValueError, 'SHA-256'):
+            yudi.copy_disk(dev, record, self.root/'session', None)
+        self.assertEqual(record['stage'], 'copy')
+        self.assertFalse(any('mv ' in c.args[0] for c in dev.shell.call_args_list))
+
+    def test_install_and_do_not_replay_or_change_default(self):
+        dev = Mock(serial='abc')
+        state = self.root/'state'
+        state.mkdir()
+        raw = self.root/'mac.img'
+        raw.write_bytes(b'not overwritten')
+        (self.root/'SHA256SUMS').write_text('fixture')
+        (self.root/'trustcache.bin').write_bytes(b'firmware')
+        args = SimpleNamespace(no_start=True, network_dns=None)
+        def bind(*params):
+            out = params[5]
+            out.mkdir()
+            (out/('kit-'+'a'*16+'.tar.gz')).write_text('local archive')
+            return 'a'*64
+        def shell(cmd, *a):
+            if cmd.startswith('df '): return '90000000'
+            if cmd.startswith('sha256sum '): return 'digest copy'
+            if cmd.startswith('stat -c %i'): return '99'
+            if 'stat -c "%h' in cmd: return f'1 99 {raw.stat().st_size}'
+            if '--check' in cmd: return 'YUDI_RELEASE_VERIFIED'
+            return ''
+        dev.shell.side_effect = shell
+        dev.helper.side_effect = ['YUDI_KIT_STAGED ' + yudi.ROOT+'/releases/kit-'+'a'*16,
+                                  'YUDI_GUEST_INSTALLED ' + 'b'*32]
+        with patch.object(yudi, 'bind', side_effect=bind), patch.object(yudi, 'KIT', self.root):
+            for _ in range(2):
+                yudi.install(dev, yudi.LEGACY, state, raw, 'digest', self.root, args)
+            self.assertEqual(dev.push.call_count, 2)
+            self.assertEqual(dev.helper.call_count, 2)
+            self.assertEqual(raw.read_bytes(), b'not overwritten')
+            self.assertFalse(any('active.conf' in c.args[0] for c in dev.shell.call_args_list))
+            self.assertEqual(json.loads((state/'session.json').read_text())['stage'], 'installed')
+            with self.assertRaisesRegex(ValueError, 'different inputs'):
+                yudi.install(dev, yudi.LEGACY, state, raw, 'other', self.root, args)
+
+    def test_boot_layout_no_stale_signature(self):
+        header = bytearray(4096)
+        header[:8] = b'ANDROID!'
+        struct.pack_into('<4I', header, 8, 1024, 200, 1, 1584)
+        struct.pack_into('<I', header, 40, 4)
+        struct.pack_into('<I', header, 1580, 4096)
+        flags = b'mem=8G fki.carve_base=0x9A0000000 fki.carve_mb=7424 fki.carve_shm_mb=1024'
+        header[44:44+len(flags)] = flags
+        data = header + b'k'*4096 + b'r'*4096 + b's'*4096
+        original = self.root/'boot.img'
+        original.write_bytes(data)
+        kernel = self.root/'Image'
+        kernel.write_bytes(b'x'*56 + b'ARMd' + b'k'*4100)
+        with self.assertRaisesRegex(ValueError, 'digest'):
+            android_boot.build(original, 'bad', kernel, self.root)
+        result = android_boot.build(original, yudi.sha(original), kernel, self.root)
+        self.assertEqual(android_boot.parts((result/'boot-v4.for-signing').read_bytes()),
+                         (kernel.read_bytes(), b'r'*200, 0))
+        self.assertEqual(original.read_bytes(), data)
+
+    def test_magisk_switch_restore_and_reject_tamper(self):
+        r = self.root/'runtime'
+        r.mkdir(mode=0o700)
+        script = (SCRIPTS/'select-kit.sh').read_text()
+        script = script.replace('/data/adb/yudi-macos', str(r)).replace(yudi.MODULE, str(ROOT/'magisk/launch.sh'))
+        script = script.replace('/sys/module/xnu', str(r/'busy')).replace('"$(id -u)" = 0', '1 = 1')
+        script = script.replace('0:0:700', f'{os.getuid()}:{os.getgid()}:700')
+        def launch(mode, digest, ok=True):
+            p = subprocess.run(['sh','-s','--',mode,digest], input=script, text=True, capture_output=True)
+            self.assertEqual(p.returncode == 0, ok, p.stderr + p.stdout)
+        def release(n):
+            code = f'#!/bin/sh\ntest "$1" = --check\n# {n}\n'
+            digest = hashlib.sha256(code.encode()).hexdigest()
+            folder = r/'releases'/('kit-' + digest[:16])
+            folder.mkdir(parents=True, mode=0o700)
+            start = folder/'start.sh'
+            start.write_text(code)
+            start.chmod(0o700)
+            return digest, start
+        first, old = release(1)
+        second, new = release(2)
+        config = r/'active.conf'
+        launch('select', first)
+        original = config.read_bytes()
+        launch('select', second)
+        self.assertIn(second, config.read_text())
+        launch('restore', second)
+        self.assertEqual(config.read_bytes(), original)
+        new.write_text('exit 1')
+        launch('select', second, ok=False)
+        self.assertEqual(config.read_bytes(), original)
+        launch('restore', first)
+        self.assertFalse(config.exists())
+
+
+if __name__ == '__main__':
+    unittest.main()
