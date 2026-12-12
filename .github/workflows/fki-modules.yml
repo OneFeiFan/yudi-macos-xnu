@@ -6,6 +6,7 @@ on:
     branches: [codex/yudi-upstream-20261212]
     paths:
       - '.github/workflows/fki-modules.yml'
+      - '.github/abi/**'
       - '.github/scripts/fki-modules.sh'
 permissions:
   contents: read
@@ -35,15 +36,10 @@ jobs:
         with:
           path: clang/clang-r416183b
           key: ack-clang-${{ env.CLANG_REVISION }}
-      - name: Build pinned ACK and external modules
+      - name: Prepare the pinned ACK headers and build three external modules
         run: bash .github/scripts/fki-modules.sh
       - uses: actions/upload-artifact@v4
         with:
           name: yudi-fki-5.10.272-modules
           path: out/fki-dist/
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: yudi-fki-5.10.272-Image
-          path: out/fki-image/
           if-no-files-found: error
