@@ -8,6 +8,14 @@ on:
       - '.github/workflows/hosted-kernel.yml'
       - '.github/scripts/hosted-kernel.sh'
       - '.github/scripts/pack-kernel.py'
+      - 'source/xnulinux/xnu-patches/**'
+      - 'source/xnulinux/kexts/**'
+      - 'source/xnulinux/scripts/apply-hosted-patches.py'
+      - 'source/xnulinux/scripts/vm-xnu-rebuild.sh'
+      - 'source/xnulinux/scripts/kc-*.patch'
+      - 'source/xnulinux/scripts/verify-hosted-kc.py'
+      - 'tools/assemble-kernel.py'
+      - 'tools/get-stock-kc.py'
 permissions:
   contents: read
 jobs:

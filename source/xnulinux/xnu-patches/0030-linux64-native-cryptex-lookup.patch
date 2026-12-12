@@ -1,0 +1,34 @@
+Subject: [PATCH] linux64: preserve native OS cryptex lookup after launchd
+
+The hosted APFS layout mounts Preboot before launchd. Setting bit 3 on
+the system-wide dyld commpage loses the cryptex prefix for out-of-cache
+dependencies such as loginwindow's libLaunchServicesSupport.dylib.
+
+Leave the existing dyld flags and cache selection alone on linux64.
+Keep the original owner checks and non-hosted startup behavior.
+Log the pre-exec decision separately from dyld's PID 1 ignition result.
+
+Based on the Preboot approach in yzddmr6/onepluspad-2pro-macos
+(38402cfe6c13f6b12df8ea68de5b5f62a873fa26), adapted to xnulinux's existing Preboot mount.
+---
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8140,7 +8140,17 @@
+ 	    !native_owner_publish_boot_manifest(root_device, root_uuid))) error = EAUTH;
+ #endif
+ #if defined(XNU_OWNER_CACHE_STARTUP) && XNU_OWNER_CACHE_STARTUP
+-	if (!error && cache_authorized && root_recheck) {
++	if (linux64_hook) {
++		/*
++		 * bsd_init mounted Preboot for dyld. Let launchd find its cache
++		 * normally and leave libignition available for later processes
++		 * to resolve libraries that exist only in the OS cryptex.
++		 */
++		printf("LINUX64: YUDI_CRYPTEX pid=%d pre_exec owner_error=%d apfs=%d "
++		    "root_recheck=%d skip_ignition=%d cache=default\n",
++		    proc_getpid(p), error, cache_authorized, root_recheck,
++		    (dyld_flags & UINT64_C(8)) != 0);
++	} else if (!error && cache_authorized && root_recheck) {
+ 		/* Original dyld bit 3 selects no ignition; the owner chain and actual
+ 		 * readonly mounts above supply image authentication in this mode. */
+ 		dyld_flags |= UINT64_C(8);
