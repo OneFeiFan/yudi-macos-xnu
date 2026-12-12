@@ -189,8 +189,11 @@ class Device:
         exe = os.environ.get('ADB') or shutil.which('adb.exe') or tool('adb')
         self.windows = str(exe).lower().endswith('.exe')
         if not serial:
-            listing = run([exe, 'devices'], stdout=subprocess.PIPE, text=True).stdout
-            devices = [row.split()[0] for row in listing.splitlines() if row.split()[1:] == ['device']]
+            listing = run([exe, 'devices', '-l'], stdout=subprocess.PIPE, text=True).stdout
+            connected = [row.split() for row in listing.splitlines() if row.split()[1:2] == ['device']]
+            devices = [row[0] for row in connected if 'device:yudi' in row[2:]]
+            if not devices and len(connected) == 1 and not any(x.startswith('device:') for x in connected[0][2:]):
+                devices = [connected[0][0]]  # Older adb. preflight still checks the exact device property.
             need(len(devices) == 1, 'Connect one authorized yudi tablet or pass --serial')
             serial = devices[0]
         self.serial = serial
@@ -212,7 +215,7 @@ class Device:
         print(answer)
         return answer
 
-    def preflight(self, install=False):
+    def preflight(self, install=False, preferred=None):
         need(self.shell('getprop ro.product.device') == 'yudi', 'Wrong tablet')
         need(self.shell('uname -r') == '5.10.272', 'Expected yudi FKI 5.10.272')
         need(self.shell('id -u', True) == '0', 'Android root required')
@@ -220,8 +223,23 @@ class Device:
             self.shell('grep -qw ' + sym + ' /proc/kallsyms || { echo "Missing ' + sym + '" >&2; exit 1; }', True)
         if install:
             self.shell(IDLE, True)
-        apps = self.shell('pm list packages com.anland.consumer').splitlines()
-        return next((a for a in (APP, LEGACY) if 'package:' + a in apps), None)
+        apps = self.shell('pm list packages -e com.anland.consumer').splitlines()
+        enabled = [a for a in (LEGACY, APP) if 'package:' + a in apps]
+        if preferred:
+            need(preferred in enabled, 'Selected Anland client is missing or disabled')
+            return preferred
+        if len(enabled) < 2:
+            if not enabled:
+                installed = self.shell('pm list packages com.anland.consumer').splitlines()
+                need(not any('package:' + a in installed for a in (LEGACY, APP)),
+                     'Existing client disabled. Enable it before continuing.')
+            return enabled[0] if enabled else None
+        # The package before "/" owns the surface. Both variants can refer
+        # to the same Java activity, so matching the activity is ambiguous.
+        layers = self.shell("dumpsys SurfaceFlinger --list | grep SurfaceView | grep -v '!handle' || true")
+        visible = [a for a in enabled if a + '/' in layers]
+        need(len(visible) <= 1, 'Both Anland surfaces are visible. Pass --consumer to select one.')
+        return visible[0] if visible else LEGACY
 
 def session_dir(record):
     name = record['dir']
@@ -413,6 +431,7 @@ def main():
     p.add_argument('--offline', action='store_true', help='never fetch the stock KC')
     p.add_argument('--serial', default=os.environ.get('ANDROID_SERIAL'))
     p.add_argument('--network-dns', help='Opt into user-mode NAT and DHCP using an external IPv4 DNS')
+    p.add_argument('--consumer', choices=(APP, LEGACY), help='Use an already installed Anland variant')
     p.add_argument('--no-start', action='store_true')
     p.add_argument('--template', type=Path)
     p.add_argument('--template-sha256')
@@ -434,14 +453,16 @@ def main():
         path = state/'session.json'
         if args.action in ('module', 'start', 'status', 'select', 'restore'):
             dev = Device(args.serial)
-            app = dev.preflight()
             if args.action == 'module':
+                dev.preflight(preferred=args.consumer)
                 return add_module(dev)
             record = json.loads(path.read_text())
             need(dev.serial == record['serial'] and record['kit'] == sha(KIT/'SHA256SUMS'), 'Wrong device or kit')
             if args.action == 'restore':
+                need(dev.shell('getprop ro.product.device') == 'yudi', 'Wrong tablet')
+                target(record)
                 return dev.helper('select-kit.sh', 'restore', record['launcher'])
-            need(app == record['app'], 'Client mismatch')
+            dev.preflight(preferred=record['app'])
             check_release(dev, record)
             if args.action == 'status':
                 status(dev, record)
@@ -466,7 +487,15 @@ def main():
         verify_firmware(args.firmware)
         if args.action != 'offline':
             dev = Device(args.serial)
-            app = dev.preflight(install=args.action == 'install')
+            preferred = args.consumer
+            if path.exists():
+                session = json.loads(path.read_text())
+                need(session['serial'] == dev.serial and session['kit'] == sha(KIT/'SHA256SUMS'),
+                     'Existing session uses a different device or kit. Choose a new --state directory.')
+                need(not preferred or session['app'] == preferred, 'Existing session uses another client.')
+                if session['stage'] != 'new':
+                    preferred = session['app']
+            app = dev.preflight(install=args.action == 'install', preferred=preferred)
             if not app:
                 tool('keytool')
                 tool('apksigner')
@@ -481,7 +510,7 @@ def main():
         read_layout(raw, raw.stat().st_size)
         if args.action == 'offline':
             with tempfile.TemporaryDirectory(dir=state) as temp:
-                bind(raw, fw, '/data/local/tmp/yudi-check/work.img', 1, APP, Path(temp)/'preview', args.network_dns)
+                bind(raw, fw, '/data/local/tmp/yudi-check/work.img', 1, args.consumer or APP, Path(temp)/'preview', args.network_dns)
             print('Offline assembly verified. No device or image download.')
             return
         install(dev, app, state, raw, digest, fw, args)
