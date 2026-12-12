@@ -62,11 +62,11 @@ jobs:
         with:
           name: yudi-guest-network
           path: inputs/network
-      - name: Retrieve modules, Android Image, graphics and guest from this run
+      - name: Retrieve modules, graphics and guest from this run
         if: github.event_name == 'workflow_dispatch'
         uses: actions/download-artifact@v4
         with:
-          pattern: '{yudi-device-kit,yudi-fki-5.10.272-modules,yudi-fki-5.10.272-Image,yudi-guest-kernel-arm64e}'
+          pattern: '{yudi-device-kit,yudi-fki-5.10.272-modules,yudi-guest-kernel-arm64e}'
           path: inputs
       - name: Verify fixed inputs for the published candidate
         if: github.event_name == 'push'
@@ -75,7 +75,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p inputs
-          for part in components modules kernel image image_modules; do
+          for part in components modules kernel; do
             read -r id name digest rev run < <(jq -r --arg part "$part" '.[$part] | [.artifact,.name,.sha256,.source,.run] | @tsv' .github/kit-inputs.json)
             [[ "$id" =~ ^[0-9]+$ && "$name" =~ ^yudi-[a-zA-Z0-9.-]+$ ]]
             api="repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
@@ -83,7 +83,6 @@ jobs:
               '.name==$name and .workflow_run.head_sha==$rev and (.workflow_run.id|tostring)==$run and .expired==false'
             gh api "$api/zip" > "$RUNNER_TEMP/$id.zip"
             echo "$digest  $RUNNER_TEMP/$id.zip" | sha256sum --strict -c -
-            if [[ "$part" == image_modules ]]; then name=paired-modules; fi
             unzip -q "$RUNNER_TEMP/$id.zip" -d "inputs/$name"
           done
       - name: Assemble and check the offline installer

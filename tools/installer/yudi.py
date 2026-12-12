@@ -421,7 +421,7 @@ def add_module(dev):
 def main():
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action', choices=('plan', 'offline', 'install', 'sign', 'boot', 'module', 'start',
+    p.add_argument('action', choices=('plan', 'offline', 'install', 'sign', 'kernel', 'module', 'start',
                                       'status', 'select', 'restore'), nargs='?', default='plan')
     p.add_argument('--state', type=Path, default=Path.home()/'.local/share/yudi-kit/current')
     p.add_argument('--disk', type=Path)
@@ -433,8 +433,7 @@ def main():
     p.add_argument('--network-dns', help='Opt into user-mode NAT and DHCP using an external IPv4 DNS')
     p.add_argument('--consumer', choices=(APP, LEGACY), help='Use an already installed Anland variant')
     p.add_argument('--no-start', action='store_true')
-    p.add_argument('--template', type=Path)
-    p.add_argument('--template-sha256')
+    p.add_argument('--tag', help='specific Android kernel project release')
     p.add_argument('--confirmed-desktop', action='store_true')
     args = p.parse_args()
     run([*PY, KIT/'prepare.py', '--check'])
@@ -442,15 +441,10 @@ def main():
     private(state)
     with (state/'installer.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if args.action == 'boot':
-            from android_boot import build
-            need(args.template, 'Provide a verified yudi boot v4 template')
-            if not args.template_sha256:
-                args.template_sha256 = '642ea3099c11e048832b8c69c5e23ecf9fec911210e1dc9fa1db5c7cbd32eedf'
-            return build(args.template, args.template_sha256, KIT/'android/Image', state)
-        if args.action == 'sign':
-            return sign(state)
-        path = state/'session.json'
+        if args.action == 'kernel':
+            from kernel_release import download
+            need(not args.offline, 'Kernel download requires a network connection')
+            return download(state, args.tag)
         if args.action in ('module', 'start', 'status', 'select', 'restore'):
             dev = Device(args.serial)
             if args.action == 'module':

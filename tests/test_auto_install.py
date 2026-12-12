@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import struct
 import subprocess
 import sys
 import tempfile
@@ -17,7 +16,7 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT/'tools/installer'
 sys.path.insert(0, str(SCRIPTS))
-import android_boot
+import kernel_release
 import yudi
 
 
@@ -183,25 +182,25 @@ class Installer(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'different inputs'):
                 yudi.install(dev, yudi.LEGACY, state, raw, 'other', self.root, args)
 
-    def test_boot_layout_no_stale_signature(self):
-        header = bytearray(4096)
-        header[:8] = b'ANDROID!'
-        struct.pack_into('<4I', header, 8, 1024, 200, 1, 1584)
-        struct.pack_into('<I', header, 40, 4)
-        struct.pack_into('<I', header, 1580, 4096)
-        flags = b'mem=8G fki.carve_base=0x9A0000000 fki.carve_mb=7424 fki.carve_shm_mb=1024'
-        header[44:44+len(flags)] = flags
-        data = header + b'k'*4096 + b'r'*4096 + b's'*4096
-        original = self.root/'boot.img'
-        original.write_bytes(data)
-        kernel = self.root/'Image'
-        kernel.write_bytes(b'x'*56 + b'ARMd' + b'k'*4100)
-        with self.assertRaisesRegex(ValueError, 'digest'):
-            android_boot.build(original, 'bad', kernel, self.root)
-        result = android_boot.build(original, yudi.sha(original), kernel, self.root)
-        self.assertEqual(android_boot.parts((result/'boot-v4.for-signing').read_bytes()),
-                         (kernel.read_bytes(), b'r'*200, 0))
-        self.assertEqual(original.read_bytes(), data)
+    def test_external_kernel_release_excludes_unusable_boot(self):
+        old = {'tag_name': kernel_release.OLD, 'assets': []}
+        with self.assertRaisesRegex(ValueError, 'fki_file_sync'):
+            kernel_release.choose([old], None)
+        image = b'ANDROID!' + b'x'*10
+        digest = hashlib.sha256(image).hexdigest()
+        latest = {'tag_name': 'yudi-fki-5.10.272-pre.2', 'prerelease': True, 'assets': [
+            {'name': 'SHA256SUMS'}, {'name': 'boot.img', 'size': len(image), 'digest': 'sha256:' + digest}]}
+        def fetch(url, limit, output=None):
+            if output is not None:
+                output.write_bytes(image)
+                return
+            return (digest + '  boot.img\n').encode() if url.endswith('SHA256SUMS') else json.dumps([latest, old]).encode()
+        with patch.object(kernel_release, 'read', side_effect=fetch):
+            out = kernel_release.download(self.root)
+            self.assertEqual(out.read_bytes(), image)
+            out.write_bytes(b'ANDROID!' + b'y'*10)
+            with self.assertRaisesRegex(ValueError, 'mismatch'):
+                kernel_release.download(self.root)
 
     def test_magisk_switch_restore_and_reject_tamper(self):
         r = self.root/'runtime'

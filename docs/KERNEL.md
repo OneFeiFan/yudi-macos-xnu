@@ -2,13 +2,15 @@
 
 > **2026-12-12 访客驱动要求**　新 `xnu.ko` 引用了 `fki_file_sync`。早期 `pre.1` 的 boot 归档摘要以 `642ea309` 开头，解出的内核摘要以 `42a8619c` 开头，没有这个导出，不能用来加载本次模块。已运行版本的内核摘要以 `958a83d6` 开头。即便同为 5.10.272 也要检查接口。已有匹配内核的设备无需重刷。
 
-在已取得 root 的目标 Android 上运行 `grep -w fki_file_sync /proc/kallsyms` 初筛。完整匹配还需要核对所有导入接口的版本。云端 [Build yudi FKI modules](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/fki-modules.yml) 同一次构建保存 3 个模块、接口版本清单及独立的 `yudi-fki-5.10.272-Image`。后者是原始 Linux 内核，**不要直接刷向 boot 分区**。制作 boot 还需要对应机型的启动头、内存参数、ramdisk 和设备适用的完整性验证流程。该步骤目前仍需按设备处理。
+Android 内核由[配套内核项目](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases)单独编译、打包和发布。已运行配套 FKI 的设备继续用现有内核。升级 macOS 组件不会触发 Android 刷机。
 
-早期组合验收使用小米 Pad 6 Max `yudi`、Android 16 和 Linux 5.10.272。Android 内核需要内置 `CONFIG_FKI=y`，并为 XNU 访客划出专用内存。`xnu.ko`、`yudi_dma16.ko` 和原厂 KGSL 必须与 Android 内核 ABI 匹配。
+## 下载配套发布件
 
-## 自动装配与检查
+在安装包目录执行 `python3 -B yudi.py kernel`。下载器从内核项目的 Releases 列表中选择 yudi FKI 5.10.272 发布件，包括预发布。也可用 `--tag` 指定版本。只接受唯一的 boot 镜像及对应 SHA256SUMS，并比对 GitHub 提供的摘要。缺失或歧义时停止。已知不兼容的 pre.1 及其镜像摘要都在排除范围内。没有可用新版本时不会回退下载旧版。下载完成后请依照内核项目说明核对机型、固件、启动配置、备份和安装条件。
 
-新版[安装包](DEVICE-KIT.md#自动安装入口)包含 `android/Image`，打包时比对内核配置、完整符号版本表及三个模块的导入表。安装前另核对模块间的四个导出。用 `yudi.py boot` 可本地生成待签名输入。该步骤不写设备分区，也无法证明厂商驱动兼容性。经设备签名和实机验收前，旧预发布仅作为存档。
+## 运行时模块
+
+本仓库只构建 xnu、yudi_dma16、yudi_scanout 三个外部模块。手动构建使用配套源码 `82bdfaa` 准备头文件，执行 `modules_prepare`。不生成 Android Image。所用[符号版本表](../.github/abi/yudi-5.10.272.symvers)从两次一致的公开构建导出，仅含三个模块用到的 143 个内核符号。另有 4 项模块间导出，包含重复引用共检查 178 项。若更新外部内核 ABI，应由内核项目提供匹配的导出表。符号校验不覆盖原厂 KGSL、设备固件或内存划分的兼容性。
 
 ## 新增的磁盘同步接口
 
@@ -18,19 +20,7 @@ macOS 通过 [XnuDisk::doSynchronize](../source/xnulinux/kexts/XnuDisk/XnuDisk.c
 
 预发布提供早期实机曾使用的 FKI9 boot 镜像。核对环境为小米 Pad 6 Max 14、设备代号 `yudi`、HyperOS `OS3.0.306.4.WMHCNXM`、Linux `5.10.272`。这份镜像包含 KernelSU ramdisk。它的命令行使用 `mem=8G`、`fki.carve_mb=7424` 与 `fki.carve_shm_mb=1024`。
 
-[预发布](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases/tag/yudi-fki-5.10.272-pre.1) · [下载 Android boot 镜像](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases/download/yudi-fki-5.10.272-pre.1/yudi-5.10.272-fki9-carve7424-shm1024-ksu-boot.img) · [下载 SHA256SUMS](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases/download/yudi-fki-5.10.272-pre.1/SHA256SUMS)
-
-也可在电脑上用命令下载和校验：
-
-```sh
-mkdir -p yudi-fki9-download
-cd yudi-fki9-download
-curl --fail --location --remote-name 'https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases/download/yudi-fki-5.10.272-pre.1/yudi-5.10.272-fki9-carve7424-shm1024-ksu-boot.img'
-curl --fail --location --remote-name 'https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases/download/yudi-fki-5.10.272-pre.1/SHA256SUMS'
-sha256sum --check SHA256SUMS
-```
-
-请先确认自己的机型和固件一致，再按 [平板安装与恢复](INSTALL.md#1-安装-yudi-专用-android-内核) 做备份、试启动和安装。
+旧版只供历史环境查阅。请使用上方的下载入口。
 
 ## 直接取得完整 FKI 源码
 

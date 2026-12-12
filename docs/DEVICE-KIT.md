@@ -36,7 +36,7 @@ python3 -B yudi.py install --disk "$disk"
 
 **升级和中断**　默认状态目录为 `~/.local/share/yudi-kit/current`，也可为新版本指定空的 `--state` 目录。所有子命令使用同一目录。需备份其中的 `identity/`、`session.json`、设备上的工作盘和配套 keystore。更换目录前请保留原有签名身份。不要公开这些文件。上传失败可重新运行原命令，未完成的上传会重传。断开连接导致无法判断是否已写入访客或是否已经启动时，安装器停止并保留现场，不会盲目重复写盘。请查看 `session.json`、平板工作盘旁的 `.yudi/setup-*.log` 与 `.yudi/visible-ab/`。
 
-**Android 内核**　已运行配套 FKI 的平板不必刷机。旧版 pre.1 缺少同步接口。包内 `android/Image` 是原始内核。可在本机执行 `python3 -B yudi.py boot --template /path/to/verified-yudi-boot.img`。默认仅识别公开 pre.1 的 16 GiB 配置模板。自备已核实的同布局模板另传 `--template-sha256`。工具只取启动头和 ramdisk，核对内存参数，使用新内核重新装配并回读。输出 `boot-v4.for-signing` 与清单，不沿用旧签名。**此中间文件不可直接刷入。** 正式发布仍需配套的设备签名、验证和实机验收。
+**Android 内核**　内核由[独立项目](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases)维护。只有需要取得新 boot 时才执行 `python3 -B yudi.py kernel`。该命令下载并校验上游发布件，包含预发布，排除缺少同步接口的 pre.1。不会刷机。已安装配套内核请直接进行预检。
 
 ## 分步安装和排障
 
@@ -54,7 +54,6 @@ cat REVISIONS.json
 
 | 目录 | Actions 提供的内容 |
 | --- | --- |
-| android | 通过接口清单核对的 ARM64 Linux Image，供本地准备启动镜像 |
 | network | 可选 xnu0 用户态 IPv4 组件和依赖声明 |
 | modules | 配套 FKI 源码编出的 xnu、yudi_dma16、yudi_scanout 和接口版本清单 |
 | kernel | arm64e XNU 内核、8 个编译好的驱动、离线装配与校验工具 |

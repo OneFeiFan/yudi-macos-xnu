@@ -1,18 +1,4 @@
 {
-  "image": {
-    "run": 48959557348,
-    "artifact": 16611690175,
-    "name": "yudi-fki-5.10.272-Image",
-    "sha256": "92bc7723d38f40ade6172afafefe9f2dcc5a703134f146152d48ac47531dd0a7",
-    "source": "6d74bf6162b0355b2ff2ba7932bee7ab33ffb99f"
-  },
-  "image_modules": {
-    "run": 48959557348,
-    "artifact": 16610699274,
-    "name": "yudi-fki-5.10.272-modules",
-    "sha256": "40da454ddc7f8de027b2120edb2dcb0a8a807bb4c0aaee7ac3ad87e90bf66e9f",
-    "source": "6d74bf6162b0355b2ff2ba7932bee7ab33ffb99f"
-  },
   "components": {
     "run": 48956095365,
     "artifact": 16609597053,

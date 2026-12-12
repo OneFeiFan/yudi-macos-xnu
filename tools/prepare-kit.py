@@ -110,10 +110,6 @@ def prepare(args):
         missing = FKI_SERVICES.difference((modules / 'xnu.ko.versions').read_text().split())
         if missing:
             raise ValueError('Missing disk or Ethernet imports: ' + ', '.join(sorted(missing)))
-        android = kit / 'android'
-        if ((android / 'SOURCE-REVISION').read_text().strip() != versions['image'] or
-                (android / 'KERNEL-REVISION').read_text().strip() != versions['fki']):
-            raise ValueError('Android Image and module source mismatch')
         exports = {line.split()[1]: line.split()[0].lower()
                    for line in (modules / 'Module.symvers').read_text().splitlines() if line.strip()}
         for row in (modules / 'peers.versions').read_text().splitlines():
