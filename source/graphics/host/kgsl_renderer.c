@@ -3271,9 +3271,10 @@ kgsl_publish_guest_ib(struct kgsl_ib_publication *job, struct kgsl_object *obj,
    /* Only the host can write an opaque, GPU-read-only BO. Cache one exact
     * canonical leaf span per object after completing publication. Shared
     * buffers and streams with dependencies still take the full walk. */
-   bool sealed_leaf = depth && guardable && obj->host_only && !obj->exportable &&
-                      (obj->flags & MSM_BO_GPU_READONLY) &&
-                      kgsl_object_covers(obj, address, length);
+   const bool host_owned = obj->native_bo && obj->host_only && !obj->exportable &&
+                           (obj->flags & MSM_BO_GPU_READONLY) &&
+                           kgsl_object_covers(obj, address, length);
+   bool sealed_leaf = depth && guardable && host_owned;
    if (sealed_leaf && obj->sealed_ib_length == length &&
        obj->sealed_ib_address == address) {
       job->coverage.cache_hits++;
@@ -3286,9 +3287,12 @@ kgsl_publish_guest_ib(struct kgsl_ib_publication *job, struct kgsl_object *obj,
       return true;
    }
 
-   /* Read the physical backing after evicting aliases on the host. A second
-    * clean after walking it leaves the command processor a PoC-visible view. */
-   kgsl_cache_clean_inv(words, length);
+   /* GEM_UPLOAD and this walk run on the same host service thread. An
+    * opaque GPU-read-only BO has no guest mapping or device writer to
+    * reconcile before reading. Keep the final clean before GPU submission,
+    * and both passes for shared mappings and history comparisons. */
+   if (!host_owned || have_diag)
+      kgsl_cache_clean_inv(words, length);
    size_t dwords = length / sizeof(*words);
    size_t at = 0;
    bool complete = true;
