@@ -1,0 +1,47 @@
+name: Build yudi device kit
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/yudi-upstream-20261212]
+    paths:
+      - '.github/workflows/device-kit.yml'
+permissions:
+  contents: read
+jobs:
+  components:
+    uses: ./.github/workflows/ci.yml
+  anland:
+    uses: ./.github/workflows/anland.yml
+  host:
+    uses: ./.github/workflows/host-display.yml
+  guest:
+    uses: ./.github/workflows/guest-metal.yml
+  kit:
+    needs: [components, anland, host, guest]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: yudi-open-components
+          path: kit/components
+      - uses: actions/download-artifact@v4
+        with:
+          name: anland-yudi-unsigned-apk
+          path: kit/anland
+      - uses: actions/download-artifact@v4
+        with:
+          name: yudi-host-runtime-linux-arm64
+          path: kit/host
+      - uses: actions/download-artifact@v4
+        with:
+          name: yudi-guest-metal-arm64e
+          path: kit/guest
+      - name: Verify components and package one revision
+        run: bash .github/scripts/device-kit.sh kit
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yudi-device-kit
+          path: kit/
+          if-no-files-found: error
+          compression-level: 0

@@ -1,6 +1,7 @@
 name: Build patched Anland Android app
 
 on:
+  workflow_call:
   push:
     branches: [main]
     paths:
