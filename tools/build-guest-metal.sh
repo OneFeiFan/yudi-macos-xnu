@@ -11,8 +11,16 @@ case "$mode" in
 esac
 output=$(cd "$output" && pwd)
 driver="$root/source/graphics/turnip"
-work=$(mktemp -d)
+# Use a stable dependency path in dedicated CI jobs. Rust embeds these paths.
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    work="${RUNNER_TEMP:?}/yudi-arm64e-build"
+    mkdir -m 700 "$work"
+else
+    work=$(mktemp -d)
+fi
 trap 'rm -rf "$work"' EXIT
+export PYTHONHASHSEED=0 ZERO_AR_DATE=1
+export GIT_CEILING_DIRECTORIES="$work"
 cd "$work"
 
 # Fetch immutable source trees into a disposable directory. The build never edits the checkout.

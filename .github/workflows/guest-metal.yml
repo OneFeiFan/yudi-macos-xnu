@@ -3,7 +3,7 @@ on:
   workflow_call:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, codex/yudi-upstream-20261212]
     paths:
       - '.github/workflows/guest-metal.yml'
       - 'tools/build-guest-metal.sh'

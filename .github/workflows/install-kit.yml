@@ -40,6 +40,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          mkdir -p inputs
           for part in components modules kernel; do
             read -r id name digest rev run < <(jq -r --arg part "$part" '.[$part] | [.artifact,.name,.sha256,.source,.run] | @tsv' .github/kit-inputs.json)
             [[ "$id" =~ ^[0-9]+$ && "$name" =~ ^yudi-[a-z0-9.-]+$ ]]

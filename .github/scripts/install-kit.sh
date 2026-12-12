@@ -23,6 +23,22 @@ cp docs/DEVICE-KIT.md "$dest/README.md"
 cp tools/prepare-kit.py "$dest/prepare.py"
 cp tools/device-launch/stage-kit.sh "$dest/stage-kit.sh"
 cp tools/assemble-kernel.py "$dest/kernel/"
+# Render the installer from this revision, keeping the exact signed payload.
+python3 - "$dest/guest/release" <<'PY'
+import json, sys
+from pathlib import Path
+folder = Path(sys.argv[1])
+m = json.loads((folder / 'MANIFEST.json').read_text())
+script = Path('tools/guest-install.sh.in').read_text()
+for name, key in [('PAYLOAD_BLOCKS', 'hostdisk_payload_blocks'), ('PAYLOAD_SHA256', 'hostdisk_payload_sha256'),
+                  ('XNU_MAIN_SHA256', 'guest_metal_sha256'), ('M2V_SHA256', 'rust_runtime_sha256'),
+                  ('VULKAN_SHA256', 'vulkan_loader_sha256'), ('BACKUP_TAG', 'backup_tag')]:
+    script = script.replace('@@' + name + '@@', str(m[key] or ''))
+if '@@' in script:
+    raise SystemExit('Unrendered guest installer')
+(folder / 'guest-install.sh').write_text(script)
+PY
+sh -n "$dest/guest/release/guest-install.sh"
 mkdir "$dest/device-launch"
 cp tools/device-launch/{bind-candidate.py,start.sh,boot-probe.sh,host-runtime.sh,bridge-runtime.sh,watch-iosurface-import.sh,pool-watch.sh} "$dest/device-launch/"
 cd "$dest"
@@ -35,5 +51,6 @@ fi
 printf '%s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > INSTALLER-URL
 sums() { find . -type f ! -path './SHA256SUMS' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS; }
 (cd kernel && sums)
+(cd guest/release && sums)
 sums
 python3 -B prepare.py --check
