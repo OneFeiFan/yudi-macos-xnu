@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import re
+from uuid import UUID
 
 
 def digest(path):
@@ -15,7 +16,18 @@ def digest(path):
         return h.hexdigest()
 
 
-def bind(root, inputs, disk_inode, disk_bytes):
+CONSUMERS = ('com.anland.consumer', 'com.anland.consumer.yudisafefence')
+
+
+def bind(root, inputs, disk_inode, disk_bytes, *, disk, root_uuid, boot_uuid,
+         preboot_uuid=None, consumer=CONSUMERS[0]):
+    if not re.fullmatch(r'/data/local/tmp/(?:[a-zA-Z0-9_-][a-zA-Z0-9._-]*/)+[a-zA-Z0-9_-][a-zA-Z0-9._-]*[.](?:img|raw)', disk):
+        raise ValueError('Invalid work disk path')
+    if disk == '/data/local/tmp/xnu/mac2.img' or consumer not in CONSUMERS:
+        raise ValueError('Protected disk or unsupported consumer')
+    uuids = [UUID(x) for x in (root_uuid, boot_uuid, preboot_uuid or boot_uuid)]
+    if not all(x.int for x in uuids):
+        raise ValueError('Empty volume UUID')
     if disk_inode <= 0 or disk_bytes <= 0 or disk_bytes % 512:
         raise ValueError('Invalid test disk identity')
     if (root / 'start-main.sh').exists() or (root / 'sha256.installed').exists():
@@ -44,23 +56,19 @@ def bind(root, inputs, disk_inode, disk_bytes):
             raise ValueError('Missing ' + name)
     templates = Path(__file__).parent
     probe = (templates / 'boot-probe.sh').read_text()
-    # An archive may still contain a legacy probe. Render from the checked
-    # out template, and fail before writing if its layout changes.
-    for field, value in (
-        ('phase=preconditions', 'here=$(cd "$(dirname "$0")" && pwd)\nphase=preconditions'),
-        ('/data/local/tmp/yudi-commit-rollout-20261206/firmware', '"$here/firmware"'),
-        ('/data/local/tmp/yudi-redeploy-20261207/xnu.ko', '"$here/modules/xnu.ko"'),
-        ('923406 50000000000', f'{disk_inode} {disk_bytes}'),
-        ('hostdisk="$s/desktop-zero/m2v.img"', 'hostdisk="$here/guest/yudi-payload.img"'),
-    ):
-        if field not in probe:
-            raise ValueError('Missing boot probe field: ' + field)
-        probe = probe.replace(field, value)
-    for name in ('firmware/kc.bin', 'firmware/trustcache.bin', 'modules/xnu.ko'):
-        probe, count = re.subn(r'(?m)^(test .*sha256sum .*' + re.escape(Path(name).name)
-                               + r'.* = )[a-f0-9]{64} ', lambda m: m[1] + required[name] + ' ', probe)
-        if count != 1:
-            raise ValueError('Unknown boot probe template: ' + name)
+    fields = {
+        'WORK_DISK': disk, 'DISK_ID': f'{disk_inode} {disk_bytes}',
+        'KC_SHA': required['firmware/kc.bin'],
+        'CACHE_SHA': required['firmware/trustcache.bin'],
+        'MODULE_SHA': required['modules/xnu.ko'],
+        'ROOT_UUID': str(uuids[0]).upper(), 'BOOT_UUID': str(uuids[1]).upper(),
+        'PREBOOT_UUID': str(uuids[2]).upper(),
+    }
+    for key, value in fields.items():
+        token = '@' + key + '@'
+        if probe.count(token) != 1:
+            raise ValueError('Unknown boot probe template: ' + key)
+        probe = probe.replace(token, value)
     if 'yudi-commit-rollout-' in probe or 'yudi-shared-copy-only=1' not in probe:
         raise ValueError('Unknown boot probe layout')
     if 'hostdisk="$here/guest/yudi-payload.img" hostdisk_rw=0' not in probe:
@@ -75,7 +83,9 @@ def bind(root, inputs, disk_inode, disk_bytes):
     for key in ['hostdisk_payload_sha256', 'guest_metal_sha256', 'rust_runtime_sha256']:
         if release[key] not in (guest / 'guest-install.sh').read_text():
             raise ValueError('Wrong guest installer')
-    (root / 'host-runtime.sh').write_bytes((templates / 'host-runtime.sh').read_bytes())
+    for file in ['start.sh', 'host-runtime.sh', 'bridge-runtime.sh',
+                 'watch-iosurface-import.sh', 'pool-watch.sh']:
+        (root / file).write_bytes((templates / file).read_bytes())
     (root / 'boot-probe.sh').write_text(probe)
     # Zip extraction and some archive hosts lose POSIX executable modes.
     for p in [*root.glob('*.sh'), root / 'bin/display-bridge',
@@ -93,12 +103,15 @@ test "$(sha256sum sha256.installed | cut -d ' ' -f1)" = @CHECKSUM@
 sha256sum -c sha256.installed >/dev/null
 if [ "${1:-}" = --check ]; then echo YUDI_RELEASE_VERIFIED; exit 0; fi
 export YUDI_MODULES_DIR="$here/modules" YUDI_RUNTIME_DIR="$here"
+export YUDI_STATE_DIR="$here/run/state"
+export YUDI_WORK_DISK=@WORK_DISK@ YUDI_CONSUMER=@CONSUMER@
 export VIRGL_FKI_VIDEO_GROUP_FIRST=0
 # The old network helper only recognises a different disk. The tested
 # candidate supplies its own isolated network during browser validation.
 export YUDI_RECOVERED_NETWORK=${YUDI_RECOVERED_NETWORK:-0}
 exec /system/bin/sh "$here/start-main.sh" "$@"
 '''
+    launcher = launcher.replace('@WORK_DISK@', disk).replace('@CONSUMER@', consumer)
     start = root / 'start.sh'
     start.write_text(launcher.replace('@CHECKSUM@', digest(sums)))
     start.chmod(0o700)
@@ -111,5 +124,12 @@ if __name__ == '__main__':
     ap.add_argument('manifest', type=Path)
     ap.add_argument('--disk-inode', type=int, required=True)
     ap.add_argument('--disk-bytes', type=int, required=True)
+    ap.add_argument('--disk', required=True)
+    ap.add_argument('--root-uuid', required=True)
+    ap.add_argument('--boot-uuid', required=True)
+    ap.add_argument('--preboot-uuid', help='defaults to boot UUID')
+    ap.add_argument('--consumer', choices=CONSUMERS, default=CONSUMERS[0])
     args = ap.parse_args()
-    bind(args.runtime.resolve(), json.loads(args.manifest.read_text()), args.disk_inode, args.disk_bytes)
+    bind(args.runtime.resolve(), json.loads(args.manifest.read_text()), args.disk_inode, args.disk_bytes,
+         disk=args.disk, root_uuid=args.root_uuid, boot_uuid=args.boot_uuid,
+         preboot_uuid=args.preboot_uuid, consumer=args.consumer)
