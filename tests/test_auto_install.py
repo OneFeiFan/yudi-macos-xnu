@@ -212,6 +212,22 @@ class Installer(unittest.TestCase):
                 yudi.upload_disk(dev, dict(record, confirmed=8), path, raw)
             self.assertEqual(part.read_bytes(), b'short')
 
+    def test_no_android_32bit_comparison_at_large_offsets(self):
+        dev = Mock()
+        path = self.root/'session'
+        raw = self.root/'source'
+        for offset in ((2 << 30)-yudi.CHUNK, 49_928_994_816):
+            offset -= offset % yudi.CHUNK
+            with raw.open('wb') as f:
+                f.truncate(offset + yudi.CHUNK)
+            record = dict(dir='/data/local/tmp/yudi-kit-'+'a'*20,
+                          bytes=offset+yudi.CHUNK, confirmed=offset, stage='copy')
+            yudi.upload_disk(dev, record, path, raw)
+            cmd = dev.shell.call_args.args[0]
+            self.assertNotRegex(cmd, r' -(ge|gt|le|lt|eq|ne) ')
+            self.assertIn(f'n+0 >= {offset} && n+0 <= {offset+yudi.CHUNK}', cmd)
+            self.assertEqual(json.loads(path.read_text())['confirmed'], offset+yudi.CHUNK)
+
     def test_copy_never_selects_an_existing_disk(self):
         dev = Mock()
         record = {'dir': '/data/local/tmp/xnu', 'stage': 'copy'}
