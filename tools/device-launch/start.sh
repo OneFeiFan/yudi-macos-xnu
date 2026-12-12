@@ -27,12 +27,23 @@ test ! -e "$base.launcher.status" || { printf '%s\n' 'STARTUP_FAILED session tag
 exec 9>"$r/.start-live.lock"
 flock -n 0 <&9 || { printf '%s\n' 'STARTUP_FAILED another launcher holds the lock' >&2; exit 3; }
 stage=preconditions
+host_ready=0
+early_host=
 record() {
     read -r now _ </proc/uptime
     printf 'uptime=%s stage=%s %s\n' "$now" "$stage" "$*" >> "$base.launcher.status"
 }
 finish() {
     code=$?
+    # The early renderer is ours only until XNU has started. A failed
+    # preflight must not leave a daemon holding the hostcall channel.
+    if [ "$code" -ne 0 ] && [ -n "$early_host" ] && [ ! -d /sys/module/xnu ]; then
+        started=$(cat "$base.host.starttime" 2>/dev/null || true)
+        current=$(awk '{sub(/^[0-9]+ [(].*[)] /, ""); print $20}' "/proc/$early_host/stat" 2>/dev/null || true)
+        if [ -n "$started" ] && [ "$started" = "$current" ]; then
+            kill -TERM "$early_host" 2>/dev/null || true
+        fi
+    fi
     record "event=launcher_exit exit_code=$code"
 }
 fail() { record "event=failed reason=$*"; printf 'STARTUP_FAILED stage=%s %s\n' "$stage" "$*" >&2; exit 1; }
@@ -56,6 +67,27 @@ launch() {
     done
     require "$role did not publish its worker PID" test -s "$base.$role.pid"
     record "event=launched role=$role supervisor=$supervisor pid=$(cat "$base.$role.pid")"
+}
+start_host() {
+    stage=host
+    record "event=host_start order=$1"
+    if [ -n "$runtime_dir" ]; then
+        launch host "$base.host.log" sh "$here/host-runtime.sh" "$runtime_dir" host
+    else
+        launch host "$base.host.log" sh "$repair/host.sh" host
+    fi
+    hp=$(cat "$base.host.pid")
+    if [ "$1" = before_insmod ]; then early_host=$hp; fi
+    for tick in $(seq 1 300); do
+        kill -0 "$hp" 2>/dev/null || fail 'host exited before readiness'
+        if grep -Fq 'serving /dev/xnu-hostcall' "$base.host.log"; then
+            host_ready=1
+            record "event=host_ready pid=$hp"
+            return 0
+        fi
+        sleep .1
+    done
+    fail 'host did not become ready'
 }
 trap finish EXIT
 record "event=launcher_start pid=$$ boot_id=$(cat /proc/sys/kernel/random/boot_id)"
@@ -129,6 +161,13 @@ require 'kernel collector exited before module loading' kill -0 "$(cat "$base.ke
 require 'watcher exited before module loading' kill -0 "$(cat "$base.watch.pid")"
 record event=capture_ready
 launch pool "$base.pool.log" sh "$s/unified-dma16/pool-watch.sh" "$tag" "$trace"
+# Built-in FKI publishes hostcall independently of xnu.ko. Let KGSL reserve
+# its VA and the daemon open that channel before WindowServer can request
+# Metal. The legacy chroot needs xnufb, and some hosts register hostcall only
+# during insmod, so neither can wait for the daemon here.
+if [ -n "$runtime_dir" ] && [ -r /sys/class/misc/xnu-hostcall/dev ]; then
+    start_host before_insmod
+fi
 stage=insmod
 record event=stage_start
 launch insmod "$base.boot.log" sh "$repair/boot-probe.sh" desktop
@@ -139,25 +178,8 @@ for tick in $(seq 1 100); do
 done
 require 'xnu-hostcall device was not registered' test -r /sys/class/misc/xnu-hostcall/dev
 require 'xnufb device was not registered' test -r /sys/class/misc/xnufb/dev
-stage=host
-record event=stage_start
-host_ready=0
-for attempt in 1 2; do
-    record "event=host_attempt attempt=$attempt"
-    if [ -n "$runtime_dir" ]; then
-        launch host "$base.host.log" sh "$here/host-runtime.sh" "$runtime_dir" host
-    else
-        launch host "$base.host.log" sh "$repair/host.sh" host
-    fi
-    hp=$(cat "$base.host.pid")
-    for tick in $(seq 1 300); do
-        kill -0 "$hp" 2>/dev/null || break
-        if grep -Fq 'serving /dev/xnu-hostcall' "$base.host.log"; then host_ready=1; break 2; fi
-        sleep .1
-    done
-    if kill -0 "$hp" 2>/dev/null; then break; fi
-done
-require 'host did not become ready' test "$host_ready" = 1
+if [ "$host_ready" -eq 0 ]; then start_host after_insmod; fi
+require 'host exited before bridge startup' kill -0 "$hp"
 stage=bridge
 record event=stage_start
 if [ -n "$runtime_dir" ]; then
