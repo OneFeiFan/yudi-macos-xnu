@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   workflow_call:
   push:
-    branches: [codex/yudi-upstream-20261212]
+    branches: [main]
     paths:
       - '.github/workflows/fki-modules.yml'
       - '.github/abi/**'

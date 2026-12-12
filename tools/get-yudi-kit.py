@@ -49,7 +49,7 @@ def extract(archive, directory, expected):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--repo', default='OneFeiFan/yudi-macos-xnu')
-    p.add_argument('--branch', default='codex/yudi-upstream-20261212')
+    p.add_argument('--branch', default='main')
     p.add_argument('--run', type=int)
     p.add_argument('--output', type=Path, default=Path('yudi-kit'))
     args = p.parse_args()

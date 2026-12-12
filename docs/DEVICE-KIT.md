@@ -1,12 +1,12 @@
 # 从 GitHub Actions 取得 yudi 安装包
 
-> **实机范围**　50 GB 冷备份、匹配的 Android FKI 和已安装的 Anland 客户端已通过桌面验收。参见[实机对应安装包](https://github.com/OneFeiFan/yudi-macos-xnu/actions/runs/48967619259)和[启动记录](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/CI-20261212.md#独立盘首次启动)。该包较早的说明仍提及登录故障，包内 e08f628 访客内核已包含修复。不要把它与早期预发布 boot 混用。新建 Tart 盘和全新设备仍需独立验收。
+> **实机范围**　50 GB 冷备份、匹配的 Android FKI 和已安装的 Anland 客户端已通过桌面验收。参见[实机对应安装包](https://github.com/OneFeiFan/yudi-macos-xnu/actions/runs/48967619259)和[启动记录](https://github.com/OneFeiFan/yudi-macos-xnu/blob/main/docs/CI-20261212.md#独立盘首次启动)。该包较早的说明仍提及登录故障，包内 e08f628 访客内核已包含修复。不要把它与早期预发布 boot 混用。新建 Tart 盘和全新设备仍需独立验收。
 
-只适用于小米 Pad 6 Max 14（yudi）。先核对[设备、解锁风险和空间要求](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/INSTALL.md)。主机用 Linux 或 WSL2、更新过的 Python 3.10 以上版本和 adb。以下命令在 Bash 下执行，不需要克隆仓库、编译驱动或安装 Xcode、NDK、Rust。
+只适用于小米 Pad 6 Max 14（yudi）。先核对[设备、解锁风险和空间要求](https://github.com/OneFeiFan/yudi-macos-xnu/blob/main/docs/INSTALL.md)。主机用 Linux 或 WSL2、更新过的 Python 3.10 以上版本和 adb。以下命令在 Bash 下执行，不需要克隆仓库、编译驱动或安装 Xcode、NDK、Rust。
 
 ## 已安装的设备
 
-请先看随包的 `UPGRADE.md` 或[在线升级说明](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/UPGRADE.md)。旧版设备首次接入时直接下载含 `updates.py` 的新安装包。在原访客运行时用 `upgrade` 暂存差异，保存工作后用 `apply` 试启动。桌面确认后使用 `confirm`，异常时使用 `rollback`。保留原工作盘，不需要重新传输镜像。启动模块里的 WebUI 可查看 GitHub Releases。
+请先看随包的 `UPGRADE.md` 或[在线升级说明](https://github.com/OneFeiFan/yudi-macos-xnu/blob/main/docs/UPGRADE.md)。旧版设备首次接入时直接下载含 `updates.py` 的新安装包。在原访客运行时用 `upgrade` 暂存差异，保存工作后用 `apply` 试启动。桌面确认后使用 `confirm`，异常时使用 `rollback`。保留原工作盘，不需要重新传输镜像。启动模块里的 WebUI 可查看 GitHub Releases。
 
 ## 自动安装入口
 
@@ -30,9 +30,9 @@ disk="$HOME/yudi-inputs/mac.img.zst"
 python3 -B yudi.py pack --disk "$disk" --offline
 ```
 
-**适用范围**　小米 Pad 6 Max 14（yudi），已匹配 Android 5.10.272 FKI，已启用 root，ADB 已授权。请先读[设备和备份要求](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/INSTALL.md)。设备解锁可能清除数据。安装器不刷 Android 分区、不卸载已有应用、不切默认工作盘、不自动重启。这里的自动流程从已有合法输入开始。
+**适用范围**　小米 Pad 6 Max 14（yudi），已匹配 Android 5.10.272 FKI，已启用 root，ADB 已授权。请先读[设备和备份要求](https://github.com/OneFeiFan/yudi-macos-xnu/blob/main/docs/INSTALL.md)。设备解锁可能清除数据。安装器不刷 Android 分区、不卸载已有应用、不切默认工作盘、不自动重启。这里的自动流程从已有合法输入开始。
 
-1. 在 Linux 或 WSL2 的 Linux 目录解压 [Build yudi installation kit](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/install-kit.yml) 成功任务的 **yudi-install-kit**。也可以用已登录的 GitHub CLI 和仓库中的 [get-yudi-kit.py](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/tools/get-yudi-kit.py) 自动下载。执行 `python3 -B get-yudi-kit.py` 后进入 `yudi-kit`。脚本按分支选择成功构建，核对来源、运行号、GitHub ZIP 摘要、逐文件清单和提交号。可用 `--run` 固定版本。复刻者指定自己的 `--repo 所有者/仓库 --branch 分支名`。只运行自己信任的构建。
+1. 在 Linux 或 WSL2 的 Linux 目录解压 [Build yudi installation kit](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/install-kit.yml) 成功任务的 **yudi-install-kit**。也可以用已登录的 GitHub CLI 和仓库中的 [get-yudi-kit.py](https://github.com/OneFeiFan/yudi-macos-xnu/blob/main/tools/get-yudi-kit.py) 自动下载。执行 `python3 -B get-yudi-kit.py` 后进入 `yudi-kit`。脚本按分支选择成功构建，核对来源、运行号、GitHub ZIP 摘要、逐文件清单和提交号。可用 `--run` 固定版本。复刻者指定自己的 `--repo 所有者/仓库 --branch 分支名`。只运行自己信任的构建。
 2. 使用更新过的 Python 3.10 以上版本、ADB 和 GNU coreutils。首次安装 Anland 还需 JDK 与 apksigner。Ubuntu 可用 `sudo apt install python3 adb zstd default-jdk-headless apksigner`。WSL 优先使用 Windows 的 adb.exe，用环境变量 ADB 可指定另一份可执行文件。ADB 同时连接手机和平板时只自动选中唯一的 `device:yudi`。连接多台 yudi 时传入 `--serial`。所有命令在解压根目录执行。
 3. 准备本地 raw、zstd 或 gzip 格式的 26B123 系统盘。首次安装使用与安装包匹配的兼容系统盘。压缩备份需在电脑留足解压空间，平板需容纳独立工作盘并保留 2 GiB 以上余量。
 4. `inputs`、`plan`、`install` 和 `stage` 等命令共用同一 `--state`。已在电脑生成配套文件后可以添加 `--offline`。未准备这些文件时省略它。完全离线的另一台机器可带上 `pack` 保存的 ZIP。
@@ -104,7 +104,7 @@ cat REVISIONS.json
 
 ### 2. 准备设备与独立工作盘
 
-[Android 内核要求](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/KERNEL.md)包含设备固件和备份步骤。可刷写的 Android boot 不在本包内。必须匹配 5.10.272 FKI 并导出 fki_file_sync，单看版本号不足以判断兼容性。既有预发布 boot 没有这个接口时应停下，不要强制加载模块。已运行的环境先保留原盘、工作盘、配套 keystore、整个 release 和 active.conf。
+[Android 内核要求](https://github.com/OneFeiFan/yudi-macos-xnu/blob/main/docs/KERNEL.md)包含设备固件和备份步骤。可刷写的 Android boot 不在本包内。必须匹配 5.10.272 FKI 并导出 fki_file_sync，单看版本号不足以判断兼容性。既有预发布 boot 没有这个接口时应停下，不要强制加载模块。已运行的环境先保留原盘、工作盘、配套 keystore、整个 release 和 active.conf。
 
 已有 zstd 冷备份时完全跳过 Tart 下载。确保电脑和设备各自都有足够容纳新工作盘的空闲空间。下例备份的原始大小为 50,000,000,000 字节。对应的两个摘要从制作备份时的记录取得。若已经有验证过的独立 raw 副本，先设定 `work` 为其所在目录，文件名用 `disk.img`，设置 `ANDROID_SERIAL` 和 `RAW_SHA256`，从识别卷标识开始。
 
@@ -190,4 +190,4 @@ digest=$(sha256sum "$archive" | cut -d' ' -f1)
 
 如果 `WindowServer` 存活，但 `loginwindow` 的诊断报告提示缺少 `/usr/lib/libLaunchServicesSupport.dylib`，请停止切换版本。记录访客版本、构建号和工作盘来源，核对访客能否解析 OS Cryptex 中的库。出现少量共享帧、安装成功回执或安装包校验通过，都不能代替桌面验收。
 
-装配时会在电脑的临时目录用同包 Magisk 模块检查待选版本，不会写入设备的默认配置。首次手动启动通过后再按 [Magisk 说明](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/MAGISK.md) 选择 candidate.conf 对应的版本。原配置和原盘要配套保留。当前工作流不含系统盘、Android 厂商启动镜像、个人密钥或访客私有固件。尚未验证一台完全空白的设备能从本包自动完成首次安装。
+装配时会在电脑的临时目录用同包 Magisk 模块检查待选版本，不会写入设备的默认配置。首次手动启动通过后再按 [Magisk 说明](https://github.com/OneFeiFan/yudi-macos-xnu/blob/main/docs/MAGISK.md) 选择 candidate.conf 对应的版本。原配置和原盘要配套保留。当前工作流不含系统盘、Android 厂商启动镜像、个人密钥或访客私有固件。尚未验证一台完全空白的设备能从本包自动完成首次安装。
