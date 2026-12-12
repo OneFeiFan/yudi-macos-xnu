@@ -763,11 +763,19 @@ def update_app(dev, state):
         print('YUDI_APP_UPDATED',APP,'Previous APK:',backup)
 
 
+# Pin all managed files in order. A matching module version alone is insufficient.
+MODULE_FILES = ('launch.sh', 'action.sh', 'module.prop', 'version.sh',
+                'webroot/index.html', 'webroot/channel.js', 'webroot/app.js', 'webroot/style.css')
+PREVIOUS_MODULES = {
+    '0b9a2c1babc0f7cd7dc5bd8e1ec9fb915b5221842c410556148107bb0f30ec44',  # 0.1.0-alpha.1
+    '92207bec05829984a8e93b40365837843effa8e583592c6161096579377fc428',  # 0.2.0-alpha.1
+}
+
+
 def add_module(dev, update=False):
     package = KIT/'components/yudi-macos-magisk.zip'
     with zipfile.ZipFile(package) as zipped:
-        names = ['launch.sh','action.sh','module.prop','version.sh','webroot/index.html',
-                 'webroot/channel.js','webroot/app.js','webroot/style.css']
+        names = MODULE_FILES
         expected = [hashlib.sha256(zipped.read(name)).hexdigest() for name in names]
     module_dir = MODULE.rsplit('/',1)[0]
     present = dev.shell(f'if test -f {MODULE}; then echo yes; fi', True) == 'yes'
@@ -779,10 +787,8 @@ def add_module(dev, update=False):
             print('Matching launcher and WebUI already present. The default work disk is unchanged.')
             return
         need(update, 'Module differs. Use module-update explicitly or update in the manager.')
-        need(hashes[:3] == ['d2cfce0d59921d6740ef2ee808ffb0ec977c461f064a86fc52c9990e966e4c48',
-                           '0f8e772b6daa1e821506e0e0fa70d1c3f40445024e15bcc2b8c55f1c1e37c416',
-                           'd63e621439013d9b7ccffc17ed6284df74f1732fc16c6032e9cde1b05fa2a28f']
-             and hashes[3:] == ['missing']*5, 'Unrecognized module. Preserving it. Use the manager.')
+        fingerprint = hashlib.sha256('\n'.join(hashes).encode('utf-8')).hexdigest()
+        need(fingerprint in PREVIOUS_MODULES, 'Unrecognized module. Preserving it. Use the manager.')
     else:
         need(not update, 'No installed module. Use module for first installation.')
     manager = dev.shell('if command -v ksud >/dev/null; then echo kernelsu; '

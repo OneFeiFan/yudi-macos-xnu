@@ -21,6 +21,12 @@
 3. 运行 `python3 -B yudi.py select --confirmed-desktop`。工具先保存原配置，再检查并设置默认工作盘。
 4. 在平板点击模块卡片的「操作」。检查 Anland 中的窗口能否移动和重绘。
 
+## 从按钮启动时检查运行环境
+
+在测试平板上，KernelSU 3.3.1 从管理器启动时会继承前台应用的 CPU 分组，电脑直接执行脚本时使用系统分组。从 `0.2.0-alpha.2` 起，启动器会在加载 XNU 前核对并调整自身的分组，管理器与其他应用保持原样。
+
+如果按钮提示 `Missing yudi CPU groups`、`Cannot join` 或 `Host CPU groups did not take effect`，本次启动会在加载访客前停止。请保留提示，附上 Android 版本、管理器和模块版本[报告问题](../CONTRIBUTING.md)。只更新启动模块可用[随包的更新命令](UPGRADE.md#单独更新启动模块和-anland)，无需重传磁盘。
+
 ## 恢复启动选择
 
 正常关闭 macOS，在上次执行 `select` 的安装包目录运行 `python3 -B yudi.py restore`。原来没有默认盘时会恢复为未选择状态。如果默认项已经被其他操作更改，工具会停止。
