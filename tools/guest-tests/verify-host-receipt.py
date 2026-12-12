@@ -21,11 +21,26 @@ SYSCALL = re.compile(
 )
 
 
-def transactions(lines):
+def transactions(lines, capture=None):
     pending = {}
+    previous = last_lifecycle = None
+    detached = False
     for row in lines:
+        if detached:
+            raise ValueError("Unexpected trace after terminal detach")
         m = SYSCALL.match(row.strip())
         if not m:
+            # strace can be stopped while the daemon is *waiting* for the
+            # next request. There must be no header, no pending reply, a
+            # completed CLOSE and a completed write before the final read.
+            tail = re.fullmatch(r'(\d+\.\d+)\s+read\((\d+)(?:</dev/xnu-hostcall>)?,\s+<detached \.\.\.>', row.strip())
+            if (tail and not pending and last_lifecycle == (CLOSE, 0) and previous
+                    and previous[0] == 'write' and tail[2] == previous[1]
+                    and Decimal(tail[1]) >= previous[2]):
+                detached = True
+                if capture is not None:
+                    capture['terminal_idle_read'] = tail[1]
+                continue
             if re.search(r'\b(read|write)\(', row) or 'resumed>' in row or 'Operation not permitted' in row:
                 raise ValueError("Incomplete or undecodable hostcall trace")
             continue
@@ -34,6 +49,7 @@ def transactions(lines):
         if len(buf) != HEADER.size or int(returned) < 48:
             raise ValueError("Incomplete hostcall header")
         seq, magic, op, client, status, arg0, arg1 = HEADER.unpack(buf)
+        previous = (call, re.search(r'\((\d+)', m[0])[1], Decimal(clock))
         if magic != MAGIC:
             raise ValueError("Unexpected hostcall protocol")
         if op not in (OPEN, CLOSE, MAP, UNMAP):
@@ -47,6 +63,7 @@ def transactions(lines):
         req = pending.pop(seq, None)
         if int(returned) != int(requested) or not req or req[1] != op or (op != OPEN and client != req[2]):
             raise ValueError("Incomplete or unmatched host reply")
+        last_lifecycle = (op, status)
         yield dict(seq=seq, begin=req[0], end=time, op=op, client=client,
                    handle=req[3], size=req[4], reply_id=arg0, rc=status)
     if pending:
@@ -154,8 +171,10 @@ if __name__ == '__main__':
                         help="Require four 4 KiB runs in the same session's verbose daemon log")
     args = parser.parse_args()
     try:
-        events = list(transactions(sys.stdin))
+        capture = {}
+        events = list(transactions(sys.stdin, capture))
         receipt = check(events, json.loads(args.windows.read_text()), args.guest_output.read_text())
+        receipt.update(capture)
         if args.alias_host_log:
             with args.alias_host_log.open(errors='replace') as stream:
                 receipt = require_split_frames(receipt, stream)

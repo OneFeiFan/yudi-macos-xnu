@@ -1,0 +1,458 @@
+{
+  "date": "2026-12-12",
+  "device": "yudi",
+  "kernel": "5.10.272",
+  "candidate": "0dae6bf4d75af69f22f3b8ebf1ba5f0c74f83587",
+  "inputs": "upstream-ports-20261212.json",
+  "guest_binaries": {
+    "Contents/Frameworks/libvulkan.1.dylib": "16de948982afda3e8cd383df29b9f1c7d7f573d608f7bccb1e5eec12e5968277",
+    "Contents/Frameworks/libvulkan_virtio.dylib": "385a24cf74c3985fabc1c3fd4282f8c968383cf75f384e9e0d61473fc0e24e3f",
+    "Contents/Frameworks/libxnu_m2v.dylib": "e9d2d7d616464d4c1144630192de754e66d38a919309eb9c23070181db8ede50",
+    "Contents/MacOS/XnuCpuMetal": "7b70b00ec5be2c41eb5412dbe5a4ce65f4cf622c54330abfbea6387dc9ebdd6b"
+  },
+  "shared_path_check": "source=shared, blit=1, upload_total=0 on every recorded presented frame",
+  "cpu_order": [
+    "vgpu host",
+    "display bridge",
+    "Android consumer",
+    "XNU vCPU threads"
+  ],
+  "time_units": "Android uptime seconds, presentation intervals from boottime_ns. CPU sampled ~2s, host DMA-BUF file descriptors ~1s deduplicated by inode.",
+  "memory_scope": "pool metrics only cover yudi_dma16. Host DMA-BUF size-class observations include system-heap buffers. Not a system-wide residency measurement.",
+  "video": "3840x2160 HEVC Main10, 24 fps, 22 s",
+  "video_sha256": "8416e1500fa907635c055f1ca02036eda9ce35995aa213d97f9fb582a2cf382f",
+  "receipt": [
+    {
+      "result": "PASS",
+      "session": "zero-diag-ports-0dae6bf-20261212a",
+      "kc_sha256": "bcc3286558f36a58e539e462369edd13c46e57dc2bd9f286ae8eb760a1be1e67",
+      "host_starttime": 517735,
+      "guest_pid": 874,
+      "client": 26,
+      "open_seq": 147894,
+      "close_seq": 148478,
+      "closed_probe_generations": 1,
+      "handle": 2514,
+      "map_id": 239,
+      "bytes": 16384,
+      "map_seq": 148266,
+      "unmap_seq": 148387,
+      "map_rc": 0,
+      "unmap_rc": 0,
+      "readback_bytes": 16384,
+      "host_headers_sha256": "955c7a1955cbe7cbbbdd266e2fa9f0364cbca4dbb22979aafe62100625c2f2fd"
+    },
+    {
+      "result": "PASS",
+      "session": "zero-diag-ports-0dae6bf-20261212a",
+      "kc_sha256": "bcc3286558f36a58e539e462369edd13c46e57dc2bd9f286ae8eb760a1be1e67",
+      "host_starttime": 517735,
+      "guest_pid": 906,
+      "client": 26,
+      "open_seq": 179427,
+      "close_seq": 180310,
+      "closed_probe_generations": 1,
+      "handle": 2537,
+      "map_id": 314,
+      "bytes": 16384,
+      "map_seq": 179699,
+      "unmap_seq": 180119,
+      "map_rc": 0,
+      "unmap_rc": 0,
+      "terminal_idle_read": "1797061739.500588",
+      "alias_frames": 4,
+      "physical_runs": 4,
+      "readback_bytes": 16384,
+      "host_headers_sha256": "71b8b3ef8d5176636e6165063d69afdbf475158f8ad7a286c9e8cf93d08936e1"
+    }
+  ],
+  "initial_combo": {
+    "session": "zero-diag-ports-0dae6bf-20261212a",
+    "host_sha256": "f62b1c54994922be0fc9e0ab6c861fba59de064b69461ebea0a3ce9e989300d4",
+    "frames_sha256": "7663a17b7e8a76128a20ce7f5f30d55e76a12799e9c05b11e3ab73c2fc6f8c0d",
+    "size_class": 27672576,
+    "mapped": 66,
+    "split_maps": 0,
+    "max_ranges": null,
+    "allocation_attempts": {
+      "/dev/yudi-dma16 errno=0": {
+        "count": 36,
+        "p50_us": 11730.0,
+        "p95_us": 87733
+      },
+      "/dev/yudi-dma16 errno=12": {
+        "count": 30,
+        "p50_us": 28990.5,
+        "p95_us": 89073
+      },
+      "/dev/dma_heap/system errno=22": {
+        "count": 30,
+        "p50_us": 2008.5,
+        "p95_us": 7049
+      },
+      "/dev/dma_heap/qcom,display errno=0": {
+        "count": 30,
+        "p50_us": 4937.0,
+        "p95_us": 11886
+      }
+    },
+    "frame_count": 10658,
+    "last_serial": 10658,
+    "non_single": 0,
+    "group_denials": 30,
+    "budget_denials": 0,
+    "windows": {
+      "safari": {
+        "start": 6074.1,
+        "end": 6314.18,
+        "frames": 851,
+        "fps": 3.54,
+        "p50_ms": 266.32,
+        "p95_ms": 532.44,
+        "cpu_percent_one_core": [
+          34.2,
+          1.8,
+          0.9,
+          93.3
+        ],
+        "system_busy_pct": 34.8,
+        "min_avail_mib": 2577,
+        "video_peak_mib": 26.39,
+        "pool_peak_mib": 38.11,
+        "video_end_mib": 26.39
+      },
+      "first_video": {
+        "start": 6341.7,
+        "end": 6373,
+        "frames": 399,
+        "fps": 12.75,
+        "p50_ms": 47.82,
+        "p95_ms": 113.44,
+        "cpu_percent_one_core": [
+          20.5,
+          3.7,
+          2.9,
+          128.2
+        ],
+        "system_busy_pct": 43.7,
+        "min_avail_mib": 2288,
+        "video_peak_mib": 184.73,
+        "pool_peak_mib": 196.45,
+        "video_end_mib": 52.78
+      },
+      "lock": {
+        "start": 6548.8,
+        "end": 6576.4,
+        "frames": 292,
+        "fps": 10.58,
+        "p50_ms": 88.08,
+        "p95_ms": 136.59,
+        "cpu_percent_one_core": [
+          29.5,
+          3.4,
+          2.3,
+          179.7
+        ],
+        "system_busy_pct": 53.6,
+        "min_avail_mib": 2203,
+        "video_peak_mib": 184.73,
+        "pool_peak_mib": 196.45,
+        "video_end_mib": 184.73
+      },
+      "sleep": {
+        "start": 6577,
+        "end": 6589,
+        "frames": 0,
+        "cpu_percent_one_core": [
+          0.1,
+          0.7,
+          0.6,
+          29.1
+        ],
+        "system_busy_pct": 16.0,
+        "min_avail_mib": 2218,
+        "video_peak_mib": 184.73,
+        "pool_peak_mib": 196.45,
+        "video_end_mib": 184.73
+      },
+      "post_safari": {
+        "start": 6627.3,
+        "end": 6717.32,
+        "frames": 482,
+        "fps": 5.35,
+        "p50_ms": 103.28,
+        "p95_ms": 532.91,
+        "cpu_percent_one_core": [
+          38.9,
+          2.2,
+          1.2,
+          120.8
+        ],
+        "system_busy_pct": 42.0,
+        "min_avail_mib": 2065,
+        "video_peak_mib": 316.69,
+        "pool_peak_mib": 328.41,
+        "video_end_mib": 26.39
+      },
+      "post_overlap": {
+        "start": 6657.9,
+        "end": 6677.8,
+        "frames": 242,
+        "fps": 12.16,
+        "p50_ms": 61.15,
+        "p95_ms": 186.66,
+        "cpu_percent_one_core": [
+          41.6,
+          3.4,
+          2.4,
+          172.7
+        ],
+        "system_busy_pct": 53.7,
+        "min_avail_mib": 2065,
+        "video_peak_mib": 316.69,
+        "pool_peak_mib": 328.41,
+        "video_end_mib": 290.3
+      },
+      "release": {
+        "start": 6739,
+        "end": 6923,
+        "frames": 1540,
+        "cpu_percent_one_core": [
+          23.3,
+          3.2,
+          2.3,
+          46.3
+        ],
+        "system_busy_pct": 26.6,
+        "min_avail_mib": 2560,
+        "video_peak_mib": 26.39,
+        "pool_peak_mib": 38.11,
+        "video_end_mib": 26.39
+      }
+    },
+    "load_receipts": [
+      {
+        "seed": 20261202,
+        "duration": 240,
+        "intensity": 150,
+        "state": "completed",
+        "elapsed_s": 240.1,
+        "hidden_s": 3.09,
+        "frames": 570,
+        "gl_frames": 381,
+        "gl": "ready",
+        "errors": 0,
+        "mean_ms": 415.09,
+        "recent_p95_ms": 535
+      },
+      {
+        "seed": 20261202,
+        "duration": 90,
+        "intensity": 150,
+        "state": "completed",
+        "elapsed_s": 90.01,
+        "hidden_s": 3.19,
+        "frames": 210,
+        "gl_frames": 144,
+        "gl": "ready",
+        "errors": 0,
+        "mean_ms": 415.65,
+        "recent_p95_ms": 554
+      }
+    ],
+    "window_ids": [
+      81,
+      83
+    ],
+    "video_x420_observations": [
+      415,
+      446
+    ],
+    "group_first": true,
+    "monitor_note": "Static desktop tagged active while lock keys were misdirected. Re-armed before actual lock input. Same boot and daemon."
+  },
+  "video_follow_up": {
+    "session": "zero-diag-ports-0dae6bf-x420-20261212c",
+    "host_sha256": "51791e7fdf1001c8144616f2a8c67896b6837b5cb4908ee73b2d13a7746519d1",
+    "frames_sha256": "0d3e87c026a8c7f72d94b5a71e7061685c77aa2fd1b770565c8b5529dbdef1b5",
+    "size_class": 27672576,
+    "mapped": 46,
+    "split_maps": 45,
+    "max_ranges": 6130,
+    "allocation_attempts": {
+      "/dev/dma_heap/system errno=0": {
+        "count": 46,
+        "p50_us": 3749.5,
+        "p95_us": 15649
+      }
+    },
+    "frame_count": 1164,
+    "last_serial": 1164,
+    "non_single": 0,
+    "group_denials": 0,
+    "budget_denials": 0,
+    "windows": {
+      "playback": {
+        "start": 7410,
+        "end": 7444,
+        "frames": 425,
+        "fps": 12.5,
+        "p50_ms": 54.02,
+        "p95_ms": 93.89,
+        "cpu_percent_one_core": [
+          19.6,
+          3.6,
+          2.7,
+          137.3
+        ],
+        "system_busy_pct": 45.8,
+        "min_avail_mib": 2768,
+        "video_peak_mib": 0.0,
+        "pool_peak_mib": 11.72,
+        "video_end_mib": 0.0,
+        "host_dmabuf_mib_max": 826.16,
+        "x420_slots_peak": 16,
+        "x420_slots_end": 9
+      },
+      "video_motion": {
+        "start": 7421,
+        "end": 7442,
+        "frames": 368,
+        "fps": 17.52,
+        "p50_ms": 53.75,
+        "p95_ms": 73.33,
+        "cpu_percent_one_core": [
+          23.0,
+          4.6,
+          3.6,
+          157.8
+        ],
+        "system_busy_pct": 51.4,
+        "min_avail_mib": 2768,
+        "video_peak_mib": 0.0,
+        "pool_peak_mib": 11.72,
+        "video_end_mib": 0.0,
+        "host_dmabuf_mib_max": 826.16,
+        "x420_slots_peak": 16,
+        "x420_slots_end": 16
+      },
+      "lock": {
+        "start": 7466,
+        "end": 7493,
+        "frames": 263,
+        "fps": 9.74,
+        "p50_ms": 96.05,
+        "p95_ms": 145.18,
+        "cpu_percent_one_core": [
+          32.9,
+          3.2,
+          2.1,
+          162.7
+        ],
+        "system_busy_pct": 52.1,
+        "min_avail_mib": 2625,
+        "video_peak_mib": 0.0,
+        "pool_peak_mib": 11.72,
+        "video_end_mib": 0.0,
+        "host_dmabuf_mib_max": 913.19,
+        "x420_slots_peak": 17,
+        "x420_slots_end": 17
+      },
+      "lock_sleep": {
+        "start": 7495,
+        "end": 7501,
+        "frames": 0,
+        "cpu_percent_one_core": [
+          0.2,
+          0.7,
+          0.7,
+          30.9
+        ],
+        "system_busy_pct": 16.8,
+        "min_avail_mib": 2711,
+        "video_peak_mib": 0.0,
+        "pool_peak_mib": 11.72,
+        "video_end_mib": 0.0,
+        "host_dmabuf_mib_max": 829.48,
+        "x420_slots_peak": 17,
+        "x420_slots_end": 17
+      },
+      "wake": {
+        "start": 7501.2,
+        "end": 7514,
+        "frames": 130,
+        "fps": 10.16,
+        "p50_ms": 95.04,
+        "p95_ms": 145.05,
+        "cpu_percent_one_core": [
+          31.3,
+          3.5,
+          2.4,
+          173.3
+        ],
+        "system_busy_pct": 52.2,
+        "min_avail_mib": 2708,
+        "video_peak_mib": 0.0,
+        "pool_peak_mib": 11.72,
+        "video_end_mib": 0.0,
+        "host_dmabuf_mib_max": 868.69,
+        "x420_slots_peak": 17,
+        "x420_slots_end": 17
+      },
+      "release": {
+        "start": 7526,
+        "end": 7829.75,
+        "frames": 9,
+        "cpu_percent_one_core": [
+          0.2,
+          0.6,
+          0.5,
+          17.6
+        ],
+        "system_busy_pct": 14.8,
+        "min_avail_mib": 3017,
+        "video_peak_mib": 0.0,
+        "pool_peak_mib": 11.72,
+        "video_end_mib": 0.0,
+        "host_dmabuf_mib_max": 506.67,
+        "x420_slots_peak": 3,
+        "x420_slots_end": 3
+      }
+    },
+    "x420_fd_observations": {
+      "samples": 434,
+      "all_system": true,
+      "peak": [
+        7518.74,
+        "x420-unlock",
+        1020854272,
+        20,
+        20
+      ],
+      "end": [
+        7833.04,
+        "sg-release",
+        498909184,
+        3,
+        3
+      ],
+      "released": [
+        7444.42,
+        "x420-playing",
+        434208768,
+        1,
+        1
+      ]
+    },
+    "group_first": false,
+    "video_x420_observations": [
+      449
+    ],
+    "scope": "4K Main10, dynamic lock, idle, wake, unlock, 303+ s observation. No second full browser run.",
+    "launch_sha256_during_test": "68ac02a7b7c4a720cb47e2fa725175f3d7037581ff84029ff039d910a252bd75",
+    "selected_launcher_sha256": "76c0b1f28aa4163c8777f44b5b81fe674a7e24a4e5157590af71795c224d8059",
+    "selected_launcher_note": "Includes previously explicit YUDI_RECOVERED_NETWORK=0 as default. Manifest unchanged. Module launcher check passed, no repeat boot.",
+    "observed_fd_max_mib": 1454.97,
+    "observed_fd_size_mib": 26.391
+  }
+}

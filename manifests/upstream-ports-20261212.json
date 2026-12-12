@@ -1,8 +1,10 @@
 {
-  "status": "offline candidate",
+  "status": "tested candidate, targeted x420 follow-up",
   "date": "2026-12-12",
-  "deployed": false,
-  "device_tests": [],
+  "deployed": true,
+  "device_tests": [
+    "upstream-device-20261212.json"
+  ],
   "base": "57afb7de8bb9de0b729b65a14c9a1dfa5ec09c55",
   "upstream": {
     "AFK-surf/xnulinux": "1b3b8f868e619cb87562ab4b2666a0a8e3b4e723",
@@ -155,5 +157,13 @@
     "stop notification to other online CPUs",
     "hosted input reports",
     "arm64e offline KC and retained corecrypto measurement"
-  ]
+  ],
+  "paired_runtime_sha256": {
+    "bin/display-bridge": "77a1bc12343cfeab21343625669f1882408ce27c40a2dc0f86107d150d097adc",
+    "bin/vgpu-daemon-m2v-fence": "a736bc1bc11f3cbbcccc1f32657ebe629a330e5575ab326e78a946f9d3a637d2",
+    "lib/libvirglrenderer.so.1": "7c661a9d004bbb2a7ad168f286137b8359fbf18b03d9ea41875fa9bd8f214930",
+    "lib/ld-linux-aarch64.so.1": "124e3f166bdc0be365eaa6dc59e415b876b0841a40463edd1b0e084b518bb7cd",
+    "guest/MANIFEST.json": "205159c8d18be0b4c85ede098b68e73f547a0d9e09253ff5db30377366d7da27",
+    "guest/guest-install.sh": "d89e64ac5c0f10e83165b65157be7dc2fce1f4db4cd588340af341d743542dd9"
+  }
 }

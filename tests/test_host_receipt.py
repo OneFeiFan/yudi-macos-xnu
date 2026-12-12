@@ -16,6 +16,23 @@ def event(seq, time, op, handle=0, reply_id=0, size=0, client=30):
 
 
 class Tests(unittest.TestCase):
+    def test_terminal_idle_read_only_after_acknowledged_close(self):
+        def row(time, call, op=tool.CLOSE):
+            data = tool.HEADER.pack(55, tool.MAGIC, op, 30, 0, 0, 0)
+            quoted = ''.join(f'\\x{b:02x}' for b in data)
+            return f'{time} {call}(3, "{quoted}"..., 48) = 48'
+        pair = [row('4.00', 'read'), row('4.01', 'write')]
+        tail = '4.02 read(3,  <detached ...>'
+        info = {}
+        self.assertEqual([r['op'] for r in tool.transactions(pair + [tail], info)], [tool.CLOSE])
+        self.assertEqual(info, {'terminal_idle_read': '4.02'})
+        for bad in ([tail], pair[:1] + [tail], pair + [tail, pair[0]],
+                    pair + [tail.replace('read', 'write')], pair + [tail.replace('3,', '4,')],
+                    pair + [tail.replace('4.02', '3.99')], pair + [tail.replace('  <', ' "x" <')],
+                    [row('4.00', 'read', tool.MAP), row('4.01', 'write', tool.MAP), tail]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                list(tool.transactions(bad))
+
     def test_alias_requires_same_generation_and_four_runs(self):
         receipt = dict(map_seq=53, client=9, map_id=7, handle=6, bytes=16384)
         row = "YUDI_ALIAS_MAP seq=53 client=9 map=7 h=6 bytes=16384 ranges=4"

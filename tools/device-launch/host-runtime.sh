@@ -31,7 +31,10 @@ export YUDI_KGSL_NATIVE_BO=1 YUDI_KGSL_PUBLISH_GUEST_IBS=1 YUDI_KGSL_GUARD_GUEST
 export YUDI_KGSL_PREEMPT_STYLE=ringbuffer
 export VIRGL_FKI_GROUP_FAST_FALLBACK=1 VIRGL_FKI_HEAP=/dev/yudi-dma16
 export VIRGL_FKI_HEAP_FALLBACK=1 VIRGL_FKI_HEAP_MIN_BYTES=3145728
-export VIRGL_FKI_VIDEO_GROUP_FIRST=1
+# Paired KC builds can map scattered host pages, including x420 surfaces.
+# Retain grouped-first for unpaired deployments. The renderer also checks
+# the capability on each client before it admits scattered mappings.
+export VIRGL_FKI_VIDEO_GROUP_FIRST=${VIRGL_FKI_VIDEO_GROUP_FIRST:-1}
 export YUDI_SCANOUT_EXPORT_SOCKET="$RUN/scanout.sock"
 export VK_DRIVER_FILES="$P/share/freedreno_icd.json"
 if [ "${YUDI_TRACE:-0}" = 1 ]; then

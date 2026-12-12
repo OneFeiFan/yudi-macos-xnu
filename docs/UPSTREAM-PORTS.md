@@ -1,6 +1,6 @@
 # yudi 上游移植清单
 
-本次候选基于 [57afb7d](https://github.com/OneFeiFan/yudi-macos-xnu/tree/yudi-pre-upstream-20261212)。运行目标是 Android 5.10 宿主、Linux 4 KiB 页、EL1 托管的 Darwin 26 访客和 16 KiB VM 页。显示继续使用共享 DMA-BUF 单拷贝。**尚未通过实机验收**，请勿将下列编译记录当作平板上正在运行的版本。
+本次候选基于 [57afb7d](https://github.com/OneFeiFan/yudi-macos-xnu/tree/yudi-pre-upstream-20261212)。运行目标是 Android 5.10 宿主、Linux 4 KiB 页、EL1 托管的 Darwin 26 访客和 16 KiB VM 页。显示继续使用共享 DMA-BUF 单拷贝。见[实机结果、配套部署与仍存在的限制](DEVICE-20261212.md)。
 
 ## 参考版本
 
@@ -31,7 +31,7 @@ yudi 有独立的 Git 历史。更新时对照这些固定提交审阅增量，�
 [上游 #197](https://github.com/AFK-surf/xnulinux/pull/197) 允许一个 16 KiB 访客页引用四个物理位置分散的 4 KiB 宿主页。普通缓冲不再必须找到连续的四页。这里没有扩大固定内存池，仍受实际内存、映射表和协议上限约束。
 
 1. 新 XnuDrm 在 OPEN 时请求能力，守护进程在创建上下文时核对渲染器。能力按连接记录。旧客户和缺少配套接口的渲染器沿用连续页要求。
-2. 允许散页的普通分配可直接使用系统堆。保留视频优先策略、原有受限重试及已对齐的快速路径。直接选择散页的单笔申请上限是 1 GiB，用于约束最坏情况下的消息长度。
+2. 允许散页的普通分配可直接使用系统堆。配套启动器也让 x420 优先从系统堆分配，保留原有后备堆及对齐快速路径。直接选择散页的单笔申请上限是 1 GiB，用于约束最坏情况下的消息长度。
 3. MAP 校验地址、页对齐、总字节和范围数。仅物理范围不满足 16 KiB 对齐时建立别名。保护属性变化后仍使用原始页，UNMAP 和中途失败都会释放映射。别名窗口是地址范围，不会预先分配同等物理内存。
 4. 合成和上屏沿用 yudi 现有链路。散页只改变内存映射，不能据此判断屏幕帧率、视频峰值或锁屏动画。
 
@@ -47,7 +47,7 @@ Metal 前端和 Rust 桥成对更新。[上游 #158](https://github.com/AFK-surf
 - [Metal 构建](../tools/build-guest-metal.sh) 在固定版本的 metal2vulkan 上先覆盖 yudi 源码，再应用 0006–0008。保留现有 arm64e 加载路径。新旧 C 头和 Rust 库不能混用。
 - 本次 [构建记录](../manifests/upstream-ports-20261212.json) 列出本地离线产物与输入版本。GitHub 宿主和 Metal 工作流分别生成对应架构的组件，均不生成整张系统盘。KC 的本地离线链接使用已有的匹配 k27 构建环境。
 - 离线用例可从仓库根目录运行 `python3 -B -m unittest discover -s tests -p 'test_hosted_frames.py'` 和 `python3 -B -m unittest discover -s tests -p 'test_host_receipt.py'`。输入用例位于 `source/xnulinux/tests/tools/test_xnu_input.py`。
-- 下一步在同一测试版本配套安装宿主模块、守护进程、渲染器、访客 KC 和 Metal 包，按 [四段散页用例](../tools/guest-tests/README.md#区分连续映射与四段散页) 核对真实 MAP 和 UNMAP。另行核对首帧、共享单拷贝、动态锁屏和唤醒。旧版验收结果只适用于旧版。
+- [四段散页用例](../tools/guest-tests/README.md#区分连续映射与四段散页)已取得同一会话的真实 MAP、完整读回和 UNMAP 回执。[实机数据](../manifests/upstream-device-20261212.json)分开记录初版组合负载和视频分配改动后的专项验证。
 
 ### 在构建机上只生成 KC
 

@@ -1,0 +1,83 @@
+"""Release binding checks with text fixtures and the shipped shell templates."""
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+LAUNCH = Path(__file__).resolve().parents[1] / "tools" / "device-launch"
+spec = importlib.util.spec_from_file_location("binder", LAUNCH / "bind-candidate.py")
+binder = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(binder)
+
+
+class Binding(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = self.root = Path(tmp.name)
+
+        def write(name, data):
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(data)
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+
+        for script in LAUNCH.glob("*.sh"):
+            write(script.name, script.read_text())
+        write("SOURCE-REVISION", "fixture\n")
+        modules = {name: write("modules/" + name, name)
+                   for name in ("xnu.ko", "yudi_dma16.ko", "yudi_scanout.ko")}
+        host = {name: write(name, name) for name in (
+            "bin/display-bridge", "bin/vgpu-daemon-m2v-fence",
+            "lib/libvirglrenderer.so.1", "lib/ld-linux-aarch64.so.1")}
+        payload = write("guest/yudi-payload.img", "payload")
+        members = [{"sha256": "unit-test-member"}]
+        host["guest/MANIFEST.json"] = write("guest/MANIFEST.json", json.dumps({
+            "hostdisk_payload_sha256": payload, "guest_code_directories": members,
+            "guest_metal_sha256": "fixture-metal", "rust_runtime_sha256": "fixture-m2v"}))
+        host["guest/guest-install.sh"] = write("guest/guest-install.sh",
+                                               payload + " fixture-metal fixture-m2v")
+        cache = write("firmware/trustcache.bin", "fixture")
+        write("firmware/trustcache-manifest.json", json.dumps({
+            "trustcache_sha256": cache, "binaries": members}))
+        self.args = {"kc": {"kc_sha256": write("firmware/kc.bin", "kernel")},
+                     "paired_runtime_sha256": host, "android_module_sha256": modules,
+                     "graphics_source": "fixture"}
+
+    def bind(self):
+        binder.bind(self.root, self.args, 167, 50000000000)
+
+    def test_launch(self):
+        self.bind()
+        launcher = self.root / "start.sh"
+        probe = (self.root / "boot-probe.sh").read_text()
+        self.assertIn("167 50000000000", probe)
+        self.assertIn('hostdisk="$here/guest/yudi-payload.img" hostdisk_rw=0', probe)
+        self.assertIn("yudi-shared-copy-only=1", probe)
+        self.assertIn("export VIRGL_FKI_VIDEO_GROUP_FIRST=0", launcher.read_text())
+        for name in ("host-runtime.sh", "bin/display-bridge", "lib/ld-linux-aarch64.so.1"):
+            self.assertTrue((self.root / name).stat().st_mode & 0o100)
+        check = ["sh", str(launcher), "--check"]
+        self.assertIn(b"YUDI_RELEASE_VERIFIED", subprocess.check_output(check))
+        with self.assertRaisesRegex(ValueError, "unpacked"):
+            self.bind()
+        (self.root / "modules/xnu.ko").write_text("different")
+        self.assertNotEqual(subprocess.run(check, capture_output=True).returncode, 0)
+
+    def test_inconsistent_release(self):
+        for name in ("bin/display-bridge", "firmware/kc.bin", "guest/yudi-payload.img"):
+            path = self.root / name
+            original = path.read_bytes()
+            path.write_text("wrong release")
+            with self.assertRaisesRegex(ValueError, "Mismatched"):
+                self.bind()
+            self.assertFalse((self.root / "start-main.sh").exists())
+            path.write_bytes(original)
+        with self.assertRaisesRegex(ValueError, "disk identity"):
+            binder.bind(self.root, self.args, 167, 123)
+        (self.root / "foreign").symlink_to(self.root / "start.sh")
+        with self.assertRaisesRegex(ValueError, "regular files"):
+            self.bind()

@@ -37,4 +37,4 @@ exec insmod /data/local/tmp/yudi-redeploy-20261207/xnu.ko mode=3 yudi_copy_no_sy
     boot_uuid=B1C12A9D-4029-4518-BD7A-58F9F2A50DB5 preboot_uuid=B1C12A9D-4029-4518-BD7A-58F9F2A50DB5 \
     console_in="$s/console" input_in="$s/input" fb_direct=1 fb_live_ms=0 \
     keystore="$s/keystore.bin" hostdisk="$s/desktop-zero/m2v.img" hostdisk_rw=0 quiet_console=1 perf=1 \
-    bootargs="\"$single -v amfi_get_out_of_my_way=1 lp-sip0=0x802 yudi-direct-frames=1 yudi-shared-copy-only=1 bt-transport-override=10\""
+    bootargs="\"$single -v yudi-direct-frames=1 yudi-shared-copy-only=1 bt-transport-override=10\""
