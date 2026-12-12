@@ -4,24 +4,15 @@ set -euo pipefail
 source_dir=$(realpath "$1")
 mkdir "$2"
 dest=$(realpath "$2")
-parts=(yudi-fki-5.10.272-Image yudi-device-kit yudi-fki-5.10.272-modules yudi-guest-kernel-arm64e)
+parts=(yudi-device-kit yudi-fki-5.10.272-modules yudi-guest-kernel-arm64e)
 for name in "${parts[@]}"; do
     (cd "$source_dir/$name" && sha256sum --strict --quiet -c SHA256SUMS)
 done
-image="$source_dir/yudi-fki-5.10.272-Image"
 mods="$source_dir/yudi-fki-5.10.272-modules"
-cmp "$mods/KERNEL-REVISION" "$image/KERNEL-REVISION"
-if [[ "$GITHUB_EVENT_NAME" = push ]]; then
-    paired="$source_dir/paired-modules"
-    (cd "$paired" && sha256sum --strict --quiet -c SHA256SUMS)
-    cmp "$paired/SOURCE-REVISION" "$image/SOURCE-REVISION"
-    for f in KERNEL-REVISION Module.symvers kernel.config xnu.ko.versions yudi_dma16.ko.versions yudi_scanout.ko.versions; do
-        cmp "$paired/$f" "$mods/$f"
-    done
-else
-    cmp "$mods/SOURCE-REVISION" "$image/SOURCE-REVISION"
-fi
-cp -R "$image/." "$dest/android/"
+test "$(cat "$mods/KERNEL-REVISION")" = 82bdfaa2874b02ff07b61e857a7db7f73cc58c2d
+# Gate both historical builds and fresh external module builds against the same ABI.
+awk 'NR==FNR {a[$2]=$1; next} $2 in a && a[$2]==$1 {delete a[$2]} END {exit(length(a)>0)}' \
+    .github/abi/yudi-5.10.272.symvers "$mods/Module.symvers"
 cp -R "$source_dir/yudi-device-kit/." "$dest/"
 cp -R "$source_dir/yudi-fki-5.10.272-modules/." "$dest/modules/"
 # Four imports are provided by the other kit modules, not vmlinux.
@@ -47,7 +38,7 @@ elif [[ "${GITHUB_ACTIONS:-}" == true ]]; then
     echo 'Missing guest networking build' >&2
     exit 1
 fi
-cp tools/installer/{yudi.py,android_boot.py,select-kit.sh} "$dest/"
+cp tools/installer/{yudi.py,kernel_release.py,select-kit.sh} "$dest/"
 sh -n "$dest/select-kit.sh"
 cp tools/prepare-kit.py "$dest/prepare.py"
 cp tools/disk_layout.py "$dest/disk_layout.py"
@@ -78,8 +69,8 @@ mkdir "$dest/device-launch"
 cp tools/device-launch/{bind-candidate.py,start.sh,boot-probe.sh,host-runtime.sh,bridge-runtime.sh,watch-iosurface-import.sh,pool-watch.sh} "$dest/device-launch/"
 cd "$dest"
 jq -n --arg s "$GITHUB_SHA" --arg c "$(cat SOURCE-REVISION)" --arg m "$(cat modules/SOURCE-REVISION)" \
-    --arg k "$(cat kernel/SOURCE-REVISION)" --arg f "$(cat modules/KERNEL-REVISION)" --arg i "$(cat android/SOURCE-REVISION)" \
-    '{installer:$s, components:$c, modules:$m, kernel:$k, fki:$f, image:$i}' > REVISIONS.json
+    --arg k "$(cat kernel/SOURCE-REVISION)" --arg f "$(cat modules/KERNEL-REVISION)" \
+    '{installer:$s, components:$c, modules:$m, kernel:$k, fki:$f}' > REVISIONS.json
 if [[ -f INPUTS.json ]]; then
     jq -e --slurpfile inputs INPUTS.json 'to_entries | all(.key=="installer" or .key=="fki" or ($inputs[0][.key].source==.value))' REVISIONS.json
 fi
