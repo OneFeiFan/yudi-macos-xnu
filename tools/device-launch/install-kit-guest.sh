@@ -13,8 +13,10 @@ test "$(readlink -f "$root")" = "$root" || fail 'unexpected release path'
 test "$(stat -c '%u:%g:%a' "$root")" = 0:0:700 || fail 'release ownership'
 test "$(sha256sum "$root/start.sh" | cut -d ' ' -f1)" = "$sha" || fail 'launcher checksum'
 sh "$root/start.sh" --check
-state=$root/run/state
-mkdir -p "$state"
+disk=$(cat "$root/WORK-DISK")
+state=$disk.yudi
+if [ ! -e "$state" ]; then mkdir -m 700 "$state"; fi
+test "$(readlink -f "$state")" = "$state" && test "$(stat -c '%u:%g:%a' "$state")" = 0:0:700 || fail 'unexpected disk state directory'
 exec 9>"$state/.install.lock"
 flock -n 0 <&9 || fail 'installation already in progress'
 for module in xnu yudi_scanout yudi_dma16; do
@@ -54,24 +56,49 @@ for step in $(seq 1 90); do
     sleep 1
 done
 owned || fail 'installer guest did not load'
-# The console queue is file backed. The guest consumes the line once its shell is ready.
-feed "/bin/echo KIT_READY_$nonce"
-receipt "KIT_READY_$nonce" 150
+# Early boot can consume input before the single-user prompt appears.
+# Wait for a fresh acknowledgement, never a prompt from a previous boot.
+for step in $(seq 1 25); do
+    feed "/bin/echo KIT_READY_$nonce"
+    for tick in $(seq 1 6); do
+        sleep 1
+        ready=$(matches "KIT_READY_$nonce")
+        if [ -n "$ready" ]; then break 2; fi
+    done
+done
+test -n "$ready" || fail 'guest shell did not acknowledge the session'
+echo "$ready"
 for line in '/sbin/mount -P 1' '/usr/libexec/init_data_protection' '/sbin/mount -P 2'; do
     feed "$line"
     sleep 1
 done
 feed "/sbin/mount -uw /System/Volumes/Data && /bin/echo DATA_READY_$nonce"
 receipt "DATA_READY_$nonce" 45
+# Long bursts on a freshly booted serial console can overrun the tty queue.
+# Encode bytes once. Keep each command short, wait for a unique receipt after
+# at most four lines, then verify the decoded file before running anything.
 file=/private/var/tmp/kit-$nonce.sh
-feed "umask 077; /bin/cat > $file <<'EOF_$nonce'"
-while IFS= read -r line || [ -n "$line" ]; do
-    feed "$line"
-    sleep .1
-done < "$transaction"
-feed "EOF_$nonce"
 expected=$(sha256sum "$transaction" | cut -d ' ' -f1)
-feed "if [ \"\$(/usr/bin/shasum -a 256 $file | /usr/bin/awk '{print \$1}')\" = $expected ]; then /bin/sh -eu $file; rc=\$?; else rc=90; fi"
+gzip -c "$transaction" > "$state/transaction-$nonce.gz"
+base64 "$state/transaction-$nonce.gz" > "$state/transaction-$nonce.txt"
+feed "f=$file"
+feed ': > "$f.b64"'
+feed "/bin/echo TX_START_$nonce"
+receipt "TX_START_$nonce" 60
+count=0
+while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in *[!A-Za-z0-9+/=]*) fail 'invalid encoded line';; esac
+    test "${#line}" -le 80 || fail 'base64 needs line wrapping'
+    feed "echo '$line' >> \"\$f.b64\""
+    count=$((count + 1))
+    if [ $((count % 4)) = 0 ]; then
+        feed "/bin/echo TX_${count}_$nonce"
+        receipt "TX_${count}_$nonce" 60
+    fi
+done < "$state/transaction-$nonce.txt"
+feed '/usr/bin/base64 -D -i "$f.b64" -o "$f.gz" && /usr/bin/gzip -dc "$f.gz" > "$f"'
+feed 'h=$(/usr/bin/shasum -a 256 "$f"); h=${h%% *}'
+feed "if [ \"\$h\" = $expected ]; then /bin/sh -eu \"\$f\"; rc=\$?; else rc=90; fi"
 feed "/bin/sync && /bin/echo KIT_RESULT_${nonce}=\$rc"
 result=$(receipt "KIT_RESULT_${nonce}=" 240)
 echo "$result"

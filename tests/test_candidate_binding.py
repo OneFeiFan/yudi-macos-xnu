@@ -75,10 +75,12 @@ class Binding(unittest.TestCase):
         self.assertIn('preboot_uuid=87654321-DDDD-EEEE-FFFF-999988887777', probe)
         self.assertNotIn('yudi-redeploy-', probe)
         self.assertIn('YUDI_CONSUMER=com.anland.consumer\n', launcher.read_text())
+        self.assertIn('YUDI_STATE_DIR=/data/local/tmp/repro/new.img.yudi', launcher.read_text())
+        self.assertEqual((self.root / 'WORK-DISK').read_text().strip(), '/data/local/tmp/repro/new.img')
         self.assertIn('input_in="$s/input"', probe)
         self.assertIn('"$E/input"', (self.root / 'bridge-runtime.sh').read_text())
         self.assertIn('"$repair/pool-watch.sh"', (self.root / 'start-main.sh').read_text())
-        self.assertIn('hostdisk="$here/guest/yudi-payload.img" hostdisk_rw=0', probe)
+        self.assertIn('hostdisk="$s/yudi-payload.img" hostdisk_rw=0', probe)
         self.assertIn("yudi-shared-copy-only=1", probe)
         self.assertIn("export VIRGL_FKI_VIDEO_GROUP_FIRST=0", launcher.read_text())
         for name in ("host-runtime.sh", "bin/display-bridge", "lib/ld-linux-aarch64.so.1"):

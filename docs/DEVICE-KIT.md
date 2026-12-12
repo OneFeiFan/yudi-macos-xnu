@@ -90,7 +90,9 @@ digest=$(sha256sum "$archive" | cut -d' ' -f1)
 "${dev[@]}" shell "su -c 'sh $dir/install-kit-guest.sh $sha'"
 ```
 
-看到 `YUDI_GUEST_INSTALLED` 表示单用户访客已完成这次安装、同步并退出。缺少回执时保留现场，查看新版本 `run/state/setup-*.log`。脚本不会自动重启 Android。原盘、备份和 active.conf 均不参与此次写盘。
+看到 `YUDI_GUEST_INSTALLED` 表示单用户访客已完成这次安装、同步并退出。缺少回执时保留现场，查看工作盘旁的 `$disk.yudi/setup-*.log`。脚本不会自动重启 Android。原盘、备份和 active.conf 均不参与此次写盘。
+
+工作盘同级的 `$disk.yudi/` 为 root 私有目录，包含控制台、输入、keystore 和只读安装载荷副本。程序留在受保护的 release 目录，访客 I/O 使用工作盘目录，无需修改 Android 安全策略。备份工作盘时一并保存其 keystore，勿将此目录公开。
 
 确认已有可用的 Anland 客户端后，从自己的版本目录启动。
 
@@ -98,6 +100,6 @@ digest=$(sha256sum "$archive" | cut -d' ' -f1)
 "${dev[@]}" shell "su -c 'sh /data/adb/yudi-macos/releases/$rev/start.sh'"
 ```
 
-查看该目录 `run/state/visible-ab/` 中的启动和帧日志，确认桌面可交互且持续呈现共享帧。网络默认关闭。
+查看工作盘旁的 `$disk.yudi/visible-ab/` 中的启动和帧日志，确认桌面可交互且持续呈现共享帧。网络默认关闭。
 
 首次手动启动通过后再按 [Magisk 说明](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/MAGISK.md) 选择 candidate.conf 对应的版本。原配置和原盘要配套保留。当前工作流不含系统盘、Android 厂商启动镜像、个人密钥或访客私有固件。尚未验证一台完全空白的设备能从本包自动完成首次安装。

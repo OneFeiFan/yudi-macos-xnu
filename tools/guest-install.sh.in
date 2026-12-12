@@ -3,7 +3,7 @@
 # Rendered from tools/guest-install.sh.in by tools/prepare-release-assets.sh:
 # every placeholder below is replaced with the identity of one build.
 # Run it inside the macOS single-user shell as root, with the padded payload
-# image exposed as /dev/md0 (xnu.ko hostdisk=...), e.g. through the console:
+# image exposed as /dev/rmd0 (xnu.ko hostdisk=...), e.g. through the console:
 #   /bin/sh -eu /private/var/tmp/yudi-install.sh
 set -eu
 
@@ -35,7 +35,7 @@ umask 077
 STAGE=$(/usr/bin/mktemp -d "/private/var/tmp/yudi-install-$BACKUP_TAG.XXXXXXXX")
 P=$STAGE/payload/XnuCpuMetal.bundle
 umask 022
-/bin/dd if=/dev/md0 of="$STAGE/payload.tar.gz" bs=4096 count="$PAYLOAD_BLOCKS"
+/bin/dd if=/dev/rmd0 of="$STAGE/payload.tar.gz" bs=4096 count="$PAYLOAD_BLOCKS"
 
 h=$(/usr/bin/shasum -a 256 "$STAGE/payload.tar.gz" | /usr/bin/awk '{print $1}')
 [ "$h" = "$PAYLOAD_SHA256" ] || { echo "YUDI_INSTALL_FAIL payload $h"; exit 11; }

@@ -71,7 +71,7 @@ def bind(root, inputs, disk_inode, disk_bytes, *, disk, root_uuid, boot_uuid,
         probe = probe.replace(token, value)
     if 'yudi-commit-rollout-' in probe or 'yudi-shared-copy-only=1' not in probe:
         raise ValueError('Unknown boot probe layout')
-    if 'hostdisk="$here/guest/yudi-payload.img" hostdisk_rw=0' not in probe:
+    if 'hostdisk="$s/yudi-payload.img" hostdisk_rw=0' not in probe:
         raise ValueError('The guest payload must be read-only')
     guest = root / 'guest'
     release = json.loads((guest / 'MANIFEST.json').read_text())
@@ -92,6 +92,7 @@ def bind(root, inputs, disk_inode, disk_bytes, *, disk, root_uuid, boot_uuid,
               root / 'bin/vgpu-daemon-m2v-fence', root / 'lib/ld-linux-aarch64.so.1']:
         p.chmod(0o700)
     (root / 'start.sh').rename(root / 'start-main.sh')
+    (root / 'WORK-DISK').write_text(disk + '\n')
     files = sorted(p for p in root.rglob('*') if p.is_file())
     sums = root / 'sha256.installed'
     sums.write_text(''.join(f'{digest(p)}  {p.relative_to(root)}\n' for p in files))
@@ -103,7 +104,11 @@ test "$(sha256sum sha256.installed | cut -d ' ' -f1)" = @CHECKSUM@
 sha256sum -c sha256.installed >/dev/null
 if [ "${1:-}" = --check ]; then echo YUDI_RELEASE_VERIFIED; exit 0; fi
 export YUDI_MODULES_DIR="$here/modules" YUDI_RUNTIME_DIR="$here"
-export YUDI_STATE_DIR="$here/run/state"
+umask 077
+export YUDI_STATE_DIR=@WORK_DISK@.yudi
+if [ ! -e "$YUDI_STATE_DIR" ]; then mkdir -m 700 "$YUDI_STATE_DIR"; fi
+test "$(readlink -f "$YUDI_STATE_DIR")" = "$YUDI_STATE_DIR"
+test "$(stat -c '%u:%g:%a' "$YUDI_STATE_DIR")" = 0:0:700
 export YUDI_WORK_DISK=@WORK_DISK@ YUDI_CONSUMER=@CONSUMER@
 export VIRGL_FKI_VIDEO_GROUP_FIRST=0
 # The old network helper only recognises a different disk. The tested

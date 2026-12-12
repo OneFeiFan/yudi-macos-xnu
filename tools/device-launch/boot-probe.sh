@@ -1,7 +1,8 @@
 #!/system/bin/sh
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-s=$here/run/state
+disk=@WORK_DISK@
+s=$disk.yudi
 r=$s/visible-ab
 b=/data/local/tmp/xnu
 phase=preconditions
@@ -18,7 +19,6 @@ case "${1:-}" in
     *) fail 'mode must be install, restore or desktop' ;;
 esac
 test ! -d /sys/module/xnu || fail 'xnu module is already loaded'
-disk=@WORK_DISK@
 test -f "$disk" && test "$(readlink -f "$disk")" = "$disk" || fail 'expected a regular work disk'
 test "$(stat -c '%h %i %s' "$disk")" = "1 @DISK_ID@" || fail 'work disk identity differs or disk has hard links'
 if test -e "$b/mac2.img"; then
@@ -31,7 +31,15 @@ phase=scanout-provider
 test -d /sys/module/yudi_scanout || fail 'scanout provider failed readiness or identity check'
 phase=prepare-input
 umask 077
+if [ ! -e "$s" ]; then mkdir -m 700 "$s"; fi
+test "$(readlink -f "$s")" = "$s" && test "$(stat -c '%u:%g:%a' "$s")" = 0:0:700 || fail 'unexpected disk state directory'
 mkdir -p "$r"
+# Store the read-only transfer disk alongside the writable image. Only the
+# launcher reads the protected release; XNU workers need ordinary disk I/O.
+transfer=$(mktemp "$s/.payload-XXXXXXXX")
+cat "$here/guest/yudi-payload.img" > "$transfer"
+cmp -s "$here/guest/yudi-payload.img" "$transfer" || fail 'transfer disk copy'
+mv -f "$transfer" "$s/yudi-payload.img"
 if ! test -e "$s/keystore.bin"; then
     dd if=/dev/zero of="$s/keystore.bin" bs=1048576 count=1 || fail 'keystore creation failed'
 fi
@@ -46,5 +54,5 @@ exec insmod "$here/modules/xnu.ko" mode=3 yudi_copy_no_syscfg=1 cpus=4 cpu_first
     disk="$disk" root_uuid=@ROOT_UUID@ \
     boot_uuid=@BOOT_UUID@ preboot_uuid=@PREBOOT_UUID@ \
     console_in="$s/console" input_in="$s/input" fb_direct=1 fb_live_ms=0 \
-    keystore="$s/keystore.bin" hostdisk="$here/guest/yudi-payload.img" hostdisk_rw=0 quiet_console=1 perf=1 \
+    keystore="$s/keystore.bin" hostdisk="$s/yudi-payload.img" hostdisk_rw=0 quiet_console=1 perf=1 \
     bootargs="\"$single -v yudi-direct-frames=1 yudi-shared-copy-only=1 bt-transport-override=10\""
