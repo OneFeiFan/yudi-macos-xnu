@@ -81,6 +81,18 @@ class Installer(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'one authorized'):
                 yudi.Device(None)
 
+    def test_select_one_yudi_from_multiple_adb_targets(self):
+        entries = 'a device product:other device:other\nb device model:tablet device:yudi\n'
+        with patch.dict(os.environ, ADB='adb'), patch.object(yudi, 'run') as run:
+            run.return_value.stdout = entries
+            self.assertEqual(yudi.Device(None).serial, 'b')
+            run.return_value.stdout += 'c device device:yudi\n'
+            with self.assertRaisesRegex(ValueError, 'one authorized'):
+                yudi.Device(None)
+            run.return_value.stdout = 'a device device:other'
+            with self.assertRaisesRegex(ValueError, 'one authorized'):
+                yudi.Device(None)
+
     def test_wrong_device_never_uses_root(self):
         with patch.dict(os.environ, ADB='adb'):
             dev = yudi.Device('test')
@@ -96,6 +108,23 @@ class Installer(unittest.TestCase):
         self.assertEqual(dev.preflight(True), yudi.LEGACY)
         self.assertIn('fki_file_sync', dev.shell.call_args_list[3].args[0])
         self.assertIn(yudi.IDLE, dev.shell.call_args_list[-2].args)
+
+    def test_two_apps_use_the_surface_owner_and_remember_the_bound_package(self):
+        with patch.dict(os.environ, ADB='adb'):
+            dev = yudi.Device('test')
+        both = 'package:' + yudi.APP + '\npackage:' + yudi.LEGACY
+        answers = ['yudi', '5.10.272', '0', '', '', '', both]
+        for owner in (yudi.LEGACY, yudi.APP):
+            layer = 'SurfaceView[' + owner + '/com.anland.consumer.MainActivity]'
+            dev.shell = Mock(side_effect=answers + [layer])
+            self.assertEqual(dev.preflight(), owner)
+            dev.shell = Mock(side_effect=answers)
+            self.assertEqual(dev.preflight(preferred=owner), owner)
+        dev.shell = Mock(side_effect=answers + [''])
+        self.assertEqual(dev.preflight(), yudi.LEGACY)
+        dev.shell = Mock(side_effect=answers + ['SurfaceView['+yudi.APP+'/a] SurfaceView['+yudi.LEGACY+'/a]'])
+        with self.assertRaisesRegex(ValueError, 'Both Anland'):
+            dev.preflight()
 
     def test_frame_evidence_requires_both_sources(self):
         frame = '17995221526572,1,shared,1,0'

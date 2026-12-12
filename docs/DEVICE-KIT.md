@@ -9,7 +9,7 @@
 **适用范围**　小米 Pad 6 Max 14（yudi），已匹配 Android 5.10.272 FKI，已启用 root，ADB 已授权。请先读[设备和备份要求](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/INSTALL.md)。设备解锁可能清除数据。安装器不刷 Android 分区、不卸载已有应用、不切默认工作盘、不自动重启。这里的自动流程从已有合法输入开始。
 
 1. 在 Linux 或 WSL2 的 Linux 目录解压 [Build yudi installation kit](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/install-kit.yml) 成功任务的 **yudi-install-kit**。也可以用已登录的 GitHub CLI 和仓库中的 [get-yudi-kit.py](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/tools/get-yudi-kit.py) 自动下载。执行 `python3 -B get-yudi-kit.py` 后进入 `yudi-kit`。脚本按分支选择成功构建，核对来源、运行号、GitHub ZIP 摘要、逐文件清单和提交号。可用 `--run` 固定版本。复刻者指定自己的 `--repo 所有者/仓库 --branch 分支名`。只运行自己信任的构建。
-2. 使用更新过的 Python 3.10 以上版本、ADB 和 GNU coreutils。首次安装 Anland 还需 JDK 与 apksigner。Ubuntu 可用 `sudo apt install python3 adb zstd default-jdk-headless apksigner`。WSL 优先使用 Windows 的 adb.exe，用环境变量 ADB 可指定另一份可执行文件。连接多台设备时传入 `--serial`。所有命令在解压根目录执行。
+2. 使用更新过的 Python 3.10 以上版本、ADB 和 GNU coreutils。首次安装 Anland 还需 JDK 与 apksigner。Ubuntu 可用 `sudo apt install python3 adb zstd default-jdk-headless apksigner`。WSL 优先使用 Windows 的 adb.exe，用环境变量 ADB 可指定另一份可执行文件。ADB 同时连接手机和平板时只自动选中唯一的 `device:yudi`。连接多台 yudi 时传入 `--serial`。所有命令在解压根目录执行。
 3. 准备本地 raw、zstd 或 gzip 系统盘，在它旁边的 `firmware/` 目录放当前构建配套的个人开发固件 `trustcache.bin` 和 `trustcache-manifest.json`。可用 `--firmware 目录` 指到其他位置。**这两项必须预先具备。** 程序校验摘要及四个访客文件是否配套，缺失或不匹配时在传盘前停止。公共包没有个人固件、Apple 系统盘、签名密钥或可直接刷的 Android boot。
 4. 原始 Apple KC 可放在同一固件目录的 `kc27-original.bin`，或提供与 CI 完全相同的最终 `kc.bin`。两者都没有时，安装命令只分段请求对应的原厂 KC 和校验工具，拒绝整包下载。传入 `--offline` 后禁止网络获取。压缩备份另需电脑空间用于解压，平板需容纳独立工作盘并保留 2 GiB 以上余量。
 
@@ -22,7 +22,7 @@ python3 -B yudi.py install --disk "$disk"
 
 `plan` 只读检查安装包、私有输入、设备、内核版本、关键接口、可用空间和 Anland 包名。它不验证外部厂商驱动 ABI 或桌面。需要完全不连接设备时，`python3 -B yudi.py offline --disk "$disk"` 会在电脑上完成解压、识别 APFS、校验 KC、模拟绑定和 Magisk 配置检查。它不生成可误装的虚拟版本。
 
-`install` 自动选择已有客户端。缺少客户端时在电脑本地生成长期密钥、签名、验签，再用 adb 安装。它会校验本地盘和上传副本的一致性，生成独立目录、绑定磁盘、暂存、安装访客组件、等待回执、启动，并同时核对共享帧数据和显示桥状态。看到 `YUDI_SHARED_FRAME` 后请确认 Finder 可以交互。不要把一帧成功当作完整桌面验收。也可用 `--no-start` 暂停在访客安装完成处。
+`install` 自动选择已启用的客户端。两个版本并存时优先使用实际拥有 SurfaceView 的包，后续沿用保存的选择。都未显示时优先使用已经过实机验证的 yudisafefence 版。可用 `--consumer` 指定已安装的包名。缺少客户端时在电脑本地生成长期密钥、签名、验签，再用 adb 安装。它会校验本地盘和上传副本的一致性，生成独立目录、绑定磁盘、暂存、安装访客组件、等待回执、启动，并同时核对共享帧数据和显示桥状态。看到 `YUDI_SHARED_FRAME` 后请确认 Finder 可以交互。不要把一帧成功当作完整桌面验收。也可用 `--no-start` 暂停在访客安装完成处。
 
 | 按需使用 | 行为 |
 | --- | --- |
