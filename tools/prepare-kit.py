@@ -10,6 +10,11 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import zipfile
+
+DRIVERS = {'XnuCPU', 'XnuCpuMetal', 'XnuDisk', 'XnuDisplay', 'XnuDrm',
+           'XnuEAN', 'XnuEthernet', 'XnuInput'}
+FKI_SERVICES = {'fki_file_sync', 'fki_net_send', 'fki_net_recv'}
 
 
 def sha(path):
@@ -25,6 +30,21 @@ def android_owner(member):
     member.uid = member.gid = 0
     member.uname = member.gname = 'root'
     return member
+
+
+def verify_selection(kit, runtime, scratch, name, config):
+    """Exercise the shipped Magisk check without touching any active installation."""
+    root = scratch / 'selection'
+    root.mkdir(mode=0o700)
+    release = root / 'releases' / name
+    release.mkdir(parents=True, mode=0o700)
+    shutil.copy2(runtime / 'start.sh', release / 'start.sh')
+    (root / 'active.conf').write_text(config)
+    (root / 'active.conf').chmod(0o600)
+    module = scratch / 'launch.sh'
+    with zipfile.ZipFile(kit / 'components/yudi-macos-magisk.zip') as package:
+        module.write_bytes(package.read('launch.sh'))
+    subprocess.run(['sh', module, '--check', root], check=True)
 
 
 def verify(directory):
@@ -83,11 +103,12 @@ def prepare(args):
             if (folder / 'SOURCE-REVISION').read_text().strip() != versions[part]:
                 raise ValueError(f'Unexpected source revision for {part}')
         if (versions['components'] != rev or info['source'] != versions['kernel'] or
-                len(set(info['drivers'])) != 8 or
+                len(info['drivers']) != len(DRIVERS) or set(info['drivers']) != DRIVERS or
                 (modules / 'KERNEL-REVISION').read_text().strip() != versions['fki']):
             raise ValueError('Inconsistent build metadata')
-        if 'fki_file_sync' not in (modules / 'xnu.ko.versions').read_text().split():
-            raise ValueError('Missing fki_file_sync import')
+        missing = FKI_SERVICES.difference((modules / 'xnu.ko.versions').read_text().split())
+        if missing:
+            raise ValueError('Missing disk or Ethernet imports: ' + ', '.join(sorted(missing)))
         print('FKI modules and guest build metadata verified')
         if args.check:
             return
@@ -130,11 +151,13 @@ def prepare(args):
         subprocess.run(['sh', runtime / 'start.sh', '--check'], check=True)
         digest = sha(runtime / 'start.sh')
         name = 'kit-' + digest[:16]
+        selection = f'revision={name}\nlauncher_sha256={digest}\n'
+        verify_selection(kit, runtime, Path(temp), name, selection)
         args.output.mkdir(mode=0o700)
         with tarfile.open(args.output / (name + '.tar.gz'), 'x:gz') as archive:
             archive.add(runtime, arcname='.', filter=android_owner)
         config = args.output / 'candidate.conf'
-        config.write_text(f'revision={name}\nlauncher_sha256={digest}\n')
+        config.write_text(selection)
         config.chmod(0o600)
         print('Prepared', name, 'without activating it')
 
@@ -157,5 +180,5 @@ if __name__ == '__main__':
     p.add_argument('--consumer', default='com.anland.consumer')
     try:
         prepare(p.parse_args())
-    except (OSError, ValueError, KeyError, subprocess.CalledProcessError, tarfile.TarError) as e:
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError, tarfile.TarError, zipfile.BadZipFile) as e:
         p.error(str(e))

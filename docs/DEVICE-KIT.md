@@ -61,10 +61,18 @@ read -r inode bytes < <("${dev[@]}" shell "stat -c '%i %s' $disk" | tr -d '\r')
 
 ## 3. 装配与绑定
 
-使用自己合法取得的 macOS 27.2 26B123 vma2 原始、已解包的 KernelCache。已有缓存时检查 `kernel/kernel.json` 的 stock_sha256 即可，缺少时见 [DroidVM 的输入说明](https://github.com/Droid-VM/macOS-DroidVM/tree/524d27bf57ae92375aa39e3a81e11727c08973ff)。只需要此成员。系统盘本身无法替代它。装配工具只会生成新文件，校验 8 个驱动、原厂代码度量和云端 KC 摘要。使用已经为本次访客版本准备好的开发环境文件 `trustcache.bin` 与 `trustcache-manifest.json`，放入空的私有固件目录。固件与应用签名材料均不随公共包分发。
+如果没有原始 KC，在 Linux x86_64 或 WSL2 x86_64 中先执行下列可选步骤。下载器使用锁定版本的 [DroidVM 脚本](https://github.com/Droid-VM/macOS-DroidVM/tree/524d27bf57ae92375aa39e3a81e11727c08973ff/scripts) 和 [ipsw 工具](https://github.com/blacktop/ipsw/releases/tag/v3.1.749)。只向 Apple 请求固件目录、构建清单和对应机型的 KernelCache 成员。服务器不支持分段读取时会停止。已有系统盘或 KC 的用户无需重新下载镜像。
+
+```bash
+STOCK_KC="$work/kc27-original.bin"
+python3 -B kernel/get-stock-kc.py --fetch "$STOCK_KC"
+```
+
+使用自己合法取得的 macOS 27.2 26B123 vma2 原始、已解包的 KernelCache。已有缓存时用下面的命令离线校验，工具不会访问网络。没有原始 KC 时可选用本节的分段获取命令。系统盘本身无法替代它。装配工具只会生成新文件，校验 8 个驱动、原厂代码度量和云端 KC 摘要。使用已经为本次访客版本准备好的开发环境文件 `trustcache.bin` 与 `trustcache-manifest.json`，放入空的私有固件目录。固件与应用签名材料均不随公共包分发。
 
 ```bash
 : "${STOCK_KC:?}" "${FW_DIR:?}"
+python3 -B kernel/get-stock-kc.py "$STOCK_KC"
 python3 -B kernel/assemble-kernel.py "$STOCK_KC" "$FW_DIR/kc.bin"
 python3 -B prepare.py --firmware "$FW_DIR" --disk "$disk" \
   --disk-inode "$inode" --disk-bytes "$bytes" \
@@ -108,8 +116,8 @@ digest=$(sha256sum "$archive" | cut -d' ' -f1)
 "${dev[@]}" shell "su -c 'sh /data/adb/yudi-macos/releases/$rev/start.sh'"
 ```
 
-查看工作盘旁的 `$disk.yudi/visible-ab/` 中的启动和帧日志，确认桌面可交互且持续呈现共享帧。网络默认关闭。
+查看工作盘旁的 `$disk.yudi/visible-ab/` 中的启动和帧日志，确认桌面可交互且持续呈现共享帧。安装器会检查 8 个驱动的名称以及 `xnu.ko` 对磁盘同步、网络收发接口的依赖。访客 `XnuEthernet` 和 Android `xnu0` 提供虚拟链路。默认不配置外网转发、DHCP 和 DNS。Anland 的显示连接使用本地 socket，无需外网。
 
 如果 `WindowServer` 存活，但 `loginwindow` 的诊断报告提示缺少 `/usr/lib/libLaunchServicesSupport.dylib`，请停止切换版本。记录访客版本、构建号和工作盘来源，核对访客能否解析 OS Cryptex 中的库。出现少量共享帧、安装成功回执或安装包校验通过，都不能代替桌面验收。
 
-首次手动启动通过后再按 [Magisk 说明](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/MAGISK.md) 选择 candidate.conf 对应的版本。原配置和原盘要配套保留。当前工作流不含系统盘、Android 厂商启动镜像、个人密钥或访客私有固件。尚未验证一台完全空白的设备能从本包自动完成首次安装。
+装配时会在电脑的临时目录用同包 Magisk 模块检查待选版本，不会写入设备的默认配置。首次手动启动通过后再按 [Magisk 说明](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/MAGISK.md) 选择 candidate.conf 对应的版本。原配置和原盘要配套保留。当前工作流不含系统盘、Android 厂商启动镜像、个人密钥或访客私有固件。尚未验证一台完全空白的设备能从本包自动完成首次安装。

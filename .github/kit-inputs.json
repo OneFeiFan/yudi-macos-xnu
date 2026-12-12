@@ -7,11 +7,11 @@
     "source": "6241b5d8b62652357e1797e48b7f3585434dd71c"
   },
   "kernel": {
-    "run": 48956861601,
-    "artifact": 16609522262,
+    "run": 48965922775,
+    "artifact": 16613910292,
     "name": "yudi-guest-kernel-arm64e",
-    "sha256": "9368065044c9a920728c8101bf2ee67bfaaa225a969cd196278978cfdda19215",
-    "source": "138456e3ce00c1454038b6b47d3ba296ffc1a120"
+    "sha256": "3046468237fba238ce5f43a055e0c3364740a699dde28094f89879c06ec6ed2b",
+    "source": "e08f628b9cca060f026e09211f46cc98cd9c8591"
   },
   "modules": {
     "run": 48956344546,

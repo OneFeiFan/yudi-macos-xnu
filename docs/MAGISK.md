@@ -1,50 +1,96 @@
-# 接入 Magisk 手动启动
+# 用 Magisk 手动启动已验收的工作盘
 
-> **当前 Actions 候选**请先读[免编译安装包指南](DEVICE-KIT.md)。下文的早期构建记录可能引用专用路径、旧版固件和启动参数，请勿与当前安装包混用。以包内的启动模板、摘要及安装事务为准。
+这个模块只负责手动启动。选择版本不会写入 Android 启动分区，也不会自动安装插件或切换访客盘。
 
-先按 [平板安装手册](INSTALL.md) 装好匹配的 Android FKI 内核、yudi 运行包、已签名 Anland APK 和 Launcher 模块。Magisk 的「操作」按钮通过已准备的设备启动器启动 macOS。
+> 先按[安装包指南](DEVICE-KIT.md)完成独立安装。只有新盘已经进入可交互桌面、共享帧连续增长、原盘与回滚版本均已保留，才切换默认版本。若出现[登录程序加载失败](CI-20261212.md#独立盘首次启动)，停在检查步骤。
 
-当前 ad hoc 签名的 Metal 插件依赖自编 XNU 的开发启动参数 `amfi_get_out_of_my_way=1 lp-sip0=0x802`。通用 `xnulinux-boot.sh` 默认含有等价设置，自定义启动器或临时诊断探针若重新指定 `BOOTARGS`，会整体替换默认值。`amfi_get_out_of_my_way=1` 会广泛放宽 AMFI 检查，只用于个人开发测试。生产加载方案还需完成专用签名和自有 trust cache。
+## 1. 检查配套组件
 
-## 1. 放入设备启动器
+- 在 Magisk 选择安装包中的 `components/yudi-macos-magisk.zip`，按应用提示完成安装。确认模块卡片显示 **Yudi macOS Launcher**。已安装配套版本时无需重复安装。
+- 按[Anland 安装说明](INSTALL.md#3-安装-anland-并接入-magisk)使用对应的 APK。普通客户端和早期客户端的包名不同，必须与装配时的 `--consumer` 一致。
+- 桌面通过 `/data/local/tmp/display_daemon.sock` 与客户端连接。该本地连接不依赖浏览器外网。访客的 `XnuEthernet` 对应宿主的 `xnu0`，当前安装流程不配置外网转发、DHCP 或 DNS。Safari 本地回环用例只验证了访客本机页面。
 
-在电脑上把与该运行包配套的可执行启动脚本推送到设备。脚本应使用本设备的工作盘路径、APFS 卷标识、Anland socket 及配套组件。历史参考脚本内有针对当时设备的固定路径和卷标，请用当前运行包的入口。
+安装包中的 `prepare.py` 在电脑的临时目录用同包 `launch.sh --check` 检查候选配置，实际默认配置保持不变。设备暂存工具已把完整目录放在 `/data/adb/yudi-macos/releases/kit-…`。保留整个目录，无需单独上传另一个 `start.sh`。
 
-```sh
-adb push /path/to/matched-yudi-start.sh /data/local/tmp/yudi-start.sh
-adb shell
-su
+在安装包指南的同一个 Bash 会话中，检查刚暂存的版本。不启动访客。
+
+```bash
+set -euo pipefail
+: "${ANDROID_SERIAL:?}" "${work:?}"
+dev=(adb -s "$ANDROID_SERIAL")
+cfg="$work/prepared/candidate.conf"
+rev=$(sed -n 's/^revision=//p' "$cfg")
+sha=$(sed -n 's/^launcher_sha256=//p' "$cfg")
+[[ $sha =~ ^[0-9a-f]{64}$ && "$rev" == "kit-${sha:0:16}" ]]
+base=/data/adb/yudi-macos
+launcher=/data/adb/modules/yudi.macos.launcher/launch.sh
+"${dev[@]}" shell "su -c 'test -f $launcher && sh $base/releases/$rev/start.sh --check'"
 ```
 
-进入设备的 root shell 后执行。已有安装时使用新的版本目录，并备份原来的 `active.conf`。
+## 2. 验收后选择新版本
 
-```sh
-(
+先正常关闭访客。沿用上一步的终端和变量。下列操作只选择新版本，保留原来的配置副本。若仍有访客模块占用，请勿强行卸载。待设备正常维护重启后再选版本。
+
+```bash
+"${dev[@]}" shell "su -c 'sh -s -- $rev $sha'" <<'ANDROID'
 set -eu
 umask 077
-runtime=/data/adb/yudi-macos
-revision=0.1.0-alpha.1
-target="$runtime/releases/$revision"
-mkdir -p "$runtime/releases"
-mkdir "$target"
-cp /data/local/tmp/yudi-start.sh "$target/start.sh"
-chown 0:0 "$runtime" "$target" "$target/start.sh"
-chmod 700 "$runtime" "$target" "$target/start.sh"
-digest=$(sha256sum "$target/start.sh")
-printf 'revision=%s\nlauncher_sha256=%s\n' "$revision" "${digest%% *}" > "$runtime/active.conf.new"
-if [ -f "$runtime/active.conf" ]; then
-  cp -p "$runtime/active.conf" "$runtime/active.conf.before-$revision"
+r=/data/adb/yudi-macos
+check=/data/adb/modules/yudi.macos.launcher/launch.sh
+test ! -d /sys/module/xnu
+test "$(readlink -f "$r")" = "$r"
+test "$(stat -c '%u:%g:%a' "$r")" = 0:0:700
+exec 9>"$r/.select.lock"
+flock -n 0 <&9
+target="$r/releases/$1"
+test "$(readlink -f "$target")" = "$target"
+test "$(stat -c '%u:%g:%a' "$target")" = 0:0:700
+test "$(sha256sum "$target/start.sh" | cut -d' ' -f1)" = "$2"
+sh "$target/start.sh" --check
+slot=$(mktemp -d "$r/selection-XXXXXXXX")
+if test -e "$r/active.conf" || test -L "$r/active.conf"; then
+    sh "$check" --check "$r"
+    cp -p "$r/active.conf" "$slot/before.conf"
+    echo "Previous configuration saved in $slot/before.conf"
 fi
-mv "$runtime/active.conf.new" "$runtime/active.conf"
-chmod 600 "$runtime/active.conf"
-sh /data/adb/modules/yudi.macos.launcher/launch.sh --check "$runtime"
-)
+printf 'revision=%s\nlauncher_sha256=%s\n' "$1" "$2" >"$slot/new.conf"
+mv "$slot/new.conf" "$r/active.conf"
+if ! sh "$check" --check "$r"; then
+    mv "$r/active.conf" "$slot/rejected.conf"
+    if test -f "$slot/before.conf"; then
+        cp -p "$slot/before.conf" "$slot/restore.conf"
+        mv "$slot/restore.conf" "$r/active.conf"
+    fi
+    exit 1
+fi
+ANDROID
 ```
 
-新装的 Magisk 模块依 Magisk 提示重启后才会出现在上面的路径。校验成功时会打印 `Runtime release ... verified.`。更新时原有版本目录继续保留。
+## 3. 启动与恢复
 
-## 2. 手动启动
+在 Magisk 的 **Yudi macOS Launcher** 卡片点「操作」。模块会检查设备代号、启动器摘要和现有会话。启动器按绑定的包名打开 Anland。请以桌面交互和持续的共享帧为准，`Runtime release … verified` 仅说明配置检查通过。
 
-打开 Anland，确认已经进入就绪的显示界面。再进入 Magisk 模块卡，找到 **Yudi macOS Launcher**，点「操作」。模块检查设备代号、启动器版本和 SHA-256，再执行设备启动器。该模块入口已在 2026-12-09 实机验收：运行包从 `releases/<revision>/` 的 `bin/`、`lib/`、`share/` 启动（无 chroot），桌面走共享帧呈现（`source=shared`，`presented` 持续增长）。 [Magisk 官方模块指南](https://topjohnwu.github.io/Magisk/guides.html#magisk-modules)
+需要恢复时，先正常关闭访客。进入平板的 Android root shell，将 `saved` 填为上一步打印的备份完整路径。旧版本目录、工作盘和对应的 keystore 要一起保留。
 
-如果只换启动版本，可以在访客正常关机后还原旧的 `active.conf` 和对应运行包。更换工作盘、刷 Android 内核和切换 Magisk 启动版本是三项独立操作。
+```sh
+set -eu
+umask 077
+r=/data/adb/yudi-macos
+: "${saved:?}"
+test ! -d /sys/module/xnu
+test "$(readlink -f "$saved")" = "$saved"
+case "$saved" in "$r"/selection-????????/before.conf) ;; *) exit 1 ;; esac
+test "$(stat -c '%u:%g:%a' "$saved")" = 0:0:600
+exec 9>"$r/.select.lock"
+flock -n 0 <&9
+slot=$(mktemp -d "$r/selection-XXXXXXXX")
+cp -p "$r/active.conf" "$slot/before.conf"
+cp -p "$saved" "$slot/new.conf"
+mv "$slot/new.conf" "$r/active.conf"
+if ! sh /data/adb/modules/yudi.macos.launcher/launch.sh --check "$r"; then
+    mv "$slot/before.conf" "$r/active.conf"
+    exit 1
+fi
+```
+
+首次安装之前没有默认配置时，不会生成旧版本备份。可在 Magisk 中停用模块，保留已暂存的文件。

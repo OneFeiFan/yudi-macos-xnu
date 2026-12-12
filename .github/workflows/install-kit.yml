@@ -11,6 +11,7 @@ on:
       - 'tools/disk_layout.py'
       - 'tests/test_disk_layout.py'
       - 'tools/assemble-kernel.py'
+      - 'tools/get-stock-kc.py'
       - 'tools/device-launch/**'
       - 'tools/guest-install.sh.in'
       - 'docs/DEVICE-KIT.md'
