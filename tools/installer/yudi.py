@@ -3,6 +3,7 @@
 import argparse
 import fcntl
 import gzip
+import ipaddress
 import hashlib
 import json
 import os
@@ -138,6 +139,101 @@ def firmware(src, state, stock, offline):
         shutil.copyfile(src/name, directory/(name + '.tmp'))
         (directory/(name + '.tmp')).replace(directory/name)
     return directory
+
+
+def android_dns(dev):
+    listing = dev.shell("dumpsys connectivity | grep -E 'Active default network:|DnsAddresses:'", True)
+    active = re.search(r'Active default network:\s*(\d+)', listing)
+    if active:
+        for row in listing.splitlines():
+            if 'network{' + active[1] + '}' not in row:
+                continue
+            match = re.search(r'DnsAddresses:\s*\[([^]]*)\]', row)
+            if match:
+                for entry in re.findall(r'(?<![\w:.])(?:\d+\.){3}\d+(?![\w:.])', match[1]):
+                    dns = ipaddress.IPv4Address(entry)
+                    if not (dns.is_unspecified or dns.is_loopback or dns.is_link_local or
+                            dns.is_multicast or dns.is_reserved or dns in ipaddress.ip_network('192.168.77.0/24')):
+                        return str(dns)
+    raise ValueError('No usable IPv4 resolver on the active network. Supply --network-dns IPv4 or omit it.')
+
+
+INPUT_FILES = ('kc.bin', 'trustcache.bin', 'trustcache-manifest.json')
+
+
+def companion(disk):
+    return disk.with_name(disk.name + '.yudi-inputs.zip')
+
+
+def pairing():
+    kernel = json.loads((KIT/'kernel/kernel.json').read_text())
+    guest = json.loads((KIT/'guest/release/MANIFEST.json').read_text())
+    return dict(schema=1, kc=kernel['result_sha256'], payload=guest['hostdisk_payload_sha256'])
+
+
+def pack_inputs(src, out, raw_sha=None):
+    """Preserve an existing, validated guest distribution privately, with no key material."""
+    verify_firmware(src)
+    need(not out.resolve().is_relative_to(KIT) and not out.exists() and not out.is_symlink(),
+         'Use a new private ZIP outside the public kit')
+    meta = pairing()
+    need(not raw_sha or re.fullmatch('[a-f0-9]{64}', raw_sha), 'Invalid raw disk digest')
+    meta.update(disk_sha256=raw_sha, hashes={name: sha(src/name) for name in INPUT_FILES})
+    need(meta['kc'] == meta['hashes']['kc.bin'], 'Incorrect kernel collection')
+    with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+        archive = Path(tmp)/'private.zip'
+        with zipfile.ZipFile(archive, 'x', compression=zipfile.ZIP_DEFLATED, compresslevel=1) as data:
+            data.writestr('inputs.json', json.dumps(meta, sort_keys=True))
+            for name in INPUT_FILES:
+                data.write(src/name, name)
+        archive.chmod(0o600)
+        os.link(archive, out)
+    print('Keep this private; do not upload:', out, 'SHA-256:', sha(out))
+
+
+def resolve_inputs(source, disk, state, expected):
+    if source is None:
+        source = companion(disk)
+        if not source.exists():
+            source = disk.parent/'firmware'
+    if source.is_dir():
+        return source, expected
+    need(source.is_file(), 'Missing matching private inputs. Supply --firmware or the companion ZIP beside the disk.')
+    need(source.stat().st_size <= 192 << 20, 'Not an input archive')
+    directory = state/'imported'/sha(source)
+    private(directory.parent)
+    with zipfile.ZipFile(source) as data:
+        limits = {'inputs.json': 16384, 'kc.bin': 160 << 20,
+                  'trustcache.bin': 8 << 20, 'trustcache-manifest.json': 2 << 20}
+        need(len(data.infolist()) == len(limits) and set(data.namelist()) == set(limits),
+             'Unexpected files in private inputs')
+        for f in data.infolist():
+            need(0 < f.file_size <= limits[f.filename], 'Invalid input size')
+        meta = json.loads(data.read('inputs.json'))
+        need(all(meta.get(k) == v for k, v in pairing().items()), 'Private inputs belong to a different guest build')
+        raw = meta['disk_sha256']
+        need(not raw or re.fullmatch('[a-f0-9]{64}', raw), 'Invalid backup digest')
+        need(not expected or not raw or raw == expected, 'Conflicting backup digests')
+        if not directory.exists():
+            with tempfile.TemporaryDirectory(dir=directory.parent) as tmp:
+                dest = Path(tmp)/'inputs'
+                dest.mkdir(mode=0o700)
+                for name in INPUT_FILES:
+                    with data.open(name) as src, (dest/name).open('xb') as out:
+                        shutil.copyfileobj(src, out)
+                validate_import(dest, meta)
+                dest.rename(directory)
+    validate_import(directory, meta)
+    return directory, raw or expected
+
+
+def validate_import(directory, meta):
+    private(directory)
+    for name in INPUT_FILES:
+        f = directory/name
+        need(not f.is_symlink() and sha(f) == meta['hashes'][name], 'Private input mismatch: ' + name)
+    need(meta['kc'] == meta['hashes']['kc.bin'], 'Wrong guest KC')
+    verify_firmware(directory)
 
 
 def disk_source(path, state, expected=None):
@@ -308,6 +404,7 @@ def install(dev, app, state, raw, digest, fw, args):
     need(record['stage'] in ('new', 'copy', 'copied', 'bound', 'staged', 'installed', 'started'),
          'Previous operation has an uncertain result. Inspect session.json and the device before continuing.')
     if not app:
+        need(getattr(args, 'action', 'install') != 'stage', 'Install Anland before staging alongside a running guest')
         apk = sign(state)
         run([*dev.cmd, 'install', dev.local(apk)])
         need(dev.preflight(install=True) == APP, 'Anland was not installed')
@@ -339,14 +436,26 @@ def install(dev, app, state, raw, digest, fw, args):
         dev.shell(f'if test -f {folder}/{archive_path.name}; then '
                   f'test "$(sha256sum {folder}/{archive_path.name} | cut -d " " -f1)" = {expected} && '
                   f'rm {folder}/{archive_path.name}; fi')
-        check_release(dev, record)
-        save(path, record, 'installing')
-        reply = dev.helper('install-kit-guest.sh', record['launcher'])
-        need(re.search(r'(?m)^YUDI_GUEST_INSTALLED [a-f0-9]{32}$', reply), 'No guest receipt')
-        save(path, record, 'installed')
+        if getattr(args, 'action', 'install') == 'stage':
+            check_release(dev, record)
+            print('Verified and staged.', release, 'Stop the existing guest normally before finish.')
+            return
+        return finish(dev, path, record, args.no_start)
     if record['stage'] == 'installed' and not args.no_start:
         start(dev, path, record)
     print('Independent installation:', release, disk, 'Default selection unchanged.')
+
+
+def finish(dev, path, record, no_start):
+    check_release(dev, record)
+    dev.shell(IDLE, True)
+    save(path, record, 'installing')
+    reply = dev.helper('install-kit-guest.sh', record['launcher'])
+    need(re.search(r'(?m)^YUDI_GUEST_INSTALLED [a-f0-9]{32}$', reply), 'No guest receipt')
+    save(path, record, 'installed')
+    if not no_start:
+        start(dev, path, record)
+    print('Independent installation:', target(record), 'Default selection unchanged.')
 
 
 def check_release(dev, record):
@@ -410,23 +519,29 @@ def add_module(dev):
              'Existing module is different. Preserved the installed module.')
         print('Matching launcher already present.')
         return
-    dev.shell('command -v magisk >/dev/null; test ! -e /data/adb/modules_update/yudi.macos.launcher', True)
+    manager = dev.shell('if command -v ksud >/dev/null; then echo kernelsu; '
+                        'elif command -v magisk >/dev/null; then echo magisk; fi', True)
+    need(manager in ('kernelsu', 'magisk'), 'No supported module manager found')
+    command = 'ksud module install' if manager == 'kernelsu' else 'magisk --install-module'
+    dev.shell('test ! -e /data/adb/modules/yudi.macos.launcher; '
+              'test ! -e /data/adb/modules_update/yudi.macos.launcher', True)
     out = '/data/local/tmp/yudi-module-' + secrets.token_hex(10) + '.zip'
     dev.push(package, out)
     print(dev.shell(f'test "$(sha256sum {out} | cut -d " " -f1)" = {sha(package)}; '
-                    f'magisk --install-module {out}; rm {out}', True))
-    print('Magisk module submitted. Reboot Android when ready; no automatic reboot.')
+                    f'{command} {out}; rm {out}', True))
+    print(manager, 'module submitted. Reboot Android when ready; no automatic reboot.')
 
 
 def main():
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action', choices=('plan', 'offline', 'install', 'sign', 'kernel', 'module', 'start',
+    p.add_argument('action', choices=('plan', 'offline', 'stage', 'finish', 'install', 'pack', 'sign', 'kernel', 'module', 'start',
                                       'status', 'select', 'restore'), nargs='?', default='plan')
     p.add_argument('--state', type=Path, default=Path.home()/'.local/share/yudi-kit/current')
     p.add_argument('--disk', type=Path)
     p.add_argument('--raw-sha256')
-    p.add_argument('--firmware', type=Path)
+    p.add_argument('--firmware', type=Path, help='Private input directory or paired ZIP')
+    p.add_argument('--output', type=Path, help='Private ZIP destination (pack only)')
     p.add_argument('--stock-kc', type=Path)
     p.add_argument('--offline', action='store_true', help='never fetch the stock KC')
     p.add_argument('--serial', default=os.environ.get('ANDROID_SERIAL'))
@@ -441,11 +556,14 @@ def main():
     private(state)
     with (state/'installer.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        path = state/'session.json'
+        if args.action == 'sign':
+            return sign(state)
         if args.action == 'kernel':
             from kernel_release import download
             need(not args.offline, 'Kernel download requires a network connection')
             return download(state, args.tag)
-        if args.action in ('module', 'start', 'status', 'select', 'restore'):
+        if args.action in ('module', 'finish', 'start', 'status', 'select', 'restore'):
             dev = Device(args.serial)
             if args.action == 'module':
                 dev.preflight(preferred=args.consumer)
@@ -456,7 +574,10 @@ def main():
                 need(dev.shell('getprop ro.product.device') == 'yudi', 'Wrong tablet')
                 target(record)
                 return dev.helper('select-kit.sh', 'restore', record['launcher'])
-            dev.preflight(preferred=record['app'])
+            dev.preflight(install=args.action == 'finish', preferred=record['app'])
+            if args.action == 'finish':
+                need(record['stage'] == 'staged', 'Expected an uninstalled staged release')
+                return finish(dev, path, record, args.no_start)
             check_release(dev, record)
             if args.action == 'status':
                 status(dev, record)
@@ -468,16 +589,26 @@ def main():
                 return dev.helper('select-kit.sh', 'select', record['launcher'])
             need(record['stage'] in ('installed', 'started'), 'Guest installation not complete')
             return start(dev, path, record)
+        if args.network_dns == 'auto':
+            need(args.action in ('plan', 'install', 'stage'), 'Automatic DNS needs a connected yudi tablet')
+            dev = Device(args.serial)
+            need(dev.shell('getprop ro.product.device') == 'yudi', 'Wrong tablet')
+            args.serial = dev.serial
+            args.network_dns = android_dns(dev)
+            print('Guest resolver selected from active Android network:', args.network_dns)
         if args.network_dns:
-            import ipaddress
             dns = ipaddress.IPv4Address(args.network_dns)
             need((KIT/'network/xnu-net').is_file() and not (
                 dns.is_multicast or dns.is_loopback or dns.is_reserved or dns.is_unspecified or dns.is_link_local
                 or dns in ipaddress.ip_network('192.168.77.0/24')), 'Invalid DNS or missing optional network package')
         need(args.disk, 'Provide --disk local.img[.zst|.gz]')
-        if not args.firmware:
-            args.firmware = args.disk.parent/'firmware'
         need(args.disk.is_file(), 'Only an existing local image is accepted')
+        if args.action == 'pack':
+            need(args.firmware and args.firmware.is_dir(), 'Pack requires a verified --firmware directory')
+            src = firmware(args.firmware.resolve(), state, args.stock_kc, args.offline)
+            return pack_inputs(src, args.output or companion(args.disk), args.raw_sha256)
+        need(not args.output, 'Use --output with pack only')
+        args.firmware, args.raw_sha256 = resolve_inputs(args.firmware, args.disk, state, args.raw_sha256)
         verify_firmware(args.firmware)
         if args.action != 'offline':
             dev = Device(args.serial)

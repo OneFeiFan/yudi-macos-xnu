@@ -4,13 +4,13 @@
 
 在小米 Pad 6 Max 14（`yudi`）上运行 macOS 27.2。这个分支是开发预览版。2026 年 12 月 12 日，上游移植候选在恢复工作盘进入了桌面，完成四段散页映射、Safari、多窗口、4K 视频和动态锁屏组合验收。随后调整了视频分配顺序，单独验证了 4K、动态锁屏、唤醒和解锁。
 
-建议先看[本次实机结果与限制](docs/DEVICE-20261212.md)、[三个上游的移植清单](docs/UPSTREAM-PORTS.md)和[构建复现记录](docs/REPRODUCIBILITY.md)。组合测试用本地网页，未验证外网。当前版本仍有帧率和内存回收方面的限制。
+建议先看[本次实机结果与限制](docs/DEVICE-20261212.md)、[三个上游的移植清单](docs/UPSTREAM-PORTS.md)和[构建复现记录](docs/REPRODUCIBILITY.md)。组合测试使用本地网页。另在独立工作盘实测了可选网络，访客通过 DHCP 获取地址，使用 DNS 解析并完成外部 HTTPS 请求。当前版本仍有帧率和内存回收方面的限制。
 
 [本轮云端构建、二进制差异和实机安装记录](docs/CI-20261212.md)
 
 ## 从哪里开始
 
-**已有自己的系统盘和配套开发固件**　新版安装包提供 [自动安装入口](docs/DEVICE-KIT.md#自动安装入口)。先运行 `python3 -B yudi.py plan --disk 本地盘路径`。只有 `install` 会传盘并安装访客。下载器不会下载完整 Apple 镜像。Android boot 仍需独立发布，当前未在全新设备完成全自动验收。
+**已有自己的系统盘和配套开发固件**　新版安装包提供 [自动安装入口](docs/DEVICE-KIT.md#自动安装入口)。先运行 `python3 -B yudi.py plan --disk 本地盘路径`。只有 `install` 会传盘并安装访客。下载器不会下载完整 Apple 镜像。Android boot 由[内核项目](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases)独立发布。配套固件可用 `pack` 在本机私下保存，重装时随盘自动识别。全新设备仍需验收。
 
 **优先[下载 GitHub Actions 安装包](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/install-kit.yml)**。选择成功的构建，下载页面底部的 `yudi-install-kit`，按[免编译安装说明](docs/DEVICE-KIT.md)准备本机输入。有冷备份可以完全跳过系统镜像下载。安装包不包含系统盘、Android boot、设备签名密钥或访客的私人固件。云端构建通过和整机首次安装通过分别记录。
 
