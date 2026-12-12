@@ -12,6 +12,17 @@
 
 yudi 有独立的 Git 历史。更新时对照这些固定提交审阅增量，同时核对本仓库的源码覆盖目录、协议头和构建脚本。仅更新源仓库的提交号不会改变本地驱动。
 
+## 补充参考 · iDroid
+
+见 [yudi 组合测试和实际呈现计时](DEVICE-20261213.md)。
+
+[tiann/iDroid](https://github.com/tiann/iDroid) 在 Android 上运行 iOS，使用面向 macOS 访客开发的 [reims-vgpu](https://github.com/steelbrain/reims-vgpu)。它通过宿主上的 metal2vulkan 执行 Metal 命令。yudi 在访客侧翻译，再通过 XnuDrm 将请求交给宿主。两个项目的驱动接口不同，此处只对照设计，未引入 iDroid 代码。
+
+- **提交和显示分开计时**。[iDroid 的测量脚本](https://github.com/tiann/iDroid/blob/main/gpu/perf/drag.sh)分别统计合成器提交和 SurfaceFlinger 呈现。yudi 的 `frames.csv` 只记录显示桥成功提交的新帧。比较流畅度时还要看 Android 图层的实际呈现间隔，保留长帧，并单列静止时的重复帧。
+- **保留缓冲所有权交接**。[显示协议](https://github.com/tiann/iDroid/blob/main/kernel/display_link.h)只传一次缓冲句柄，逐帧传序号和同步栅栏。[GPU 协议](https://github.com/tiann/iDroid/blob/main/kernel/gpu_link.h)仍有 GPU 复制到显示缓冲的路径。yudi 的 blit 同时完成缩放和通道转换，源槽位必须等最后一次读取结束才能回收。
+- **把详细追踪移出常规路径**。参考[宿主日志分级](https://github.com/tiann/iDroid/blob/main/gpu/README.md#measuring-frame-rates)。yudi 的 vGPU 守护进程使用 `-vv` 保留请求失败和压力提示，临时使用 `-vvv` 才逐条记录成功请求。首故障采集独立运行。
+- **按机型判断**。[Adreno 740 记录](https://github.com/tiann/iDroid/blob/main/docs/gpu/adreno-740-turnip.md)里的压缩设置、滚动帧率和[帧性能提示](https://github.com/tiann/iDroid/blob/main/gpu/host/frame_hint.hpp)的收益需要分别评估。yudi 使用 Adreno 730，不能从其他手机的滚动数据推断 Safari、4K 或锁屏的性能。
+
 ## 内核和设备
 
 [补丁目录](../source/xnulinux/xnu-patches) 按文件名排序。保留 0001–0005，后续编号有意跳过不适用的上游补丁。
