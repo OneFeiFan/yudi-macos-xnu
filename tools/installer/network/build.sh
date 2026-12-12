@@ -5,7 +5,7 @@ src=$(dirname "$0")
 out=$(realpath -m "$1")
 mkdir -p "$out/licenses"
 cc -O2 -Wall -Werror -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -pie -Wl,-z,relro,-z,now \
-  "$src/xnu_net.c" -o "$out/xnu-net" $(pkg-config --cflags --libs slirp)
+  "$src/xnu_net.c" -o "$out/xnu-net" -lslirp
 python3 -B "$src/check_dhcp.py" "$out/xnu-net"
 cp "$src/runtime.sh" "$out/"
 ldd "$out/xnu-net" | awk '$2=="=>" && $3~/^\//{print $3} $1~/^\//{print $1}' |
