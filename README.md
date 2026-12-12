@@ -2,7 +2,11 @@
 
 ## 小米 Pad 6 Max 14 上的 macOS 27.2
 
-2026 年 12 月 12 日，使用冷备份恢复的工作盘完成了 Safari、多窗口、4K 视频与锁屏解锁组合测试。采集到的 2,532 个呈现帧均使用共享单拷贝。**锁屏、解锁和关闭 Finder 时各有一次 Core Animation 等待超时**，随后画面继续更新。[查看实测数据与限制](docs/DEVICE-20261212.md#独立工作盘组合压力测试) · [安装说明](docs/DEVICE-KIT.md) · [已安装设备升级](docs/UPGRADE.md)
+[安装指南](docs/INSTALL.md) · [下载 Actions 安装包](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/install-kit.yml) · [原地升级](docs/UPGRADE.md) · [实测数据](docs/DEVICE-20261212.md#独立工作盘组合压力测试)
+
+2026 年 12 月 12 日，测试平板使用已安装的 Android FKI 内核（`Image` 摘要前缀 `958a83d6`）和冷备份恢复的工作盘，完成 Safari、多窗口、4K 视频和锁屏解锁测试。采集到的 2,532 个呈现帧均使用共享单拷贝。锁屏、解锁和关闭 Finder 时各有一次 Core Animation 等待超时，随后画面继续更新。
+
+> **首次安装先核对 Android 内核。** 旧预发布 `pre.1` 缺少必需接口。重编版 `46dc5ca9` 已通过离线接口检查，尚未刷入平板。下面的截图来自实机版 `958a83d6`。[比较两个版本并检查安装条件](docs/KERNEL.md#如何选择内核)
 
 [![解锁后回到 macOS 桌面，屏幕两侧为 Anland 触控按键](docs/images/yudi-20261212/desktop.png)](docs/images/yudi-20261212/desktop.png)
 
@@ -27,22 +31,20 @@
 
 ## 从哪里开始
 
-**已有安装包，想更新运行组件**　[原地升级与回退](docs/UPGRADE.md)支持沿用工作盘、增量传输、试启动后确认。新版 KernelSU 模块可以在 WebUI 手动检查 GitHub Releases。macOS 系统版本与 Android 启动分区保持不变。
+准备一台小米 Pad 6 Max 14（`yudi`）、一台 x86_64 Linux 或 Windows + WSL2 电脑和一根 USB 数据线。实测设备为 16 GB 内存、1 TB 存储、Android 16。其他配置仍待验证。
 
-**只需更换启动器或网络**　[复用已传的工作盘](docs/DEVICE-KIT.md#更新启动器或联网组件沿用已传的工作盘)时，只要访客图形载荷和配套固件相同，就可直接更新启动器和联网组件，无需再传系统盘。
-
-**首次安装**　准备 macOS 27.2（26B123）系统盘和[配套 Android 内核](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases)。在新版安装包目录运行 `python3 -B yudi.py inputs` 即可自动准备访客 KC、完整缓存和清单。首次只下载约 23.6 MB 原厂成员，不需要从旧设备导出配套文件。也可直接使用[自动安装入口](docs/DEVICE-KIT.md#自动安装入口)，由安装器按需准备。新生成的配套文件还需单独验证首次启动。
-
-**优先[下载 GitHub Actions 安装包](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/install-kit.yml)**。选择成功的构建，下载页面底部的 `yudi-install-kit`，按[免编译安装说明](docs/DEVICE-KIT.md)准备本机输入。有冷备份可以完全跳过系统镜像下载。安装包不包含系统盘、Android boot、设备签名密钥或访客的私人固件。云端构建通过和整机首次安装通过分别记录。
-
-| 你的起点 | 接下来做什么 |
+| 你现在的情况 | 下一步 |
 | --- | --- |
-| 首次在自己的平板上安装 | [核对设备、空间、解锁和槽位要求](docs/INSTALL.md)，然后准备[配套内核和 boot 镜像](docs/KERNEL.md) |
-| 已有 macOS 冷备份和校验文件 | [从本地备份恢复独立工作盘](docs/INSTALL.md#从已有冷备份恢复工作盘)，跳过 Tart 下载 |
-| 需要生成基础盘 | [在 Linux 或 WSL2 上下载镜像并装配](docs/BUILD-IMAGE.md)，预留约 130 GB |
-| 想从源码编译工具 | [准备工具链并分组件编译](docs/BUILD-RUNTIME.md) |
-| 已有完整设备运行包 | [安装 Anland](docs/INSTALL.md#3-安装-anland-并接入-magisk)，[安装访客图形 bundle](docs/INSTALL-GUEST-BUNDLE.md)，再[配置 Magisk 手动启动](docs/MAGISK.md) |
-| 只想在平板上更新访客包（不用电脑） | 在平板上下载 Release 或 Actions 产物，按[在平板上安装访客图形 bundle](docs/INSTALL-ON-DEVICE.md) 完成事务安装并启动桌面 |
+| 平板仍在用原厂内核 | 先看[设备与备份要求](docs/INSTALL.md)和[配套内核](docs/KERNEL.md)。找不到匹配的发布件时，先不用下载系统盘 |
+| 已有兼容内核和 macOS 27.2（26B123）冷备份 | 从 [Actions](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/install-kit.yml) 选择 `main` 上成功的构建，下载 `yudi-install-kit`，按[自动安装步骤](docs/DEVICE-KIT.md#自动安装入口)恢复工作盘 |
+| 已有兼容内核，需要从零制作系统盘 | 在电脑上预留约 130 GB，按[制盘说明](docs/BUILD-IMAGE.md)下载并转换 Tart 镜像。新制盘的首次桌面仍待实机验收 |
+| 已启动，想确认桌面可用 | 参考 [Finder 实机图与登录说明](docs/INSTALL.md#首次登录和解锁)，打开一个窗口再关闭，确认桌面会重绘 |
+| 平板已有能运行的工作盘 | 按[原地升级与回退](docs/UPGRADE.md)更新组件。仅更新启动器或网络时也可[复用已传的盘](docs/DEVICE-KIT.md#更新启动器或联网组件沿用已传的工作盘) |
+| 需要手动安装个别组件 | [Anland](docs/INSTALL.md#3-安装-anland-并接入-magisk) · [启动模块](docs/MAGISK.md) · [访客图形插件](docs/INSTALL-GUEST-BUNDLE.md) · [平板端更新](docs/INSTALL-ON-DEVICE.md) |
+
+安装包提供运行组件和安装工具。Android 启动镜像由[独立内核项目](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases)提供。系统盘需另行准备。首次执行 `python3 -B yudi.py inputs` 时，电脑会按需取得约 23.6 MB 的原厂文件，生成访客 KC、缓存和清单。已有匹配输入时可离线复用。
+
+自行编译可参考[运行组件构建指南](docs/BUILD-RUNTIME.md)。
 
 ## 可以从源码构建什么
 
@@ -63,8 +65,8 @@ python3 tools/build.py components --output out
 
 ## 版本与已知问题
 
-12 月 6 日的实机组合测试记录了 3,004 个共享单拷贝呈现帧、47 次视频页组分配拒绝和 1 次合成栅栏超时。这轮记录来自已配好的运行环境。长期稳定性和冷启动仍需跟踪。升级前请保留工作盘和配套启动包。[已知问题](docs/RELEASE-NOTES.md) · [组件校验值](manifests/verified-graphics-20261206.json) · [升级与恢复](docs/INSTALL.md#升级与恢复)
+[12 月 12 日的组合测试](docs/DEVICE-20261212.md#独立工作盘组合压力测试)未观察到缓冲池拒绝或 GPU 挂起，采样无法排除瞬时闪烁。较早的 12 月 6 日测试记录了 3,004 个共享单拷贝呈现帧、47 次视频页组分配拒绝和 1 次合成栅栏超时。这轮记录来自已配好的运行环境。长期稳定性和冷启动仍需跟踪。升级前请保留工作盘和配套启动包。[已知问题](docs/RELEASE-NOTES.md) · [组件校验值](manifests/verified-graphics-20261206.json) · [升级与恢复](docs/INSTALL.md#升级与恢复)
 
-模块卡片显示启动器版本，点「操作」可手动启动。已安装的工作盘优先按[增量更新流程](docs/UPGRADE.md)操作。[更新与恢复步骤](docs/INSTALL.md#升级与恢复) · [Magisk 接入](docs/MAGISK.md)
+在 [KernelSU 或 Magisk](docs/MAGISK.md) 的模块卡片上点击「操作」可以启动已选工作盘。支持 WebUI 的 KernelSU 管理器还可检查 GitHub Releases。下载和安装更新仍需电脑。
 
 仓库发布源码和构建配方。macOS 磁盘、SDK、厂商文件和个人配置由构建者在本地准备。[源码目录](source/README.md) · [上游与致谢](docs/UPSTREAMS.md) · [镜像工具来源](vendor/macos27/NOTICE)

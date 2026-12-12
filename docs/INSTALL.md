@@ -1,22 +1,35 @@
 # 在小米 Pad 6 Max 上安装与启动
 
-> **首次安装前请读**　包含 0030 的访客内核已通过[冷备份恢复与桌面验收](CI-20261212.md#独立盘首次启动)。请为候选版准备独立工作盘，保留能启动的原有配置。早期 `pre.1` 的 boot 缺少[新版模块所需的磁盘同步接口](KERNEL.md#新增的磁盘同步接口)。
+本指南只适用于小米 Pad 6 Max 14（`yudi`）。先检查 Android 内核，再下载 macOS 系统盘。已在兼容内核上用冷备份恢复到桌面，从全新 Tart 盘首次启动仍待验证。[实机测试范围](DEVICE-20261212.md#独立工作盘组合压力测试)
 
-**自动安装**　从[准备输入与自动预检](DEVICE-KIT.md#自动安装入口)开始。新版已提供本地 APK 自动签名、全新工作盘安装与 Magisk 版本选择命令。下方手动流程用于故障定位。
+> **先看[内核对照表](KERNEL.md#如何选择内核)。** 早期 `pre.1` 无法加载当前驱动。重编版 `46dc5ca9` 只完成离线检查。本页的实机图来自已运行的 `958a83d6`。
 
-**当前候选的首选入口**是 [GitHub Actions 安装包](DEVICE-KIT.md)。先阅读本页的机型、容量、内核和备份要求。下载完整安装包后，按包内 README 绑定独立工作盘。下方分组件表和独立宿主归档适合排障，单独解压宿主归档不能启动新设备。
-
-这份手册适用于设备代号 `yudi` 的小米 Pad 6 Max 14。先准备平板需要的 Android 内核，再准备 macOS 工作盘和启动包，最后安装 Anland 和 Magisk 入口。
+## 设备和空间
 
 | 位置 | 需要准备 |
 | --- | --- |
 | 平板 | 实测型号 `2307BRPDCC`，16 GB RAM、1 TB 版。Android 16、带 FKI 的 Linux 5.10.272。其他配置尚未验收。 |
-| 平板存储 | 工作盘需要 50 GB，另外给 Android 和运行组件留空间。若同时保留两张盘，再预留 50 GB。 |
-| 电脑 | Linux 或 WSL2、USB ADB/Fastboot 和约 130 GB 的构建空间。平板镜像和原厂 boot 另做备份。 |
+| 平板存储 | 本次工作盘为 50 GB。安装器要求空闲空间大于解压后盘大小加 2 GiB，建议至少留 60 GB。每多保留一份同样大小的盘，再加 50 GB。 |
+| 电脑 | x86_64 Linux 或 Windows + WSL2，USB 数据线和 ADB/Fastboot。从零制盘建议预留约 130 GB。已有压缩备份时，另留足解压空间。 |
 
 实测内核的启动参数包含 `mem=8G`、`fki.carve_mb=7424`。其中 7,424 MiB 是 FKI 预留区，Android 实报总 RAM 约 7.54 GiB。这些是已验收配置，最低内存要求仍待测。 [小米官方规格](https://www.mi.com/xiaomi-pad-6-max/specs)
 
 电脑同时连着多台 Android 设备时，先运行 `adb devices -l`。把当前终端的 `ANDROID_SERIAL` 设为 yudi 的实际序列号，用 `adb shell getprop ro.product.device` 确认输出为 `yudi`。Linux / WSL 使用 `export ANDROID_SERIAL=实际序列号`，PowerShell 使用 `$env:ANDROID_SERIAL="实际序列号"`。
+
+## 用 Actions 安装包首次安装
+
+1. 按[第 1 节](#1-安装-yudi-专用-android-内核)核对机型和内核。准备好备份，开启 USB 调试，授权 ADB 并确认 root 可用。
+2. 从 [Build yudi installation kit](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/install-kit.yml) 选择 `main` 上的成功构建，下载 `yudi-install-kit`。在 Linux 或 WSL2 的 Linux 目录解压。按[工具依赖说明](DEVICE-KIT.md#自动安装入口)安装 Python、ADB、签名工具等。
+3. 准备 macOS 27.2（26B123）的 raw、zstd 或 gzip 系统盘。可用自己的冷备份，或按[制盘说明](BUILD-IMAGE.md)生成 `disk.raw`。制作镜像和安装使用同一台电脑即可。
+4. 在解压后含 `yudi.py` 的目录运行下列命令。把 `disk` 改为自己的文件路径。首次联网时，安装器自动准备访客所需的配套文件。`plan` 会检查设备并显示可用空间。确认预检通过且平板没有正在运行的访客，再执行 `install`。
+
+```bash
+disk="$HOME/yudi-build/base-26B123/disk.raw"
+python3 -B yudi.py plan --disk "$disk"
+python3 -B yudi.py install --disk "$disk"
+```
+
+如需访客联网，在 `install` 命令末尾加 `--network-dns auto`。安装器负责检查并按需签名安装 Anland、传输工作盘、安装插件和启动访客。保存电脑上的状态目录及签名密钥。看到 `YUDI_SHARED_FRAME` 后，按[首次登录和解锁](#首次登录和解锁)检查桌面并配置启动入口。安装成功后可跳过下方的手动装配步骤。
 
 ## 安装包清单
 
@@ -53,16 +66,18 @@
    ```
 
 2. 备份 Android 用户数据，并保留与当前固件和槽位匹配的原厂 `boot.img` 及恢复途径。锁定设备需要按小米的设备解锁流程办理。解锁 bootloader 会清除用户数据。 [AOSP 解锁行为](https://source.android.com/docs/core/architecture/bootloader/locking_unlocking)
-3. 在已运行 yudi FKI 的平板上检查版本、root 和同步接口。已有配套内核时无需刷机。
+3. 在已运行 yudi FKI 的平板上检查版本、root 和安装器要求的三个接口。已有配套内核时无需刷机。
 
    ```sh
    adb shell uname -r
    adb shell su -c id
    adb shell "su -c 'grep -w fki_file_sync /proc/kallsyms'"
+   adb shell "su -c 'grep -w fki_net_recv /proc/kallsyms'"
+   adb shell "su -c 'grep -w fki_net_send /proc/kallsyms'"
    adb shell cat /proc/cmdline
    ```
 
-4. 若没有此接口，用安装包的 `python3 -B yudi.py kernel` 从[配套内核项目](KERNEL.md)取得发布件，按内核项目说明安装、验证并保留恢复能力。没有匹配版本请停止，不要强制加载模块。
+4. 设备代号应为 `yudi`，内核版本应为 `5.10.272`，root 应返回 `uid=0`，三条 `grep` 均应找到对应符号。若接口缺失，用安装包的 `python3 -B yudi.py kernel` 从[配套内核项目](KERNEL.md)取得发布件，按内核项目说明安装、验证并保留恢复能力。没有匹配版本请停止，不要强制加载模块。
 
 ## 2. 生成基础盘，准备设备启动包
 
@@ -101,6 +116,8 @@
 
 ## 3. 安装 Anland 并接入 Magisk
 
+以下为手动步骤。已用 `yudi.py install` 安装的设备直接跳到[桌面检查](#首次登录和解锁)。
+
 1. 使用安装包 `anland/` 下的未签名 APK。以下用电脑上 Android SDK Build Tools 中的命令，把下载件命名为 `anland-unsigned.apk`，再用自己的密钥库签名。已有同包名安装时，要沿用原签名才能覆盖更新。首次安装可以新建密钥库，并为今后更新保留它。 [Android APK 签名指南](https://developer.android.com/studio/publish/app-signing)
 
    ```sh
@@ -111,12 +128,26 @@
    ```
 2. 使用安装包里的 `components/yudi-macos-magisk.zip`。在已准备好 root 与 Magisk 的设备中打开 Magisk，进入「模块」，选择「从本地安装」并选中该 ZIP。按照 Magisk 的提示重启 Android。 [Magisk 模块指南](https://topjohnwu.github.io/Magisk/guides.html#magisk-modules)
 3. 先在独立工作盘验收，再按 [Magisk 接入步骤](MAGISK.md) 选择已暂存的版本并核对摘要。
-4. 打开 Anland，使显示界面和 Surface 就绪，再到 Magisk 的 `Yudi macOS Launcher` 卡片点「操作」。首启时核对 Anland 是否出现 macOS 登录界面，以及 Android 侧 `/sys/module/xnu` 是否存在。Action 的实机端到端接入尚待验收，项目基线使用已配好的设备启动器。
+4. 打开 Anland，使显示界面和 Surface 就绪，再到 Magisk 的 `Yudi macOS Launcher` 卡片点「操作」。首启时核对 Anland 是否出现 macOS 登录界面，以及 Android 侧 `/sys/module/xnu` 是否存在。桌面检查通过后再设为默认。
 
 ### 首次登录和解锁
 
 用本教程的 Tart macOS 基础盘新建访客时，默认用户名和锁屏密码都是 `admin`。如果从已有工作盘或备份恢复，使用该账户在盘上保存的密码。 [Tart 27.2 基础镜像配置](https://github.com/cirruslabs/macos-image-templates/blob/main/templates/vanilla-golden-gate.pkr.hcl)
 
+打开 Finder 的「应用程序」窗口，移动窗口再关闭。确认窗口内容完整、桌面能重绘，触控操作仍有响应。共享帧回执只说明显示桥已经出帧。下图截自实机组合测试结束后，图标和壁纸会随系统盘变化。
+
+[![测试平板上打开 Finder 的应用程序窗口](images/yudi-20261212/finder.png)](images/yudi-20261212/finder.png)
+
+**配置日常启动入口**
+
+1. 确认 Finder 可用后，正常关闭 macOS，等待访客完全退出。以下命令都在原安装包目录运行。如果安装时使用了 `--state`，请沿用同一路径。
+2. 在电脑运行 `python3 -B yudi.py module`。已有匹配的启动模块时可以跳过这一步。
+3. **先让启动模块生效。** 如果 KernelSU 或 Magisk 提示模块待生效，按管理器提示重启 Android，重新连接并授权 ADB。确认管理器中已启用 **Yudi macOS Launcher**。此时保持 macOS 关闭。
+4. 在电脑运行 `python3 -B yudi.py select --confirmed-desktop` 选择已验收的工作盘。此命令会检查已生效的启动脚本，模块仍在待安装目录时无法完成。
+5. 以后直接在模块卡片点击「操作」启动。首次使用仍需确认桌面正常。[启动模块说明](MAGISK.md)
+
 ## 升级与恢复
 
-先从 macOS 正常关机，再备份工作盘和对应的启动包、Android 内核、配置与 SHA-256。更新组件时用新的版本目录和独立工作盘，保留旧目录。回退时让 `active.conf` 指回旧启动器，并使用与旧运行包配套的盘。Magisk 模块的安装与启动动作本身不刷写分区。 [验证记录](VALIDATION.md) · [已知缺陷](RELEASE-NOTES.md)
+已有工作盘的设备按[原地升级与回退](UPGRADE.md)操作。先保留冷备份、签名身份与安装状态目录。`upgrade` 需要原访客运行以识别当前工作盘。暂存后保存工作，再由 `apply` 试启动。桌面可交互后用 `confirm` 确认，出现问题按说明使用 `rollback`。这些命令不会刷写 Android 启动分区。
+
+[验证记录](VALIDATION.md) · [已知缺陷](RELEASE-NOTES.md)
