@@ -1,0 +1,44 @@
+name: Build yudi FKI modules
+on:
+  workflow_dispatch:
+  workflow_call:
+  push:
+    branches: [codex/yudi-upstream-20261212]
+    paths:
+      - '.github/workflows/fki-modules.yml'
+      - '.github/scripts/fki-modules.sh'
+permissions:
+  contents: read
+jobs:
+  fki:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 160
+    env:
+      FKI_REVISION: 82bdfaa2874b02ff07b61e857a7db7f73cc58c2d
+      CLANG_REVISION: 6e3223f76384455acde43affde3df0ea9df66c0d
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: OneFeiFan/gki-kernel-5.10-xiaomi-pad6max
+          ref: ${{ env.FKI_REVISION }}
+          path: fki
+          persist-credentials: false
+      - name: Install ACK dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential bc bison flex libssl-dev libelf-dev libncurses-dev liblz4-tool libdw-dev kmod cpio rsync dwarves device-tree-compiler binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi clang-14 llvm-14 lld-14
+          df -h . /mnt
+      - uses: actions/cache@v4
+        with:
+          path: clang/clang-r416183b
+          key: ack-clang-${{ env.CLANG_REVISION }}
+      - name: Build pinned ACK and external modules
+        run: bash .github/scripts/fki-modules.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yudi-fki-5.10.272-modules
+          path: out/fki-dist/
+          if-no-files-found: error
