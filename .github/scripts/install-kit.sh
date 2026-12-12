@@ -21,6 +21,8 @@ fi
 # Overlay updated, portable launcher templates on the checked binaries.
 cp docs/DEVICE-KIT.md "$dest/README.md"
 cp tools/prepare-kit.py "$dest/prepare.py"
+cp tools/disk_layout.py "$dest/disk_layout.py"
+python3 -B tests/test_disk_layout.py
 cp tools/device-launch/stage-kit.sh "$dest/stage-kit.sh"
 cp tools/device-launch/install-kit-guest.sh "$dest/install-kit-guest.sh"
 sh -n "$dest/install-kit-guest.sh"

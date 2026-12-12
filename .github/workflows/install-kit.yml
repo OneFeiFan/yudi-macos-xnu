@@ -8,6 +8,8 @@ on:
       - '.github/workflows/install-kit.yml'
       - '.github/scripts/install-kit.sh'
       - 'tools/prepare-kit.py'
+      - 'tools/disk_layout.py'
+      - 'tests/test_disk_layout.py'
       - 'tools/assemble-kernel.py'
       - 'tools/device-launch/**'
       - 'tools/guest-install.sh.in'
