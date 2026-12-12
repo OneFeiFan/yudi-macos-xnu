@@ -33,11 +33,27 @@ def need(ok, message):
         raise ValueError(message)
 
 
+def release_pages(stream, offset, size):
+    # Tell WSL/Linux we have finished streaming this part of a large input.
+    if hasattr(os, 'posix_fadvise') and size:
+        try:
+            os.posix_fadvise(stream.fileno(), offset, size, os.POSIX_FADV_DONTNEED)
+        except OSError:
+            pass  # Filesystem may not implement cache hints.
+
+
 def sha(file):
     h = hashlib.sha256()
     with file.open('rb') as stream:
+        large = os.fstat(stream.fileno()).st_size > (256 << 20)
+        start = 0
         for block in iter(lambda: stream.read(4 << 20), b''):
             h.update(block)
+            if large and stream.tell() - start >= 64 << 20:
+                release_pages(stream, start, stream.tell() - start)
+                start = stream.tell()
+        if large:
+            release_pages(stream, start, stream.tell() - start)
     return h.hexdigest()
 
 
@@ -269,9 +285,15 @@ def disk_source(path, state, expected=None):
     return path, digest
 
 
-def bind(raw, fw, disk, inode, consumer, out, dns=None):
+def bind(raw, fw, disk, inode, consumer, out, dns=None, *, live=None):
+    if live is not None:
+        root, boot, preboot = live['uuids']
+        layout = ['--disk-bytes', str(live['bytes']), '--root-uuid', root, '--boot-uuid', boot,
+                  '--preboot-uuid', preboot]
+    else:
+        layout = ['--disk-bytes', str(raw.stat().st_size), '--disk-image', raw]
     run([*PY, KIT/'prepare.py', '--firmware', fw, '--disk', disk, '--disk-inode', str(inode),
-         '--disk-bytes', str(raw.stat().st_size), '--disk-image', raw, '--consumer', consumer, '--output', out,
+         *layout, '--consumer', consumer, '--output', out,
          *(['--network-dns', dns] if dns else [])])
     config = dict(row.split('=', 1) for row in (out/'candidate.conf').read_text().splitlines())
     digest = config['launcher_sha256']
@@ -355,9 +377,66 @@ def save(path, record, stage):
     print('YUDI_STEP', stage, flush=True)
 
 
+def work_disk(record):
+    if 'reuse' not in record:
+        return session_dir(record) + '/work.img'
+    disk = record['reuse']
+    need(re.fullmatch(r'/data/local/tmp/(?:[a-zA-Z0-9_-][a-zA-Z0-9._-]*/)+[a-zA-Z0-9_-][a-zA-Z0-9._-]*\.(?:img|raw)', disk)
+         and disk != '/data/local/tmp/xnu/mac2.img', 'Expected a non-protected yudi work disk')
+    return disk
+
+
+def running_disk(dev, fw):
+    """Pin layout to the live guest. Never read or transfer an OS image."""
+    from uuid import UUID
+    data = dev.shell('cd /sys/module/xnu/parameters; '
+                     'for f in disk root_uuid boot_uuid preboot_uuid hostdisk hostdisk_rw; do cat "$f"; done; '
+                     'cat /sys/module/firmware_class/parameters/path', True).splitlines()
+    need(len(data) == 7, 'Expected a running kit guest')
+    disk = work_disk({'reuse': data[0]})
+    payload = disk + '.yudi/yudi-payload.img'
+    need(data[4:6] == [payload, '0'], 'Expected read-only payload from this work disk')
+    folder = data[6]
+    need(re.fullmatch(ROOT + r'/releases/kit-[0-9a-f]{16}/firmware', folder), 'Unknown running kit')
+    uuids = [str(UUID(x)) for x in data[1:4]]
+    need(all(UUID(x).int for x in uuids), 'Invalid live volume IDs')
+    actual = dev.shell(
+        f'test "$(readlink -f {folder})" = {folder}; test "$(cat {folder}/../WORK-DISK)" = {disk}; '
+        f'test "$(readlink -f {payload})" = {payload}; '
+        f'stat -c "%h %i %s" {disk}; sha256sum {payload} {folder}/kc.bin {folder}/trustcache.bin '
+        f'{folder}/trustcache-manifest.json; test "$(cat /sys/module/xnu/parameters/disk)" = {disk}', True).splitlines()
+    need(len(actual) == 5, 'Incomplete live disk identity')
+    links, inode, size = map(int, actual[0].split())
+    need(links == 1 and inode > 0 and size > 0 and size % 512 == 0, 'Invalid running disk identity')
+    expected = [pairing()['payload'], sha(fw/'kc.bin'), sha(fw/'trustcache.bin'), sha(fw/'trustcache-manifest.json')]
+    need([row.split()[0] for row in actual[1:]] == expected,
+         'Guest payload or firmware changed. Reuse cannot install a different guest.')
+    return dict(reuse=disk, inode=inode, bytes=size, uuids=uuids, previous=folder.rsplit('/', 1)[0])
+
+
+def reuse(dev, app, state, fw, args):
+    path = state/'session.json'
+    need(app and not path.exists(), 'Reuse needs an installed client and a fresh --state')
+    record = dict(running_disk(dev, fw), app=app, serial=dev.serial, dns=args.network_dns,
+                  dir='/data/local/tmp/yudi-kit-' + secrets.token_hex(10), kit=sha(KIT/'SHA256SUMS'))
+    match_disk(dev, record)
+    out = state/'prepared'
+    record['launcher'] = bind(None, fw, work_disk(record), record['inode'], app, out, args.network_dns, live=record)
+    release = target(record)
+    archive = out/(release.split('/')[-1] + '.tar.gz')
+    record['archive'] = sha(archive)
+    folder = session_dir(record)
+    dev.shell(f'umask 077; mkdir {folder}')
+    save(path, record, 'bound')
+    stage_archive(dev, record, path, out)
+    save(path, record, 'reused')
+    print('YUDI_REUSED_DISK', work_disk(record), release)
+    print('No guest installation or disk upload. After a normal guest shutdown use start, not finish.')
+
+
 def match_disk(dev, record):
-    disk = session_dir(record) + '/work.img'
-    identity = dev.shell(f'test "$(readlink -f {disk})" = {disk} && stat -c "%h %i %s" {disk}')
+    disk = work_disk(record)
+    identity = dev.shell(f'test "$(readlink -f {disk})" = {disk} && stat -c "%h %i %s" {disk}', True)
     need(identity == f"1 {int(record['inode'])} {int(record['bytes'])}", 'Work disk replaced or linked')
 
 
@@ -374,6 +453,7 @@ def compress_chunk(raw, offset, size, folder):
             need(data, 'Short local disk read')
             dst.write(data)
             left -= len(data)
+        release_pages(src, offset, size)
     return file
 
 
@@ -488,6 +568,20 @@ def install(dev, app, state, raw, digest, fw, args):
             out.rename(prepared)
         save(path, record, 'bound')
     release = target(record)
+    stage_archive(dev, record, path, prepared)
+    if record['stage'] == 'staged':
+        if getattr(args, 'action', 'install') == 'stage':
+            print('Verified and staged.', release, 'Stop the existing guest normally before finish.')
+            return
+        return finish(dev, path, record, args.no_start)
+    if record['stage'] == 'installed' and not args.no_start:
+        start(dev, path, record)
+    print('Independent installation:', release, disk, 'Default selection unchanged.')
+
+
+def stage_archive(dev, record, path, prepared):
+    release = target(record)
+    folder = session_dir(record)
     if record['stage'] == 'bound':
         archive = prepared/(release.split('/')[-1] + '.tar.gz')
         need(sha(archive) == record['archive'], 'Local archive changed')
@@ -504,17 +598,11 @@ def install(dev, app, state, raw, digest, fw, args):
         dev.shell(f'if test -f {folder}/{archive_path.name}; then '
                   f'test "$(sha256sum {folder}/{archive_path.name} | cut -d " " -f1)" = {expected} && '
                   f'rm {folder}/{archive_path.name}; fi')
-        if getattr(args, 'action', 'install') == 'stage':
-            check_release(dev, record)
-            print('Verified and staged.', release, 'Stop the existing guest normally before finish.')
-            return
-        return finish(dev, path, record, args.no_start)
-    if record['stage'] == 'installed' and not args.no_start:
-        start(dev, path, record)
-    print('Independent installation:', release, disk, 'Default selection unchanged.')
+        check_release(dev, record)
 
 
 def finish(dev, path, record, no_start):
+    need('reuse' not in record, 'Never reinstall a guest on a reused disk')
     check_release(dev, record)
     dev.shell(IDLE, True)
     save(path, record, 'installing')
@@ -530,7 +618,7 @@ def check_release(dev, record):
     r = target(record)
     match_disk(dev, record)
     result = dev.shell(f'test "$(sha256sum {r}/start.sh | cut -d " " -f1)" = {record["launcher"]}; '
-                       f'test "$(cat {r}/WORK-DISK)" = {session_dir(record)}/work.img; sh {r}/start.sh --check', True)
+                       f'test "$(cat {r}/WORK-DISK)" = {work_disk(record)}; sh {r}/start.sh --check', True)
     need('YUDI_RELEASE_VERIFIED' in result, 'Release integrity error')
 
 
@@ -550,9 +638,9 @@ def start(dev, path, record):
 def status(dev, record, wait=False):
     tag = record.get('tag', '')
     need(re.fullmatch('zero-diag-installer-[0-9a-f]{16}', tag), 'No recorded launch')
-    base = session_dir(record) + '/work.img.yudi/visible-ab/' + tag
+    base = work_disk(record) + '.yudi/visible-ab/' + tag
     for _ in range(60 if wait else 1):
-        lines = dev.shell(f'test "$(cat /sys/module/xnu/parameters/disk)" = {session_dir(record)}/work.img; '
+        lines = dev.shell(f'test "$(cat /sys/module/xnu/parameters/disk)" = {work_disk(record)}; '
                           f'tail -n 1 {base}.frames.csv 2>/dev/null || true; '
                           f'tail -n 1 {base}.bridge.log 2>/dev/null || true', True).splitlines()
         if len(lines) == 2 and shared(*lines):
@@ -603,7 +691,7 @@ def add_module(dev):
 def main():
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action', choices=('plan', 'offline', 'stage', 'finish', 'install', 'pack', 'sign', 'kernel', 'module', 'start',
+    p.add_argument('action', choices=('plan', 'offline', 'reuse', 'stage', 'finish', 'install', 'pack', 'sign', 'kernel', 'module', 'start',
                                       'status', 'select', 'restore'), nargs='?', default='plan')
     p.add_argument('--state', type=Path, default=Path.home()/'.local/share/yudi-kit/current')
     p.add_argument('--disk', type=Path)
@@ -655,10 +743,10 @@ def main():
                 need(record['stage'] == 'started' and record.get('observed_tag') == record.get('tag')
                      and args.confirmed_desktop, 'Confirm Finder first with --confirmed-desktop')
                 return dev.helper('select-kit.sh', 'select', record['launcher'])
-            need(record['stage'] in ('installed', 'started'), 'Guest installation not complete')
+            need(record['stage'] in ('installed', 'reused', 'started'), 'Guest installation not complete')
             return start(dev, path, record)
         if args.network_dns == 'auto':
-            need(args.action in ('plan', 'install', 'stage'), 'Automatic DNS needs a connected yudi tablet')
+            need(args.action in ('plan', 'install', 'stage', 'reuse'), 'Automatic DNS needs a connected yudi tablet')
             dev = Device(args.serial)
             need(dev.shell('getprop ro.product.device') == 'yudi', 'Wrong tablet')
             args.serial = dev.serial
@@ -669,6 +757,14 @@ def main():
             need((KIT/'network/xnu-net').is_file() and not (
                 dns.is_multicast or dns.is_loopback or dns.is_reserved or dns.is_unspecified or dns.is_link_local
                 or dns in ipaddress.ip_network('192.168.77.0/24')), 'Invalid DNS or missing optional network package')
+        if args.action == 'reuse':
+            need(args.firmware and not args.disk and not args.raw_sha256 and not args.output,
+                 'Use reuse --firmware PRIVATE_ZIP_OR_DIR without a local disk')
+            dev = Device(args.serial)
+            app = dev.preflight(preferred=args.consumer)
+            src, _ = resolve_inputs(args.firmware, None, state, None)
+            fw = firmware(src, state, args.stock_kc, True)
+            return reuse(dev, app, state, fw, args)
         need(args.disk, 'Provide --disk local.img[.zst|.gz]')
         need(args.disk.is_file(), 'Only an existing local image is accepted')
         if args.action == 'pack':

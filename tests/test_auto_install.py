@@ -228,6 +228,55 @@ class Installer(unittest.TestCase):
             self.assertIn(f'n+0 >= {offset} && n+0 <= {offset+yudi.CHUNK}', cmd)
             self.assertEqual(json.loads(path.read_text())['confirmed'], offset+yudi.CHUNK)
 
+    def test_reuse_pins_live_disk_and_never_installs_guest(self):
+        dev = Mock(serial='only-yudi')
+        fw = self.root/'fw'
+        fw.mkdir()
+        for name in ('kc.bin', 'trustcache.bin', 'trustcache-manifest.json'):
+            (fw/name).write_bytes(b'item')
+        guest = '/data/local/tmp/yudi-example/work-disk.img'
+        uuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+        payload = guest + '.yudi/yudi-payload.img'
+        old = yudi.ROOT + '/releases/kit-' + 'b'*16 + '/firmware'
+        live = '\n'.join([guest, uuid, uuid, uuid, payload, '0', old])
+        expected = '1 123 50000000000\n' + 'hash  payload\n' + (yudi.sha(fw/'kc.bin') + '  file\n')*3
+        dev.shell.side_effect = [live, expected, '1 123 50000000000', '']
+        (self.root/'SHA256SUMS').write_bytes(b'sums')
+        state = self.root/'reuse'
+        state.mkdir()
+        def bind(*args, live):
+            self.assertIsNone(args[0])
+            self.assertEqual(live['uuids'], [uuid]*3)
+            self.assertEqual(args[2:4], (guest, 123))
+            args[5].mkdir()
+            (args[5]/('kit-'+'c'*16+'.tar.gz')).write_bytes(b'only archive')
+            return 'c'*64
+        with patch.object(yudi, 'KIT', self.root), patch.object(yudi, 'pairing', return_value={'payload': 'hash'}), \
+                patch.object(yudi, 'bind', side_effect=bind), patch.object(yudi, 'stage_archive') as stage, \
+                patch.object(yudi, 'copy_disk', side_effect=AssertionError('attempted transfer')):
+            yudi.reuse(dev, yudi.APP, state, fw, SimpleNamespace(network_dns=None))
+            stage.assert_called_once()
+            record = json.loads((state/'session.json').read_text())
+            self.assertEqual(record['stage'], 'reused')
+            self.assertEqual(yudi.work_disk(record), guest)
+            with self.assertRaisesRegex(ValueError, 'Never reinstall'):
+                yudi.finish(dev, state/'session.json', record, False)
+            dev.helper.assert_not_called()
+            dev.shell.side_effect = [live, expected.replace('hash ', 'wrong ')]
+            with self.assertRaisesRegex(ValueError, 'changed'):
+                yudi.running_disk(dev, fw)
+            for bad in (guest.replace('yudi-example', '..'), '/data/local/tmp/xnu/mac2.img'):
+                with self.assertRaises(ValueError):
+                    yudi.work_disk({'reuse': bad})
+
+    def test_cache_hint_does_not_change_disk_hash(self):
+        raw = self.root/'small'
+        raw.write_bytes(b'test')
+        with patch.object(yudi.os, 'posix_fadvise', side_effect=OSError) as hint, \
+                patch.object(yudi.os, 'fstat', return_value=SimpleNamespace(st_size=1 << 30)):
+            self.assertEqual(yudi.sha(raw), hashlib.sha256(b'test').hexdigest())
+            hint.assert_called_once()
+
     def test_copy_never_selects_an_existing_disk(self):
         dev = Mock()
         record = {'dir': '/data/local/tmp/xnu', 'stage': 'copy'}
