@@ -46,7 +46,7 @@ python3 -B yudi.py install --disk "$disk"
 | `python3 -B yudi.py select --confirmed-desktop` | 仅在看到共享帧、手动确认桌面可用并正常关闭访客之后执行。备份、切换、校验默认项，失败时恢复 |
 | `python3 -B yudi.py restore` | 停止访客后恢复本次切换前的配置。当前项已被别人换过时拒绝覆盖。首次选择前没有配置时恢复到未选择状态 |
 
-**升级和中断**　默认状态目录为 `~/.local/share/yudi-kit/current`，也可为新版本指定空的 `--state` 目录。所有子命令使用同一目录。需备份其中的 `identity/`、`session.json`、设备上的工作盘和配套 keystore。更换目录前请保留原有签名身份。不要公开这些文件。上传失败可重新运行原命令，未完成的上传会重传。断开连接导致无法判断是否已写入访客或是否已经启动时，安装器停止并保留现场，不会盲目重复写盘。请查看 `session.json`、平板工作盘旁的 `.yudi/setup-*.log` 与 `.yudi/visible-ab/`。
+**升级和中断**　默认状态目录为 `~/.local/share/yudi-kit/current`，也可为新版本指定空的 `--state` 目录。所有子命令使用同一目录。需备份其中的 `identity/`、`session.json`、设备上的工作盘和配套 keystore。更换目录前请保留原有签名身份。不要公开这些文件。大盘按 256 MiB 分块压缩传输。每写完一块就保存进度。若 USB 中断，在原设备、原安装包、同一 `--state` 下重跑原命令，从最后一个已确认的块续传。最后比对完整磁盘 SHA-256，通过才会启用工作盘。断开连接导致无法判断是否已写入访客或是否已经启动时，安装器停止并保留现场，不会盲目重复写盘。请查看 `session.json`、平板工作盘旁的 `.yudi/setup-*.log` 与 `.yudi/visible-ab/`。
 
 **Android 内核**　内核由[独立项目](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases)维护。只有需要取得新 boot 时才执行 `python3 -B yudi.py kernel`。该命令下载并校验上游发布件，包含预发布，排除缺少同步接口的 pre.1。不会刷机。已安装配套内核请直接进行预检。
 
