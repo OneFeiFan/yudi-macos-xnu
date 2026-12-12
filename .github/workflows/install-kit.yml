@@ -11,6 +11,8 @@ on:
       - 'tools/installer/**'
       - 'tools/get-yudi-kit.py'
       - 'tests/test_auto_install.py'
+      - 'tests/test_guest_inputs.py'
+      - 'tools/build-guest-trustcache.py'
       - 'tools/disk_layout.py'
       - 'tests/test_disk_layout.py'
       - 'tools/assemble-kernel.py'
@@ -91,6 +93,10 @@ jobs:
         run: |
           export PATH="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1):$PATH"
           python3 -B tests/test_auto_install.py
+          python3 -B tests/test_guest_inputs.py
+          python3 -B tests/test_guest_trustcache.py
+          python3 -B dist/yudi.py inputs --state "$RUNNER_TEMP/yudi-fresh"
+          python3 -B dist/yudi.py inputs --offline --state "$RUNNER_TEMP/yudi-fresh"
           python3 -B dist/yudi.py sign --state "$RUNNER_TEMP/yudi-private"
           python3 -B dist/yudi.py sign --state "$RUNNER_TEMP/yudi-private"
           apksigner verify --verbose "$RUNNER_TEMP/yudi-private/anland.apk"

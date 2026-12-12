@@ -131,6 +131,8 @@ def firmware(src, state, stock, offline):
     verify_firmware(src)
     meta = json.loads((KIT/'kernel/kernel.json').read_text())
     directory = state/'firmware'/meta['result_sha256']
+    if src.parent == state and src.name.startswith('guest-pair-'):
+        directory = directory/sha(src/'trustcache.bin')
     private(directory)
     built = directory/'kc.bin'
     if not built.exists():
@@ -146,7 +148,8 @@ def firmware(src, state, stock, offline):
                 if not stock.is_file():
                     need(not offline and stock == state/'kc27-original.bin',
                          'Supply a matching original KC or the exact assembled KC for offline mode')
-                    run([*PY, KIT/'kernel/get-stock-kc.py', '--fetch', stock])
+                    from guest_pair import fetch_kc
+                    fetch_kc(KIT, stock)
                 run([*PY, KIT/'kernel/assemble-kernel.py', stock, Path(tmp)/'kc.bin'])
             need(sha(Path(tmp)/'kc.bin') == meta['result_sha256'], 'Unexpected KC result')
             (Path(tmp)/'kc.bin').rename(built)
@@ -155,6 +158,24 @@ def firmware(src, state, stock, offline):
         shutil.copyfile(src/name, directory/(name + '.tmp'))
         (directory/(name + '.tmp')).replace(directory/name)
     return directory
+
+
+def inputs_for(args, state):
+    """An explicit input or companion wins. Never replace a broken pair silently."""
+    source = args.firmware
+    if source is None and args.disk is not None:
+        sidecar = companion(args.disk)
+        previous = args.disk.parent/'firmware'
+        if sidecar.exists() or sidecar.is_symlink():
+            source = sidecar
+        elif previous.exists() or previous.is_symlink():
+            source = previous
+    if source is not None:
+        return resolve_inputs(source, args.disk, state, args.raw_sha256)
+    from guest_pair import prepare
+    pair = prepare(KIT, state, args.offline or args.action == 'offline')
+    print('Verified guest inputs against the Actions manifest.')
+    return pair, args.raw_sha256
 
 
 def android_dns(dev):
@@ -691,7 +712,7 @@ def add_module(dev):
 def main():
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action', choices=('plan', 'offline', 'reuse', 'stage', 'finish', 'install', 'pack', 'sign', 'kernel', 'module', 'start',
+    p.add_argument('action', choices=('plan', 'inputs', 'offline', 'reuse', 'stage', 'finish', 'install', 'pack', 'sign', 'kernel', 'module', 'start',
                                       'status', 'select', 'restore'), nargs='?', default='plan')
     p.add_argument('--state', type=Path, default=Path.home()/'.local/share/yudi-kit/current')
     p.add_argument('--disk', type=Path)
@@ -699,7 +720,7 @@ def main():
     p.add_argument('--firmware', type=Path, help='Private input directory or paired ZIP')
     p.add_argument('--output', type=Path, help='Private ZIP destination (pack only)')
     p.add_argument('--stock-kc', type=Path)
-    p.add_argument('--offline', action='store_true', help='never fetch the stock KC')
+    p.add_argument('--offline', action='store_true', help='never fetch Apple inputs or the KC extraction tool')
     p.add_argument('--serial', default=os.environ.get('ANDROID_SERIAL'))
     p.add_argument('--network-dns', help='Opt into user-mode NAT and DHCP using an external IPv4 DNS')
     p.add_argument('--consumer', choices=(APP, LEGACY), help='Use an already installed Anland variant')
@@ -757,22 +778,30 @@ def main():
             need((KIT/'network/xnu-net').is_file() and not (
                 dns.is_multicast or dns.is_loopback or dns.is_reserved or dns.is_unspecified or dns.is_link_local
                 or dns in ipaddress.ip_network('192.168.77.0/24')), 'Invalid DNS or missing optional network package')
+        if args.action == 'inputs':
+            need(not args.disk and not args.output and not args.raw_sha256, 'inputs does not read a disk')
+            src, _ = inputs_for(args, state)
+            result = firmware(src.resolve(), state, args.stock_kc, args.offline)
+            print('YUDI_INPUTS_READY', result)
+            return
         if args.action == 'reuse':
-            need(args.firmware and not args.disk and not args.raw_sha256 and not args.output,
-                 'Use reuse --firmware PRIVATE_ZIP_OR_DIR without a local disk')
+            need(not args.disk and not args.raw_sha256 and not args.output,
+                 'Use reuse without a local disk')
             dev = Device(args.serial)
             app = dev.preflight(preferred=args.consumer)
-            src, _ = resolve_inputs(args.firmware, None, state, None)
-            fw = firmware(src, state, args.stock_kc, True)
+            src, _ = inputs_for(args, state)
+            fw = firmware(src.resolve(), state, args.stock_kc, args.offline)
             return reuse(dev, app, state, fw, args)
         need(args.disk, 'Provide --disk local.img[.zst|.gz]')
         need(args.disk.is_file(), 'Only an existing local image is accepted')
         if args.action == 'pack':
-            need(args.firmware and args.firmware.is_dir(), 'Pack requires a verified --firmware directory')
-            src = firmware(args.firmware.resolve(), state, args.stock_kc, args.offline)
-            return pack_inputs(src, args.output or companion(args.disk), args.raw_sha256)
+            out = args.output or companion(args.disk)
+            need(not out.exists() and not out.is_symlink(), 'Private ZIP already exists')
+            source, raw_sha = inputs_for(args, state)
+            src = firmware(source.resolve(), state, args.stock_kc, args.offline)
+            return pack_inputs(src, out, raw_sha)
         need(not args.output, 'Use --output with pack only')
-        args.firmware, args.raw_sha256 = resolve_inputs(args.firmware, args.disk, state, args.raw_sha256)
+        args.firmware, args.raw_sha256 = inputs_for(args, state)
         verify_firmware(args.firmware)
         if args.action != 'offline':
             dev = Device(args.serial)

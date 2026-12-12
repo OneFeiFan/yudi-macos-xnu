@@ -26,7 +26,7 @@
 | ARM64 宿主显示栈 | [宿主 Action](https://github.com/OneFeiFan/yudi-macos-xnu/actions/runs/47722953394) 成功。归档已在电脑和平板核对 SHA-256，设备 chroot 中 daemon 和显示桥的动态库及重定位检查通过。 |
 | macOS Metal 插件和 Turnip | [Metal Action](https://github.com/OneFeiFan/yudi-macos-xnu/actions/runs/47723555518) 已成功。四个 Mach-O 全部只含 arm64e，动态依赖只指向包内和系统路径，归档 SHA-256 已在电脑核对。首轮暴露的 Apple lipo 参数顺序已修正。 |
 | Android 内核与三个宿主模块 | 内核仓库提供已匹配的实机 boot 下载，模块按[运行组件配方](BUILD-RUNTIME.md)构建。顶层 Actions 尚未构建完整内核与配套模块包。 |
-| KC、信任缓存和启动配置 | 仍需与工作盘匹配的配套文件。现有安装教程明确要求用户准备这些文件，自动从基础盘生成全部配件的流程尚未完成验收。 |
+| KC、信任缓存和启动配置 | 新版 [yudi-install-kit](DEVICE-KIT.md#自动安装入口) 可在空状态目录生成三份访客文件。首次按需获取 26B123 的两个原厂成员，安装时按实际工作盘绑定。配套文件通过校验与全新平板启动是两项独立验收。 |
 | 设备运行环境 | 教程列出了 chroot 需求，现有历史启动脚本仍有固定目录。首次安装所需的 chroot 创建和通用设备启动器仍需补齐。 |
 
 宿主归档 SHA-256 为 `9b8cf0e53ae88a0f71356d722046baa30e5a100e762898c0d779dfa9e8fdc542`，源码提交为 `4c8eeccca6776f64320a54f78c3f9e62937cb1ce`。本次使用既有 Debian chroot 核对动态链接，不能据此确认全新 Android 环境已经自动配好。
