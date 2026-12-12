@@ -40,7 +40,7 @@ jobs:
       - name: Build optional user-mode IPv4 for xnu0 and check a DHCP exchange
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y libslirp-dev pkg-config
+          sudo apt-get install -y libslirp-dev
           bash tools/installer/network/build.sh network
       - uses: actions/upload-artifact@v4
         with:
