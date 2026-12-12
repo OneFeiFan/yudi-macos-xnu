@@ -1,0 +1,55 @@
+From: xnuDroid and xnulinux contributors
+Subject: [PATCH] linux64: align the final arm64 SP including dyld header
+
+Adapted to yudi k27. See docs/UPSTREAM-PORTS.md.
+---
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -391,7 +391,7 @@
+ 
+ struct image_params;    /* Forward */
+ static int exec_activate_image(struct image_params *imgp);
+-static int exec_copyout_strings(struct image_params *imgp, user_addr_t *stackp);
++static int exec_copyout_strings(struct image_params *imgp, user_addr_t *stackp, bool push_header);
+ static int load_return_to_errno(load_return_t lrtn);
+ static int execargs_alloc(struct image_params *imgp);
+ static int execargs_free(struct image_params *imgp);
+@@ -2524,7 +2524,7 @@
+ 		 * space.
+ 		 */
+ 		ap = p->user_stack;
+-		error = exec_copyout_strings(imgp, &ap);
++		error = exec_copyout_strings(imgp, &ap, load_result.dynlinker || load_result.is_rosetta);
+ 		if (error) {
+ 			vm_map_switch_back(switch_ctx);
+ 
+@@ -6549,7 +6549,7 @@
+  */
+ __attribute__((noinline))
+ static int
+-exec_copyout_strings(struct image_params *imgp, user_addr_t *stackp)
++exec_copyout_strings(struct image_params *imgp, user_addr_t *stackp, bool push_header)
+ {
+ 	proc_t p = vfs_context_proc(imgp->ip_vfs_context);
+ 	int     ptr_size = (imgp->ip_flags & IMGPF_IS_64BIT_ADDR) ? 8 : 4;
+@@ -6620,13 +6620,19 @@
+ 	/* Grow the stack down for the strings we've been building up */
+ 	string_size = imgp->ip_strendp - imgp->ip_strings;
+ 	stack -= string_size;
+-	string_area = stack;
+ 
+ 	/*
+ 	 * Need room for one pointer for each string, plus
+ 	 * one for the NULLs terminating the argv, envv, and apple areas.
+ 	 */
+ 	ptr_area_size = (imgp->ip_argc + imgp->ip_envc + imgp->ip_applec + 3) * ptr_size;
++	if (linux64_hook && ptr_size == 8) {
++		/* Keep the final SP 16-byte aligned. dyld gets one more word
++		 * below argc after this routine returns. Pad above the strings. */
++		user_addr_t words = (push_header ? 2 : 1) * ptr_size;
++		stack -= (stack - ptr_area_size - words) & 15ULL;
++	}
++	string_area = stack;
+ 	stack -= ptr_area_size;
+ 	ptr_area = stack;
+ 

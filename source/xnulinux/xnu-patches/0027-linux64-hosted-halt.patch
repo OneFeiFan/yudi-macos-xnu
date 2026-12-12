@@ -1,0 +1,18 @@
+From: xnuDroid and xnulinux contributors
+Subject: [PATCH] linux64: end the hosted run on shutdown
+
+Adapted to yudi k27. See docs/UPSTREAM-PORTS.md.
+---
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -950,6 +950,10 @@
+ 		printf("CPU halted\n");
+ 		PEHaltRestart(kPEHaltCPU);
+ 	}
++	/* End just the hosted run instead of spinning here with interrupts masked. */
++	if (linux64_hook) {
++		linux64_call2(LINUX64_CALL_HALT, reboot ? 1 : 0, 0);
++	}
+ 	while (1) {
+ 		;
+ 	}

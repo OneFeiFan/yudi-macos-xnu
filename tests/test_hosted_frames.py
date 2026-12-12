@@ -28,6 +28,57 @@ def compile_run(language, code):
         subprocess.run([str(exe)], timeout=15, check=True)
 
 
+class HostedEntry(unittest.TestCase):
+    def test_final_sp_includes_optional_dyld_header(self):
+        patch = next(PATCHES.glob('0028-*.patch')).read_text()
+        block = patch[patch.index('+\tif (linux64_hook && ptr_size == 8)'):]
+        align = '\n'.join(line[1:] for line in block.splitlines() if line.startswith('+\t'))
+        compile_run('c', r'''
+#include <stdint.h>
+#include <assert.h>
+typedef uint64_t user_addr_t;
+int main(void) {
+    for (int ptr_size = 4; ptr_size <= 8; ptr_size += 4)
+    for (int linux64_hook = 0; linux64_hook <= 1; ++linux64_hook)
+    for (int push_header = 0; push_header <= 1; ++push_header)
+    for (int strings = 0; strings < 128; strings += ptr_size)
+    for (int count = 3; count <= 32; ++count) {
+        user_addr_t stack = 0x10000 - strings, string_area = 0;
+        int ptr_area_size = count * ptr_size;
+''' + align + r'''
+        assert(string_area == stack);
+        user_addr_t padding = 0x10000 - strings - stack;
+        if (linux64_hook && ptr_size == 8) {
+            assert(padding == 0 || padding == 8);
+            stack -= ptr_area_size + ptr_size + push_header * ptr_size;
+            assert((stack & 15) == 0);
+        } else assert(padding == 0);
+    }
+}''')
+
+    def test_guest_stop_wakes_only_other_online_cpus(self):
+        src = (XNU / 'xnu-ko/xnu_main.c').read_text()
+        dispatch = src.split('acct_add(call, fki_counter() - t0);', 1)[1].split('\n}', 1)[0]
+        compile_run('c', r'''
+#include <assert.h>
+#define READ_ONCE(x) (x)
+#define WRITE_ONCE(x,y) ((x) = (y))
+static int cpus = 4, cpu_running[] = {0, 1, 0, 1};
+static int linux_cpu_of_slot[] = {3, 0, 1, 2};
+static int stop_run, in_xnu, mask;
+static int lcpu(int c) { return c + 2; }
+static void fki_kick_cpu(int cpu) { mask |= 1 << cpu; }
+static long finish(int in_s, long r) {
+''' + dispatch + r'''
+}
+int main(void) {
+    assert(finish(0, 1) == 1 && stop_run && mask == ((1<<2) | (1<<3)));
+    assert(finish(1, 0) == 1 && !in_xnu);
+    mask = stop_run = 0;
+    assert(finish(1, 0) == 0 && in_xnu && !mask);
+}''')
+
+
 class HostedFrames(unittest.TestCase):
     def test_alias_lifetime_and_write_protection(self):
         patch = next(PATCHES.glob('0023-*.patch')).read_text()

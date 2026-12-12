@@ -720,6 +720,10 @@ static long __nocfi xnu_hook_body(unsigned long call, unsigned long a1, unsigned
 		logkv("xnu: XNU enters user space (EL0); user pc", a1);
 		return 0;
 	}
+	if (call == LINUX64_CALL_HALT) {
+		logs(a1 ? "xnu: guest requested restart, run ended" : "xnu: guest halted, run ended");
+		return 1;
+	}
 	if (call == LINUX64_CALL_PANIC) {
 		char m[500]; const char *f = (const char *)a1; unsigned i = 0;
 		while (f && f[i] && i < sizeof(m) - 1) { m[i] = f[i]; i++; }
