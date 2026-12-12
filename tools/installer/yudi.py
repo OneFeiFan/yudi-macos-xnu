@@ -661,6 +661,36 @@ def start(dev, path, record):
     save(path, record, 'started')
 
 
+def report_selection(dev, record):
+    """Read the button's default without selecting, launching or stopping a guest."""
+    live = target(record).rsplit('/', 1)[-1]
+    cfg = f'{ROOT}/active.conf'
+    try:
+        data = dev.shell(f'if test -e {ROOT}/.upgrade-pending; then echo pending; '
+                         f'elif test -L {cfg}; then echo invalid; '
+                         f'elif test -f {cfg}; then cat {cfg}; '
+                         f'elif test ! -e {cfg}; then echo none; else echo invalid; fi', True)
+    except (OSError, subprocess.CalledProcessError, UnicodeDecodeError):
+        data = 'invalid'
+    if data == 'pending':
+        print(f'YUDI_SELECTION pending live={live}. Finish or roll back the upgrade first.')
+        return
+    match = re.fullmatch(r'revision=([A-Za-z0-9_-][A-Za-z0-9_.-]*)\nlauncher_sha256=([a-f0-9]{64})', data)
+    if not match and data != 'none':
+        print(f'YUDI_SELECTION unknown live={live}. Check the module configuration before using Action.')
+        return
+    selected = match[1] if match else 'none'
+    if match and selected == live:
+        if match[2] == record['launcher']:
+            print(f'YUDI_SELECTION match live={live} default={selected}')
+        else:
+            print(f'YUDI_SELECTION unknown live={live}. Launcher digest mismatch. Check active.conf before using Action.')
+        return
+    print(f'YUDI_SELECTION {"different" if match else "unset"} live={live} default={selected}')
+    print('The module Action does not point to this runtime. After checking Finder, shut down macOS, '
+          'enable the module and use select --confirmed-desktop with the same kit and --state.')
+
+
 def status(dev, record, wait=False):
     tag = record.get('tag', '')
     need(re.fullmatch('zero-diag-installer-[0-9a-f]{16}', tag), 'No recorded launch')
@@ -670,19 +700,21 @@ def status(dev, record, wait=False):
                           f'tail -n 1 {base}.frames.csv 2>/dev/null || true; '
                           f'tail -n 1 {base}.bridge.log 2>/dev/null || true', True).splitlines()
         if len(lines) == 2 and shared(*lines):
-            if record.get('upgrade'):
-                # A stale log from an older launch on the same disk is insufficient.
-                dev.shell(f'test "$(cat /sys/module/firmware_class/parameters/path)" = {target(record)}/firmware; '
-                          f'pid=$(cat {base}.insmod.pid); case "$pid" in ""|*[!0-9]*) exit 1;; esac; '
-                          f'test "$(cut -d " " -f22 /proc/$pid/stat)" = "$(cat {base}.insmod.starttime)"; '
-                          f'tr "\\000" "\\n" </proc/$pid/cmdline | grep -Fxq {target(record)}/modules/xnu.ko', True)
+            # A stale log from an older launch on the same disk is insufficient.
+            dev.shell(f'test "$(cat /sys/module/firmware_class/parameters/path)" = {target(record)}/firmware; '
+                      f'pid=$(cat {base}.insmod.pid); case "$pid" in ""|*[!0-9]*) exit 1;; esac; '
+                      f'test "$(cut -d " " -f22 /proc/$pid/stat)" = "$(cat {base}.insmod.starttime)"; '
+                      f'tr "\\000" "\\n" </proc/$pid/cmdline | grep -Fxq {target(record)}/modules/xnu.ko', True)
             print('YUDI_SHARED_FRAME', *lines)
             if record.get('dns'):
                 ready = dev.shell(f'if grep -q YUDI_NET_READY {base}.net.log && '
                                   f'kill -0 "$(cat {base}.net.pid)" 2>/dev/null; then echo ready; fi', True)
                 need(ready == 'ready', f'Network worker is not ready. Inspect {base}.net.log')
                 print('Network worker started. Internet connectivity has not been tested.')
-            print('Confirm a usable Finder desktop before selecting this version.')
+            if record.get('upgrade'):
+                print('Confirm a usable Finder desktop before selecting this version.')
+            else:
+                report_selection(dev, record)
             return
         if wait:
             time.sleep(2)
@@ -744,7 +776,7 @@ def add_module(dev, update=False):
                            'if test -f "$f"; then sha256sum "$f"; else echo missing; fi; done', True)
         hashes = [line.split()[0] for line in actual.splitlines()]
         if hashes == expected:
-            print('Matching launcher and WebUI already present.')
+            print('Matching launcher and WebUI already present. The default work disk is unchanged.')
             return
         need(update, 'Module differs. Use module-update explicitly or update in the manager.')
         need(hashes[:3] == ['d2cfce0d59921d6740ef2ee808ffb0ec977c461f064a86fc52c9990e966e4c48',
@@ -763,7 +795,7 @@ def add_module(dev, update=False):
     dev.push(package, out)
     print(dev.shell(f'test "$(sha256sum {out} | cut -d " " -f1)" = {sha(package)}; '
                     f'{command} {out}; rm {out}', True))
-    print(manager, 'module submitted. Reboot Android when ready; no automatic reboot.')
+    print(manager, 'module submitted. The default work disk is unchanged. Reboot Android when ready.')
 
 
 def main():

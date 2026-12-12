@@ -1,5 +1,6 @@
 """Local-only tests of the Actions installer and the Android selection transaction."""
 import gzip
+import io
 import importlib.util
 import zipfile
 import hashlib
@@ -179,6 +180,59 @@ class Installer(unittest.TestCase):
         self.assertFalse(yudi.shared(frame, line.replace('snapshot=0', 'snapshot=1')))
         self.assertFalse(yudi.shared(frame[:-1] + '1', line))
         self.assertFalse(yudi.shared(frame.replace('shared', 'raw'), line))
+
+    def test_button_selection_is_read_only_and_compares_the_full_digest(self):
+        record = {'launcher': 'a'*64}
+        live = 'kit-' + 'a'*16
+        cfg = self.root/'active.conf'
+        dev = Mock()
+        def shell(cmd, root):
+            self.assertTrue(root)
+            return subprocess.check_output(['sh', '-ec', cmd], text=True).strip()
+        dev.shell.side_effect = shell
+        def check(expected):
+            with patch('sys.stdout', new_callable=io.StringIO) as out:
+                yudi.report_selection(dev, record)
+            self.assertIn('YUDI_SELECTION ' + expected + ' live=' + live, out.getvalue())
+            self.assertEqual('select --confirmed-desktop' in out.getvalue(), expected in ('unset', 'different'))
+        with patch.object(yudi, 'ROOT', str(self.root)):
+            check('unset')
+            self.assertFalse(cfg.exists())
+            for rev, digest, expected in [('ports-legacy', 'b'*64, 'different'),
+                                          (live, 'a'*63+'b', 'unknown'),
+                                          (live, 'a'*64, 'match')]:
+                original = f'revision={rev}\nlauncher_sha256={digest}\n'
+                cfg.write_text(original)
+                check(expected)
+                self.assertEqual(cfg.read_text(), original)
+            cfg.write_text('revision=broken\n')
+            check('unknown')
+            (self.root/'.upgrade-pending').mkdir()
+            check('pending')
+        dev.helper.assert_not_called()
+
+    def test_shared_frame_is_bound_to_live_session_before_reporting_selection(self):
+        frame = '42,3,shared,1,0\nsource=shared snapshot=0 host_uploads=0 presented=3'
+        record = dict(launcher='a'*64, tag='zero-diag-installer-'+'b'*16,
+                      dir='/data/local/tmp/yudi-kit-'+'c'*20)
+        dev = Mock()
+        with patch.object(yudi, 'report_selection') as selection, patch('sys.stdout', new_callable=io.StringIO) as out:
+            dev.shell.side_effect = [frame, subprocess.CalledProcessError(1, 'stale session')]
+            with self.assertRaises(subprocess.CalledProcessError):
+                yudi.status(dev, record)
+            selection.assert_not_called()
+            self.assertNotIn('YUDI_SHARED_FRAME', out.getvalue())
+            check = dev.shell.call_args.args[0]
+            self.assertIn(yudi.target(record)+'/firmware', check)
+            self.assertIn(record['tag']+'.insmod.starttime', check)
+            self.assertIn(yudi.target(record)+'/modules/xnu.ko', check)
+            dev.shell.side_effect = [frame, '']
+            yudi.status(dev, record)
+            selection.assert_called_once_with(dev, record)
+            selection.reset_mock()
+            dev.shell.side_effect = [frame, '']
+            yudi.status(dev, dict(record, upgrade=True))
+            selection.assert_not_called()
 
     def test_resume_after_lost_ack_discards_only_unconfirmed_tail(self):
         dev = Mock()
