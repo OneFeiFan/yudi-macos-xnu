@@ -6,7 +6,7 @@
 
 2026 年 12 月 12 日，测试平板使用已安装的 Android FKI 内核（`Image` 摘要前缀 `958a83d6`）和冷备份恢复的工作盘，完成 Safari、多窗口、4K 视频和锁屏解锁测试。采集到的 2,532 个呈现帧均使用共享单拷贝。锁屏、解锁和关闭 Finder 时各有一次 Core Animation 等待超时，随后画面继续更新。
 
-> **首次安装先核对 Android 内核。** 旧预发布 `pre.1` 缺少必需接口。重编版 `46dc5ca9` 已通过离线接口检查，尚未刷入平板。下面的截图来自实机版 `958a83d6`。[比较两个版本并检查安装条件](docs/KERNEL.md#如何选择内核)
+> **首次安装先核对 Android 内核。** [下载 FKI 预发布 pre.2](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases/tag/yudi-fki-5.10.272-pre.2)。该版内核 `46dc5ca9` 已通过离线接口检查，尚未实机启动。已有兼容内核的设备可以继续使用原版。下面的截图来自实机版 `958a83d6`。[比较两个版本并检查安装条件](docs/KERNEL.md#如何选择内核)
 
 [![解锁后回到 macOS 桌面，屏幕两侧为 Anland 触控按键](docs/images/yudi-20261212/desktop.png)](docs/images/yudi-20261212/desktop.png)
 

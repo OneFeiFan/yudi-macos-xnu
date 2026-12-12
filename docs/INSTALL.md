@@ -2,7 +2,7 @@
 
 本指南只适用于小米 Pad 6 Max 14（`yudi`）。先检查 Android 内核，再下载 macOS 系统盘。已在兼容内核上用冷备份恢复到桌面，从全新 Tart 盘首次启动仍待验证。[实机测试范围](DEVICE-20261212.md#独立工作盘组合压力测试)
 
-> **先看[内核对照表](KERNEL.md#如何选择内核)。** 早期 `pre.1` 无法加载当前驱动。重编版 `46dc5ca9` 只完成离线检查。本页的实机图来自已运行的 `958a83d6`。
+> **先看[内核对照表](KERNEL.md#如何选择内核)。** [FKI 预发布 pre.2](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases/tag/yudi-fki-5.10.272-pre.2)（内核 `46dc5ca9`）已提供磁盘同步接口，只完成离线检查。早期 `pre.1` 已撤下。本页的实机图来自已运行的 `958a83d6`。
 
 ## 设备和空间
 
