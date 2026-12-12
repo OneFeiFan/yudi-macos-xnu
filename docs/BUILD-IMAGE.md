@@ -1,5 +1,7 @@
 # 在电脑上生成 macOS 27.2 基础盘
 
+已有冷备份时请跳过本页。使用 [Actions 安装包和备份恢复步骤](DEVICE-KIT.md)，不会拉取 Tart 镜像层。
+
 原始镜像是 Cirrus Labs 发布的公开 Tart 镜像 `ghcr.io/cirruslabs/macos-golden-gate-vanilla:27.2`，对应 macOS 构建号 `26B123`。它在上游以 OCI 镜像层提供。Linux 或 WSL2 可直接按下面的步骤下载固定的 66 层，再把它们转换成 `disk.raw`。 [上游镜像下载页](https://github.com/cirruslabs/macos-image-templates/pkgs/container/macos-golden-gate-vanilla)
 
 ## 1. 准备构建环境
@@ -9,7 +11,7 @@
 ```sh
 sudo apt update
 sudo apt install git build-essential gdisk liblz4-dev python3-venv
-git clone https://github.com/OneFeiFan/yudi-macos-xnu.git
+git clone --branch codex/yudi-upstream-20261212 https://github.com/OneFeiFan/yudi-macos-xnu.git
 cd yudi-macos-xnu
 python3 -m venv .venv
 . .venv/bin/activate

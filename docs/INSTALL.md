@@ -1,5 +1,7 @@
 # 在小米 Pad 6 Max 上安装与启动
 
+**当前候选的首选入口**是 [GitHub Actions 安装包](DEVICE-KIT.md)。先阅读本页的机型、容量、内核和备份要求。下载完整安装包后，按包内 README 绑定独立工作盘。下方分组件表和独立宿主归档适合排障，单独解压宿主归档不能启动新设备。
+
 这份手册适用于设备代号 `yudi` 的小米 Pad 6 Max 14。先准备平板需要的 Android 内核，再准备 macOS 工作盘和启动包，最后安装 Anland 和 Magisk 入口。
 
 | 位置 | 需要准备 |
@@ -19,7 +21,7 @@
 | 文件 | 公开来源或生成方式 | 设备目标 |
 | --- | --- | --- |
 | Android FKI `boot.img` | `gki-kernel-5.10-xiaomi-pad6max` 的匹配固件预发布，见 [内核教程](KERNEL.md) | 对应 boot 槽 |
-| `yudi_dma16.ko`、`yudi_scanout.ko`、`xnu.ko` | [`tools/build-kmods.sh`](../tools/build-kmods.sh) | 私有设备 runtime 目录，按 DMA16、scanout、writer 顺序加载 |
+| `yudi_dma16.ko`、`yudi_scanout.ko`、`xnu.ko` | 安装包的 `modules/` 或 Actions 的 `Build yudi FKI modules` | 安装包的私有运行目录，按 DMA16、scanout、XNU 的顺序加载 |
 | `yudi-host-display-linux-arm64.tar.gz` | `Build yudi host display stack` 的 `yudi-host-display-linux-arm64` artifact | ARM64 Debian chroot 内同一个版本目录 |
 | `yudi-host-runtime-linux-arm64.tar.gz` | `Build yudi host display stack` 的 `yudi-host-runtime-linux-arm64` artifact | `/data/adb/yudi-macos/releases/<revision>/`（自包含运行包：`bin/`、`lib/`、`share/`，不依赖 chroot） |
 | `XnuCpuMetal-arm64e.bundle.tar.gz` 和 `SHA256SUMS` | `Build yudi Metal guest bundle (arm64e)` 的 `yudi-guest-metal-arm64e` artifact | 访客 `/Library/GPUBundles/XnuCpuMetal.bundle`，步骤见[访客 bundle 安装](INSTALL-GUEST-BUNDLE.md) |

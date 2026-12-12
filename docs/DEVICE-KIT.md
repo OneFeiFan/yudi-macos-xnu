@@ -1,15 +1,84 @@
-# yudi 设备组件包
+# 从 GitHub Actions 取得 yudi 安装包
 
-打开 GitHub Actions 中的 **Build yudi device kit**，选定成功的提交，下载 **yudi-device-kit** 并解压。无需在电脑安装 Rust、Android NDK、Xcode 或编译图形组件。候选工作流只在对应分支上构建。在自己的复刻仓库中启用 Actions，选含该工作流的分支为默认分支后即可手动运行。
+只适用于小米 Pad 6 Max 14（yudi）。先核对[设备、解锁风险和空间要求](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/INSTALL.md)。主机用 Linux 或 WSL2、更新过的 Python 3.10 以上版本和 adb。以下命令在 Bash 下执行，不需要克隆仓库、编译驱动或安装 Xcode、NDK、Rust。
 
-在解压根目录用 Linux 或 WSL 执行 `sha256sum -c SHA256SUMS`。保存 `SOURCE-REVISION` 和 `BUILD-URL` 以便复现。同一目录只解一个版本。
+## 1. 只下载一个包
 
-| 路径 | 用途 |
+登录 GitHub，在 [Actions](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/install-kit.yml) 打开 **Build yudi installation kit** 的成功记录，在底部 Artifacts 下载 **yudi-install-kit**。解压到空目录，在解压根目录执行以下命令。把本机输入、输出和备份放在包外。
+
+```bash
+sha256sum -c SHA256SUMS
+python3 -B prepare.py --check
+cat REVISIONS.json
+```
+
+| 目录 | Actions 提供的内容 |
 | --- | --- |
-| host/yudi-host-runtime-linux-arm64.tar.gz | Android 侧 glibc 运行时、渲染器、桥和启动模板 |
-| guest/release/ | 与 arm64e Metal 插件配套的离线载荷、校验清单和安装工具 |
-| guest/XnuCpuMetal-arm64e.bundle.tar.gz | 上述载荷内插件的独立归档，排障用，无需再安装一次 |
-| components/ | Magisk 手动入口和 Anland 守护进程 |
-| anland/ | 未签名 APK，已有兼容客户端时保留原应用。首次安装须由使用者签名并保管更新密钥 |
+| modules | 配套 FKI 源码编出的 xnu、yudi_dma16、yudi_scanout 和接口版本清单 |
+| kernel | arm64e XNU 内核、8 个编译好的驱动、离线装配与校验工具 |
+| host | 自带运行库的渲染器、显示桥和共享传输组件 |
+| guest/release | Metal、M2V、Vulkan loader、Turnip 的配套载荷和访客安装事务 |
+| components | Magisk 手动启动模块、Anland 守护进程 |
+| anland | 未签名 APK。已有兼容客户端可保留，首次安装使用自己的长期签名密钥 |
 
-本包不含 macOS 系统盘、个人密钥、Android boot、内核模块或访客 KC。单独下载本包还不能在空白设备启动。仅适用于 yudi 配套环境。不要直接运行归档里的历史启动模板或将示例盘路径用作自己的目标。安装前另建工作盘，保留原盘与配置。
+单独的 `yudi-device-kit` 只是图形和应用子包，缺少两个内核任务的产物。复刻仓库时将含本工作流的分支设为默认分支并启用 Actions。选择 **Run workflow** 后六个构建任务使用同一提交，任一必需任务失败都不会发布安装包。首个候选通过 `INPUTS.json` 记录的三份同仓库归档合包，固定每份的构建号、源码提交和 ZIP 摘要。后续手动构建不依赖这些临时归档。不要把不同构建的清单和动态库混用。
+
+## 2. 准备设备与独立工作盘
+
+[Android 内核要求](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/KERNEL.md)包含设备固件和备份步骤。Android boot 不在本包内。必须匹配 5.10.272 FKI 并导出 fki_file_sync，单看版本号不足以判断兼容性。既有预发布 boot 没有这个接口时应停下，不要强制加载模块。已运行的环境先保留原盘、工作盘、配套 keystore、整个 release 和 active.conf。
+
+已有 zstd 冷备份时完全跳过 Tart 下载。确保电脑和设备各自都有足够容纳新工作盘的空闲空间。下例备份的原始大小为 50,000,000,000 字节。对应的两个摘要从制作备份时的记录取得。若已经有验证过的独立 raw 副本，从传输步骤开始。
+
+```bash
+set -euo pipefail
+umask 077
+: "${ARCHIVE:?}" "${ZST_SHA256:?}" "${RAW_SHA256:?}" "${ANDROID_SERIAL:?}"
+printf '%s  %s\n' "$ZST_SHA256" "$ARCHIVE" | sha256sum -c -
+work=$(mktemp -d ../yudi-work.XXXXXXXX)
+zstd -dc --long=31 "$ARCHIVE" >"$work/disk.partial"
+printf '%s  %s\n' "$RAW_SHA256" "$work/disk.partial" | sha256sum -c -
+mv "$work/disk.partial" "$work/disk.img"
+```
+
+在同一终端执行。选一个还不存在的设备目录，不要使用原盘、硬链接或软链接。ADB 同时连接多台设备时始终指定序列号。
+
+```bash
+dev=(adb -s "$ANDROID_SERIAL")
+dir=/data/local/tmp/yudi-work-01
+disk=$dir/work.img
+"${dev[@]}" shell "umask 077 && mkdir $dir"
+"${dev[@]}" push "$work/disk.img" "$disk.partial"
+test "$("${dev[@]}" shell "sha256sum $disk.partial" | cut -d' ' -f1)" = "$RAW_SHA256"
+"${dev[@]}" shell "chmod 600 $disk.partial && mv -n $disk.partial $disk"
+read -r inode bytes < <("${dev[@]}" shell "stat -c '%i %s' $disk" | tr -d '\r')
+```
+
+## 3. 装配与绑定
+
+使用自己合法取得的 macOS 27.2 26B123 vma2 原始、已解包的 KernelCache。已有缓存时检查 `kernel/kernel.json` 的 stock_sha256 即可，缺少时见 [DroidVM 的输入说明](https://github.com/Droid-VM/macOS-DroidVM/tree/524d27bf57ae92375aa39e3a81e11727c08973ff)。只需要此成员。系统盘本身无法替代它。装配工具只会生成新文件，校验 8 个驱动、原厂代码度量和云端 KC 摘要。使用已经为本次访客版本准备好的开发环境文件 `trustcache.bin` 与 `trustcache-manifest.json`，放入空的私有固件目录。固件与应用签名材料均不随公共包分发。
+
+```bash
+: "${STOCK_KC:?}" "${FW_DIR:?}" "${ROOT_UUID:?}" "${BOOT_UUID:?}"
+python3 -B kernel/assemble-kernel.py "$STOCK_KC" "$FW_DIR/kc.bin"
+python3 -B prepare.py --firmware "$FW_DIR" --disk "$disk" \
+  --disk-inode "$inode" --disk-bytes "$bytes" \
+  --root-uuid "$ROOT_UUID" --boot-uuid "$BOOT_UUID" \
+  --consumer com.anland.consumer --output "$work/prepared"
+```
+
+卷 UUID 取自自己这份盘的制作记录。Preboot 和 Boot 不同的盘另传 `--preboot-uuid`。已装早期客户端时可选 `--consumer com.anland.consumer.yudisafefence`。工作盘重新复制后需要按新的 inode 绑定。文件不匹配请核对对应的构建号，勿手工改校验值。
+
+## 4. 暂存，保留现有启动选择
+
+```bash
+rev=$(sed -n 's/^revision=//p' "$work/prepared/candidate.conf")
+sha=$(sed -n 's/^launcher_sha256=//p' "$work/prepared/candidate.conf")
+archive=$work/prepared/$rev.tar.gz
+digest=$(sha256sum "$archive" | cut -d' ' -f1)
+"${dev[@]}" push "$archive" stage-kit.sh "$dir/"
+"${dev[@]}" shell "su -c 'sh $dir/stage-kit.sh $dir $sha $digest'"
+```
+
+看到 `YUDI_KIT_STAGED` 表示已将独立目录放在平板上。该步骤不会开机、刷 boot、覆盖工作盘或改 active.conf。新工作盘还需在访客安装环境执行当前载荷的安装事务。只在该盘已经安装本包插件、原访客已安全停止、配套模块未被旧会话占用后，才用 `su -c 'sh /data/adb/yudi-macos/releases/实际版本/start.sh'` 启动。查看该目录 `run/state/visible-ab/` 中的启动和帧日志，确认桌面可交互且持续呈现共享帧。网络默认关闭。
+
+首次手动启动通过后再按 [Magisk 说明](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/yudi-upstream-20261212/docs/MAGISK.md) 选择 candidate.conf 对应的版本。原配置和原盘要配套保留。当前工作流不含系统盘、Android 厂商启动镜像、个人密钥或访客私有固件。尚未验证一台完全空白的设备能从本包自动完成首次安装。

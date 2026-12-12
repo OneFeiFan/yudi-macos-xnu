@@ -1,10 +1,7 @@
 name: Build yudi device kit
 on:
+  workflow_call:
   workflow_dispatch:
-  push:
-    branches: [codex/yudi-upstream-20261212]
-    paths:
-      - '.github/workflows/device-kit.yml'
 permissions:
   contents: read
 jobs:
