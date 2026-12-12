@@ -404,6 +404,81 @@ class Installer(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'mismatch'):
                 kernel_release.download(self.root)
 
+    def test_launcher_update_requires_an_intact_known_module(self):
+        kit = self.root/'components'
+        kit.mkdir()
+        with zipfile.ZipFile(kit/'yudi-macos-magisk.zip', 'w') as z:
+            for name in yudi.MODULE_FILES:
+                z.write(ROOT/'magisk'/name, name)
+        # SHA-256 values from the 0.2.0-alpha.1 release, in MODULE_FILES order.
+        previous = [
+            '0e669f052a80d28fa22dbe0d51a149c64cba6cce4ad90efa3d095d718a48a572',
+            '0f8e772b6daa1e821506e0e0fa70d1c3f40445024e15bcc2b8c55f1c1e37c416',
+            '51cfd5b8f3cba61478579e9c3a953ecaa281b29fd9bcf4fd2eb9c1ce10703037',
+            'eadc206e956a3ab54d6d91679c871292f9e8dd2b131f18e51c86d7e0c4fa98ee',
+            '0f3e362ed5c154853b9df238247d9b2006408d644f1b9218570034ffe684deb4',
+            '24f4185f94e075f634c0c2ba782f0f03b9c052447e3be4c0e61b626411422409',
+            '66391473ec2b482841d7404f874c3ef8c4ee60ff2e54d3a445ec0463bb298a6e',
+            '6973341fc77a3b69cdff0cc816676a6d70d3c977046a6901bc880645ec9c42f5',
+        ]
+        def installed(rows):
+            dev = Mock()
+            dev.shell.side_effect = ['yes', '\n'.join(rows), 'kernelsu', '', 'installed']
+            return dev
+        current = [yudi.sha(ROOT/'magisk'/n) for n in yudi.MODULE_FILES]
+        with patch.object(yudi, 'KIT', self.root), patch('sys.stdout', new_callable=io.StringIO):
+            dev = installed(previous)
+            with self.assertRaisesRegex(ValueError, 'module-update'):
+                yudi.add_module(dev)
+            dev.push.assert_not_called()
+            dev = installed(previous)
+            yudi.add_module(dev, update=True)
+            dev.push.assert_called_once()
+            self.assertIn('ksud module install', dev.shell.call_args.args[0])
+            dev = installed(current)
+            yudi.add_module(dev, update=True)
+            dev.push.assert_not_called()
+            for i in range(len(previous)):
+                edited = previous.copy()
+                edited[i] = 'f'*64
+                dev = installed(edited)
+                with self.assertRaisesRegex(ValueError, 'Unrecognized module'):
+                    yudi.add_module(dev, update=True)
+                dev.push.assert_not_called()
+
+    def test_button_skips_direct_context_and_requires_group_readback(self):
+        # Exercise the real launch gate with a harmless payload and fake cgroup files.
+        r = self.root
+        release = r/'releases'/'fixture'
+        release.mkdir(mode=0o700, parents=True)
+        launcher = release/'start.sh'
+        launcher.write_text('echo launched\n')
+        launcher.chmod(0o600)
+        cfg = r/'active.conf'
+        cfg.write_text(f'revision=fixture\nlauncher_sha256={yudi.sha(launcher)}\n')
+        cfg.chmod(0o600)
+        script = (ROOT/'magisk/launch.sh').read_text()
+        script = script.replace('/data/adb/yudi-macos', str(r)).replace('/sys/module/xnu', str(r/'busy'))
+        script = script.replace('[ "$owner" = 0 ]', f'[ "$owner" = {os.getuid()} ]')
+        script = script.replace('/system/bin/sh', '/bin/sh').replace('/system/bin/setsid', '/bin/false')
+        script = script.replace('/proc/$$/cgroup', str(r/'groups'))
+        script = script.replace('/dev/cpuset/tasks', str(r/'cpuset')).replace('/dev/cpuctl/system/tasks', str(r/'cpu'))
+        self.assertNotIn('/dev/cpu', script)
+        def start(groups):
+            (r/'groups').write_text(groups)
+            return subprocess.run(['sh','-s','--','--start',str(r)], input=script, text=True, capture_output=True)
+        result = start('3:cpu,cpuacct:/system\n2:cpuset:/\n')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('launched', result.stdout)
+        self.assertFalse((r/'cpuset').exists())
+        self.assertFalse((r/'cpu').exists())
+        result = start('3:cpu,cpuacct:/top-app\n2:cpuset:/top-app/other\n')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('launched', result.stdout)
+        self.assertIn('did not take effect', result.stderr)
+        self.assertEqual((r/'cpuset').read_text(), (r/'cpu').read_text())
+        self.assertTrue((r/'cpu').read_text().strip().isdigit())
+
     def test_magisk_switch_restore_and_reject_tamper(self):
         r = self.root/'runtime'
         r.mkdir(mode=0o700)

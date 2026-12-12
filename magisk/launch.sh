@@ -74,5 +74,33 @@ if [ "$mode" = --start ]; then
         printf 'The macOS runtime is already loaded.\n'
         exit 0
     fi
-    exec /system/bin/sh "$launcher"
+    # action.sh execs this private shell. Only move this task, before the
+    # signed launcher forks the host, the module loader and their workers.
+    read_groups() {
+        cpu_group=
+        cpuset_group=
+        while IFS=: read -r _ controllers group; do
+            case ",$controllers," in
+                *,cpu,*) cpu_group=$group ;;
+                *,cpuset,*) cpuset_group=$group ;;
+            esac
+        done < "/proc/$$/cgroup"
+    }
+    read_groups
+    set -- /system/bin/sh "$launcher"
+    if [ "$cpu_group" != /system ] || [ "$cpuset_group" != / ]; then
+        # KernelSU manager actions inherit the app's scheduler groups.
+        # Do not start XNU with a partial or unverified handoff.
+        [ -n "$cpuset_group" ] && [ -n "$cpu_group" ] &&
+            [ -x /system/bin/setsid ] || fail "Missing yudi CPU groups or setsid."
+        printf '%s\n' "$$" > /dev/cpuset/tasks || fail "Cannot join the host cpuset."
+        printf '%s\n' "$$" > /dev/cpuctl/system/tasks || fail "Cannot join the host CPU group."
+        read_groups
+        [ "$cpu_group" = /system ] && [ "$cpuset_group" = / ] ||
+            fail "Host CPU groups did not take effect."
+        # A manager action may have no process group or session. Preserve
+        # the launcher's exit status without tying its workers to the UI.
+        set -- /system/bin/setsid -w "$@"
+    fi
+    exec "$@"
 fi
