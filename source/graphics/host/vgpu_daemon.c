@@ -108,7 +108,7 @@ static int verify_fki_pages;
 static bool use_system_page_heads;
 enum { HOST_PAGE_SIZE = 4096, GUEST_PAGE_SIZE = 16384 };
 static int socket_mode;
-static uint8_t *msg, *rep;
+static uint8_t *msg;
 static uint32_t msg_cap;
 static int pressure_fd = -1;
 static uint32_t pressure_epoch;
@@ -690,25 +690,26 @@ static int do_unmap(uint32_t client, struct xnudrm_hdr *h)
 
 /* ---- message dispatch ---- */
 
-/* Returns 0; fills rep header and reply payload length. */
-static int serve(uint8_t *in, size_t inlen, uint8_t *out, size_t *outlen, int *out_fd)
+/* Both transports finish sending the reply before receiving another frame.
+ * Keep the sequence in place. IOCTL uses identical request and reply layouts,
+ * and MAP can expand a header-only request into the full receive allocation.
+ */
+static size_t serve(uint8_t *frame, size_t inlen, int *out_fd)
 {
-	struct xnudrm_hdr *h = (void *)(in + 8), *rh = (void *)(out + 8);
-	uint8_t *pl = payload_of(in), *rpl = payload_of(out);
+	struct xnudrm_hdr *h = (void *)(frame + 8);
+	const size_t base = 8 + sizeof(*h);
+	uint8_t *pl = payload_of(frame);
 	uint32_t plen = 0;
 	int st = 0;
 
 	*out_fd = -1;
-	memcpy(out, in, 8);
-	if (inlen < 8 + sizeof(*h) || h->magic != XNUDRM_MAGIC ||
-	    h->payload_len > inlen - 8 - sizeof(*h)) {
-		*rh = (struct xnudrm_hdr){ .magic = XNUDRM_MAGIC, .status = -EINVAL };
-		*outlen = 8 + sizeof(*rh);
-		return 0;
+	if (inlen < base || h->magic != XNUDRM_MAGIC || h->payload_len > inlen - base) {
+		if (inlen < 8)
+			memset(frame, 0, 8);
+		*h = (struct xnudrm_hdr){ .magic = XNUDRM_MAGIC, .status = -EINVAL };
+		return base;
 	}
-	*rh = *h;
-	rh->pad = 0;
-	rh->payload_len = 0;
+	h->pad = 0;
 
 	switch (h->op) {
 	case YUDI_SURFACE_PROBE_OP:
@@ -729,7 +730,7 @@ static int serve(uint8_t *in, size_t inlen, uint8_t *out, size_t *outlen, int *o
 		clients[c].used = 1;
 		clients[c].alias_pages = !socket_mode && verify_fki_pages &&
 		    h->arg1 == XNUDRM_OPEN_ALIAS_16K && virgl_renderer_yudi_enable_alias_pages;
-		rh->client = c;
+		h->client = c;
 		if (verbose)
 			fprintf(stderr, "open: client %d\n", c);
 		break;
@@ -743,29 +744,28 @@ static int serve(uint8_t *in, size_t inlen, uint8_t *out, size_t *outlen, int *o
 			st = -EBADF;
 			break;
 		}
-		memcpy(rpl, pl, h->payload_len);
-		st = do_ioctl(h->client, (uint32_t)h->arg0, rpl, h->payload_len);
+		st = do_ioctl(h->client, (uint32_t)h->arg0, pl, h->payload_len);
 		/* Publish pressure while a cooperative allocation is waiting so
 		 * the guest can release pages before it sends the next request.
 		 */
 		if (h->arg0 == DRM_COMMAND_BASE + DRM_VIRTGPU_RESOURCE_CREATE_BLOB &&
 		    (st == 0 || st == -ENOMEM || st == -EAGAIN)) {
-			rh->pad = allocation_pressure_hint();
-			if (verbose > 1 && st == -EAGAIN && rh->pad)
-				fprintf(stderr, "YUDI_BLOB_PRESSURE_WAIT epoch=%u\n", rh->pad);
+			h->pad = allocation_pressure_hint();
+			if (verbose > 1 && st == -EAGAIN && h->pad)
+				fprintf(stderr, "YUDI_BLOB_PRESSURE_WAIT epoch=%u\n", h->pad);
 		}
 		plen = h->payload_len;
-		if (verbose > 1)
+		if (verbose > 2 || (verbose > 1 && st))
 			fprintf(stderr, "ioctl %#x: %d\n", (unsigned)h->arg0, st);
 		break;
 	case XNUDRM_MAP: {
 		uint64_t seq;
-		memcpy(&seq, in, sizeof(seq));
+		memcpy(&seq, frame, sizeof(seq));
 		if (h->client >= MAX_CLIENTS || !clients[h->client].used) {
 			st = -EBADF;
 			break;
 		}
-		st = do_map(seq, h->client, rh, rpl, &plen, out_fd);
+		st = do_map(seq, h->client, h, pl, &plen, out_fd);
 		if (st == 0 && *out_fd >= 0)
 			plen = 0;
 		break;
@@ -807,10 +807,9 @@ static int serve(uint8_t *in, size_t inlen, uint8_t *out, size_t *outlen, int *o
 	default:
 		st = -ENOSYS;
 	}
-	rh->status = st;
-	rh->payload_len = st == 0 || h->op == XNUDRM_IOCTL ? plen : 0;
-	*outlen = 8 + sizeof(*rh) + rh->payload_len;
-	return 0;
+	h->status = st;
+	h->payload_len = st == 0 || h->op == XNUDRM_IOCTL ? plen : 0;
+	return base + h->payload_len;
 }
 
 /* ---- socket transport (Linux test harness) ---- */
@@ -936,8 +935,8 @@ static int run_socket(const char *path)
 				drop[i] = 1;
 				continue;
 			}
-			if (serve(msg, n, rep, &n, &out_fd) == 0)
-				send_frame(conns[i], rep, n, out_fd);
+			n = serve(msg, n, &out_fd);
+			send_frame(conns[i], msg, n, out_fd);
 			if (out_fd >= 0)
 				close(out_fd);
 		}
@@ -992,9 +991,9 @@ static int run_device(void)
 			perror("read");
 			return 1;
 		}
-		if (serve(msg, (size_t)n, rep, &rn, &out_fd) == 0)
-			if (write(hc, rep, rn) < 0 && errno != ESTALE)
-				perror("write");
+		rn = serve(msg, (size_t)n, &out_fd);
+		if (write(hc, msg, rn) < 0 && errno != ESTALE)
+			perror("write");
 		if (out_fd >= 0)
 			close(out_fd);
 	}
@@ -1015,12 +1014,12 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "--test-fki-pages"))
 			verify_fki_pages = 1;
 		else {
-			fprintf(stderr, "usage: %s (--socket PATH | --hostcall) [-v]\n", argv[0]);
+			fprintf(stderr, "usage: %s (--socket PATH | --hostcall) [-v|-vv|-vvv]\n", argv[0]);
 			return 2;
 		}
 	}
 	if (hostcall == (sock != NULL) || (hostcall && verify_fki_pages)) {
-		fprintf(stderr, "usage: %s (--socket PATH [--test-fki-pages] | --hostcall) [-v]\n", argv[0]);
+		fprintf(stderr, "usage: %s (--socket PATH [--test-fki-pages] | --hostcall) [-v|-vv|-vvv]\n", argv[0]);
 		return 2;
 	}
 	if (verify_fki_pages) {
@@ -1035,8 +1034,7 @@ int main(int argc, char **argv)
 		return 1;
 	msg_cap = 8 + sizeof(struct xnudrm_hdr) + XNUDRM_MAX_MSG;
 	msg = malloc(msg_cap);
-	rep = malloc(msg_cap);
-	if (!msg || !rep)
+	if (!msg)
 		return 1;
 	if (renderer_init())
 		return 1;

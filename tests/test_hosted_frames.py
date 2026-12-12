@@ -145,6 +145,80 @@ int main(void) {
 }
 ''')
 
+    def test_single_frame_dispatch(self):
+        host = (HOST / 'vgpu_daemon.c').read_text()
+        compile_run('c', r'''
+#include <assert.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#include "xnudrm_proto.h"
+enum { MAX_CLIENTS=4, MAX_FENCES=4, YUDI_SURFACE_PROBE_OP=32,
+       DRM_COMMAND_BASE=64, DRM_VIRTGPU_RESOURCE_CREATE_BLOB=1 };
+static struct { int used, alias_pages, completion_lost; } clients[MAX_CLIENTS];
+static struct fence { int used, terminal; uint32_t client; } fences[MAX_FENCES];
+static pthread_mutex_t fence_lk = PTHREAD_MUTEX_INITIALIZER;
+static int verbose, socket_mode, verify_fki_pages, virgl_renderer_yudi_enable_alias_pages;
+static uint8_t *expected;
+static int rc;
+#define probe_surface(h,pl) (-ENOTTY)
+#define verify_surface_close(c) ((void)0)
+#define drop_client(c) (0)
+#define do_unmap(c,h) (0)
+#define allocation_pressure_hint() (7)
+#define virgl_renderer_poll() ((void)0)
+#define virgl_renderer_yudi_context_faulted(c) (0)
+static int do_ioctl(unsigned c, unsigned cmd, uint8_t *pl, unsigned len) {
+    assert(c == 1 && cmd == 65 && pl == expected && len == 4 && pl[3] == 42);
+    pl[0] = 33;
+    return rc;
+}
+static int do_map(uint64_t seq, unsigned c, struct xnudrm_hdr *h, uint8_t *pl,
+                  uint32_t *len, int *fd) {
+    assert(c == 1 && seq == 789 && pl == expected);
+    h->arg0 = 5;
+    *len = 16;
+    memset(pl, 77, 16);
+    if (socket_mode) *fd = 9;
+    return rc;
+}
+''' + next(line for line in host.splitlines() if line.startswith('static uint8_t *payload_of(')) + '\n' +
+                    section(host, 'static size_t serve(', '/* ---- socket transport') + r'''
+int main(void) {
+    uint64_t buf[16] = {789};
+    uint8_t *frame = (void *)buf;
+    struct xnudrm_hdr *h = (void *)(frame + 8);
+    const size_t n = 8 + sizeof(*h);
+    int fd;
+    expected = frame + n;
+    *h = (struct xnudrm_hdr){.magic=XNUDRM_MAGIC, .op=XNUDRM_OPEN, .arg0=XNUDRM_VERSION};
+    assert(serve(frame, n, &fd) == n && h->client == 1 && !h->status);
+    h->op = XNUDRM_IOCTL;
+    h->arg0 = 65;
+    h->payload_len = 4;
+    expected[3] = 42;
+    for (int i = 0; i < 3; ++i) {
+        rc = ((int[]){0, -ENOMEM, -EAGAIN})[i];
+        assert(serve(frame, n+4, &fd) == n+4 && h->status == rc && fd == -1);
+        assert(h->pad == 7 && expected[0] == 33 && buf[0] == 789);
+    }
+    h->op = XNUDRM_MAP;
+    h->payload_len = 0;
+    rc = 0;
+    assert(serve(frame, n, &fd) == n+16 && !h->pad && expected[15] == 77);
+    assert(fd == -1 && h->arg0 == 5 && buf[0] == 789);
+    socket_mode = 1;
+    h->payload_len = 0;
+    assert(serve(frame, n, &fd) == n && fd == 9);
+    h->payload_len = 4;
+    assert(serve(frame, n+3, &fd) == n && fd == -1 && h->status == -EINVAL);
+    assert(buf[0] == 789 && !h->payload_len && !h->arg0);
+    assert(serve(frame, 3, &fd) == n && !buf[0] && h->status == -EINVAL);
+}
+''')
+
     def test_map_unmap_and_rollback(self):
         host = (HOST / 'vgpu_daemon.c').read_text()
         guest = (XNU / 'kexts/XnuDrm/XnuDrm.cpp').read_text()
