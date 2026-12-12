@@ -22,6 +22,9 @@ fi
 cp docs/DEVICE-KIT.md "$dest/README.md"
 cp tools/prepare-kit.py "$dest/prepare.py"
 cp tools/device-launch/stage-kit.sh "$dest/stage-kit.sh"
+cp tools/device-launch/install-kit-guest.sh "$dest/install-kit-guest.sh"
+sh -n "$dest/install-kit-guest.sh"
+sh -n "$dest/stage-kit.sh"
 cp tools/assemble-kernel.py "$dest/kernel/"
 # Render the installer from this revision, keeping the exact signed payload.
 python3 - "$dest/guest/release" <<'PY'

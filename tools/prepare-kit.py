@@ -20,6 +20,13 @@ def sha(path):
     return h.hexdigest()
 
 
+def android_owner(member):
+    # A WSL user's UID 1000 is Android's system account, not root.
+    member.uid = member.gid = 0
+    member.uname = member.gname = 'root'
+    return member
+
+
 def verify(directory):
     seen = set()
     for line in (directory / 'SHA256SUMS').read_text().splitlines():
@@ -114,7 +121,7 @@ def prepare(args):
         name = 'kit-' + digest[:16]
         args.output.mkdir(mode=0o700)
         with tarfile.open(args.output / (name + '.tar.gz'), 'x:gz') as archive:
-            archive.add(runtime, arcname='.')
+            archive.add(runtime, arcname='.', filter=android_owner)
         config = args.output / 'candidate.conf'
         config.write_text(f'revision={name}\nlauncher_sha256={digest}\n')
         config.chmod(0o600)

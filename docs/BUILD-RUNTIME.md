@@ -1,5 +1,7 @@
 # 从公开源码构建运行组件
 
+> **当前 Actions 候选**请先读[免编译安装包指南](DEVICE-KIT.md)。下文的早期构建记录可能引用专用路径、旧版固件和启动参数，请勿与当前安装包混用。以包内的启动模板、摘要及安装事务为准。
+
 ## 电脑端组件
 
 在 Linux 或 WSL2 上安装 `git`、`python3`、`make` 和 `gcc-aarch64-linux-gnu`。克隆仓库，在仓库根目录运行 `python3 tools/build.py components --output out`。Anland APK 由单独的工作流构建。[本次 APK 构建](https://github.com/OneFeiFan/yudi-macos-xnu/actions/runs/47672259937) · [APK 签名与安装](INSTALL.md#3-安装-anland-并接入-magisk)
