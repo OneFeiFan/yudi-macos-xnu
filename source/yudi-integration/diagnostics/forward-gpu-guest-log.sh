@@ -219,6 +219,53 @@ consume() {
     [ -r "$collector" ] || die "Cannot read collector: $collector"
     awk -v run="$id" '
 BEGIN { prefix = "fki: darwin console: YUDI_GUEST_LIVE " run " " }
+# Guest log forwarding can trail the kernel read. Keep bounded, independent
+# samples for each side. A slot collision can only lose evidence, never pair
+# unrelated surfaces. Use the guest tick intervals, not printk arrival order.
+function compare_sample(row, reading, stamp,   a,t,seed,n,k,shape,slot,fields_count,src,why) {
+    if (fault || !anchored || ended) return
+    fields_count = split(row,a," ")
+    if (fields_count != 10 && !(reading && fields_count == 11)) return
+    split(a[3],seed,"/")
+    n = reading ? 5 : 4
+    split(substr(a[n],3),t,"/")
+    if (t[1]+0 > t[2]+0 || length(a[n+1]) != 11) return
+    shape = a[n+3] " " a[n+4] " " a[n+5]
+    k = a[2] " " seed[1] " " shape
+    slot = (substr(a[2],5)+0) % 64
+    if (reading && fields_count == 11) {
+        split(substr(a[11],5),src,"/")
+        if (length(src[1]) != 8 || length(src[2]) != 8) return
+        if (seed[1] != ("seed=" seed[2])) why = "seed_changed"
+        else if (("fp=" src[1]) != ("fp=" src[2])) why = "source_changed"
+        else if (a[6] != ("fp=" src[1])) why = "slot_differs"
+        if (why) {
+            fault = 1
+            printf "guest-fault guest_console_printk=%s guest_event=scanout_sample_changed %s %s %s read_%s seed_after=%s %s boundary=%s\n", stamp,k,a[4],a[11],a[6],seed[2],a[5],why
+            fflush()
+            return
+        }
+    }
+    if (reading && seed[1] != ("seed=" seed[2])) return
+    if (reading) {
+        rk[slot]=k; begin[slot]=t[1]; rf[slot]=a[6]; serial[slot]=a[4]
+        boundary[slot] = fields_count == 11 ? "before_copy" : "unknown"
+    } else {
+        wk[slot]=k; publish[slot]=t[2]; wf[slot]=a[5]
+    }
+    if (rk[slot] != k || wk[slot] != k || publish[slot]+0 > begin[slot]+0) return
+    delete rk[slot]; delete wk[slot]
+    if (rf[slot] == wf[slot]) return
+    fault = 1
+    printf "guest-fault guest_console_printk=%s guest_event=scanout_sample_changed %s %s write_%s read_%s published=%s copy_begin=%s boundary=%s\n", stamp,k,serial[slot],wf[slot],rf[slot],publish[slot],begin[slot],boundary[slot]
+    fflush()
+}
+/^\[[[:space:]]*[0-9]+\.[0-9]+\][[:space:]]*fki: darwin console: YUDI_SCANOUT_READ sid=[0-9]+ seed=[0-9]+\/[0-9]+ serial=[0-9]+ t=[0-9]+\/[0-9]+ fp=[[:xdigit:]]+ lit=[0-9]+ w=[0-9]+ h=[0-9]+ pitch=[0-9]+( src=[[:xdigit:]]+\/[[:xdigit:]]+)?$/ {
+    stamp = substr($0,2,index($0,"]")-2)
+    gsub(/[[:space:]]/, "", stamp)
+    compare_sample(substr($0,index($0,"YUDI_SCANOUT_READ ")),1,stamp)
+    next
+}
 /^\[[[:space:]]*[0-9]+\.[0-9]+\]/ {
     start = index($0, prefix)
     if (!start || substr($0, 1, start - 1) !~ /^\[[[:space:]]*[0-9]+\.[0-9]+\][[:space:]]*$/) next
@@ -254,6 +301,9 @@ BEGIN { prefix = "fki: darwin console: YUDI_GUEST_LIVE " run " " }
     }
     printf "%s guest_console_printk=%s %s\n", action, clock, message
     fflush()
+    if (fields[4] ~ /^guest_process=WindowServer\[/ && fields[5] == "guest_event=scanout_write" &&
+        match(message,/ YUDI_SCANOUT_WRITE sid=[0-9]+ seed=[0-9]+ t=[0-9]+\/[0-9]+ fp=[[:xdigit:]]+ lit=[0-9]+ w=[0-9]+ h=[0-9]+ pitch=[0-9]+ ok=1$/))
+        compare_sample(substr(message,RSTART+1),0,clock)
 }' | while IFS= read -r record; do
         action=${record%% *}
         sh "$collector" "$action" "$id" "${record#* }" || exit

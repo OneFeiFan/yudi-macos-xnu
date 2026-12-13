@@ -84,7 +84,6 @@ AND (eventMessage BEGINSWITH "event=device_lost" OR eventMessage BEGINSWITH "eve
 OR eventMessage BEGINSWITH "event=recovery_begin" OR eventMessage BEGINSWITH "event=recovery_failed"
 OR eventMessage BEGINSWITH "event=recovery_succeeded"))
 OR (process == "WindowServer" AND (eventMessage CONTAINS "AccessRevoked"
-OR (subsystem == "com.apple.coreanimation" AND eventMessage CONTAINS "timed out fence")
 OR eventMessage BEGINSWITH "YUDI_SCANOUT_WRITE "
 OR eventMessage BEGINSWITH "YUDI_RENDER_ARRAY "
 OR eventMessage BEGINSWITH "YUDI_RENDER_TARGET "
@@ -139,6 +138,15 @@ if [ "$#" -eq 4 ]; then
 else
     set -- --last 2m
 fi
+# Include the client side of the lock transition in both history modes.
+# These are context records only. Keep the live first-fault trigger unchanged.
+transition='(subsystem == "com.apple.coreanimation" AND (
+    (process == "WindowServer" AND (eventMessage CONTAINS "timed out fence"
+     OR eventMessage BEGINSWITH "failed to send rlfg reply"))
+    OR ((process == "Dock" OR process == "WindowManager")
+        AND eventMessage BEGINSWITH "fence tx observer" AND eventMessage CONTAINS "timed out")))
+    OR (process == "WallpaperAgent" AND eventMessage BEGINSWITH "Presentation mode did change")'
+predicate="($predicate) OR ($transition)"
 TZ=UTC /usr/bin/log show "$@" --timezone UTC --style compact --info --predicate "$predicate" > "$tmp/messages" 2>/dev/null &
 query=$!
 ( /bin/sleep 22; kill "$query" 2>/dev/null || true ) &
@@ -199,6 +207,9 @@ query=
     else if (/YUDI_RENDER_ARRAY |XnuCpuMetal: set(Viewports|ScissorRects)/) { kind = "render_array"; limit = 16 }
     else if (/YUDI_RENDER_TARGET /) { kind = "render_target"; limit = 16 }
     else if (/timed out fence/) { kind = "fence"; limit = 24 }
+    else if (/fence tx observer .*timed out/) { kind = "observer"; limit = 24 }
+    else if (/failed to send rlfg reply/) { kind = "reply"; limit = 48 }
+    else if (/Presentation mode did change/) { kind = "mode"; limit = 12 }
     else if (/YUDI_PRESSURE_TRIM /) { next }
     if (/[[:space:]]Dock\[/) kind = "dock_" kind
     else if (/[[:space:]]com[.]apple[.]dock[.]extra\[/) kind = "dock_extra_" kind

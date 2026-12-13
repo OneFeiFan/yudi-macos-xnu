@@ -1427,27 +1427,10 @@ bool XnuDisplay::copySharedBgra(const uint8_t *pixels, uint64_t stride, uint32_t
         }
         __atomic_store_n(&slot.state, YUDI_SLOT_WRITING, __ATOMIC_RELAXED);
         auto *out = reinterpret_cast<uint8_t *>(fSharedMaps[i]->getVirtualAddress());
-        const auto frame = fSharedPixelCopies + 1;
-        const bool audit = frame <= 12 || frame % 120 == 0;
-        auto countRGB = [row, height](const uint8_t *memory, uint64_t pitch) {
-            uint64_t lit = 0;
-            uint64_t raw = 0;
-            for (uint64_t y = 0; y < height; ++y) {
-                for (uint64_t x = 0; x < row; x += 4) {
-                    uint32_t pixel;
-                    memcpy(&pixel, memory + y * pitch + x, sizeof(pixel));
-                    lit += (pixel & 0x00ffffff) != 0;
-                    raw += pixel != 0;
-                }
-            }
-            return (raw << 32) | lit;
-        };
-        uint64_t sourceRGB = 0, sourceRaw = 0;
-        if (audit) {
-            const auto stats = countRGB(pixels, stride);
-            sourceRGB = stats & 0xffffffffu;
-            sourceRaw = stats >> 32;
-        }
+        // Sample identical RGB coordinates on both sides of the copy. The
+        // slot fingerprint below remains the host publication contract.
+        const uint64_t width = row / sizeof(uint32_t);
+        uint32_t sourceBefore = 0, sourceAfter = 0;
         ScanoutReadSample *sample = nullptr;
         uint32_t seedBefore = 0, seedAfter = 0;
         uint64_t copyBegin = 0, copyEnd = 0;
@@ -1465,8 +1448,11 @@ bool XnuDisplay::copySharedBgra(const uint8_t *pixels, uint64_t stride, uint32_t
                 if (sample->sid == sourceID && sample->seed == seedBefore)
                     sample = nullptr;
             }
-            if (sample)
+            if (sample) {
                 copyBegin = mach_absolute_time();
+                sourceBefore = yudi_scanout_fp(pixels, width, height, stride).hash;
+                __atomic_signal_fence(__ATOMIC_ACQ_REL);
+            }
         }
         if (stride == row)
             memcpy(out, pixels, row * height);
@@ -1474,8 +1460,9 @@ bool XnuDisplay::copySharedBgra(const uint8_t *pixels, uint64_t stride, uint32_t
             for (uint64_t y = 0; y < height; ++y)
                 memcpy(out + y * row, pixels + y * stride, row);
         YudiScanoutFingerprint copySample = {};
-        const uint64_t width = row / sizeof(uint32_t);
         if (sample) {
+            __atomic_signal_fence(__ATOMIC_ACQ_REL);
+            sourceAfter = yudi_scanout_fp(pixels, width, height, stride).hash;
             seedAfter = ioSurfaceUnlockSeed(auditSurface);
             copyEnd = mach_absolute_time();
             copySample = yudi_scanout_fp(out, width, height, row);
@@ -1488,12 +1475,6 @@ bool XnuDisplay::copySharedBgra(const uint8_t *pixels, uint64_t stride, uint32_t
         }
         slot.serial = nextDisplaySerial();
         slot.fingerprint = yudi_scanout_fingerprint(out, row * height);
-        if (audit) {
-            const auto dest = countRGB(out, row);
-            IOLog("XnuDisplay: pixel cut frame=%llu iosurface=%u stride=%llu slot=%u serial=%llu src_rgb=%llu src_raw=%llu dst_rgb=%llu dst_raw=%llu fp=%#x\n",
-                  frame, sourceID, stride, i, static_cast<unsigned long long>(slot.serial),
-                  sourceRGB, sourceRaw, dest & 0xffffffffu, dest >> 32, slot.fingerprint);
-        }
         /* Publish the whole DMA-BUF to the point of coherency before the
          * host verifies the pixels and hands the slot to KGSL. */
         uint64_t ctr;
@@ -1507,9 +1488,9 @@ bool XnuDisplay::copySharedBgra(const uint8_t *pixels, uint64_t stride, uint32_t
             __atomic_store_n(&slot.generation, generation, __ATOMIC_RELAXED);
         __atomic_store_n(&slot.state, YUDI_SLOT_READY, __ATOMIC_RELEASE);
         if (sample) {
-            IOLog("YUDI_SCANOUT_READ sid=%u seed=%u/%u serial=%llu t=%llu/%llu fp=%08x lit=%u w=%llu h=%llu pitch=%llu\n",
+            IOLog("YUDI_SCANOUT_READ sid=%u seed=%u/%u serial=%llu t=%llu/%llu fp=%08x lit=%u w=%llu h=%llu pitch=%llu src=%08x/%08x\n",
                   sourceID, seedBefore, seedAfter, static_cast<unsigned long long>(slot.serial),
-                  copyBegin, copyEnd, copySample.hash, copySample.lit, width, height, stride);
+                  copyBegin, copyEnd, copySample.hash, copySample.lit, width, height, stride, sourceBefore, sourceAfter);
         }
         if (!fSharedReported) {
             fSharedReported = true;
