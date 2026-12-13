@@ -3447,14 +3447,14 @@ static void xcmReportColorStore(XcmCommandBuffer *cb, XcmTexture *texture, NSUIn
 
 /* ======================== CommandBuffer & Queue ======================== */
 
-static void xcmCommandBufferScheduled(void *context) {
+static void xcmRunCommandCallback(void *context) {
     @autoreleasepool {
         dispatch_block_t callback = (__bridge dispatch_block_t)context;
         callback();
     }
 }
 
-static void xcmReleaseScheduledCallback(void *context) {
+static void xcmReleaseCommandCallback(void *context) {
     (void)(__bridge_transfer dispatch_block_t)context;
 }
 
@@ -3579,7 +3579,7 @@ static bool xcmIsAbandonedRenderError(const char *error) {
         }
     }
 }
-- (void)_finishCommandBufferAfterWait:(BOOL)waitSucceeded status:(MTLCommandBufferStatus)status {
+- (void)_finishCommandBuffer:(BOOL)waitSucceeded status:(MTLCommandBufferStatus)status {
     const auto action = xcmIOSurfaceWritebackAction(
         waitSucceeded, status == MTLCommandBufferStatusCompleted,
         status == MTLCommandBufferStatusError);
@@ -3687,13 +3687,12 @@ static bool xcmIsAbandonedRenderError(const char *error) {
                          (__bridge void *)self);
         }
         dispatch_async(xcmCommandBufferWaitQueue(), ^{
-            [self _finishCommandBufferAfterWait:NO status:MTLCommandBufferStatusError];
+            [self _finishCommandBuffer:NO status:MTLCommandBufferStatusError];
         });
         return;
     }
-    // The native callback holds only a weak reference. Keep the wrapper alive until the completion
-    // waiter takes ownership, even if the scheduled handler releases the caller's last reference.
-    XcmCommandBuffer *scheduledOwner __attribute__((objc_precise_lifetime)) = nSched ? self : nil;
+    // A native callback can release the caller's last reference before commit returns.
+    XcmCommandBuffer *commitOwner __attribute__((objc_precise_lifetime)) = self;
     for (id res in retSnapshot) {
         if ([res isKindOfClass:[XcmBuffer class]]) {
             [(XcmBuffer *)res syncFromFallbackHostMemory];
@@ -3707,14 +3706,29 @@ static bool xcmIsAbandonedRenderError(const char *error) {
                               (unsigned long)nComp, (unsigned long)nDirty, (unsigned long)nRet);
     if (_handle) {
         if (nSched) {
-            __weak XcmCommandBuffer *buffer = scheduledOwner;
+            __weak XcmCommandBuffer *buffer = commitOwner;
             dispatch_block_t callback = ^{ [buffer _fireScheduledHandlers]; };
             if (!xm2v_command_buffer_add_scheduled_handler(
-                    _handle, xcmCommandBufferScheduled, (__bridge_retained void *)callback,
-                    xcmReleaseScheduledCallback)) {
+                    _handle, xcmRunCommandCallback, (__bridge_retained void *)callback,
+                    xcmReleaseCommandCallback)) {
                 os_log_error(OS_LOG_DEFAULT, "XnuCpuMetal: addScheduledHandler failed: %{public}s",
                              xm2v_last_error() ?: "?");
             }
+        }
+        // A pending IOSurface write must still be published before presentation.
+        // For other work let the runtime finish it in queue order. An eager wait
+        // would force a grouped submission and occupy a second worker per buffer.
+        __block XcmCommandBuffer *owner = nil;
+        bool nativeCompletion = false;
+        if (needsWait && !nDirty && !writesSeededIOSurface) {
+            owner = commitOwner;
+            dispatch_block_t completion = ^{
+                MTLCommandBufferStatus status = [owner status];
+                [owner _finishCommandBuffer:(status == MTLCommandBufferStatusCompleted) status:status];
+            };
+            nativeCompletion = xm2v_command_buffer_add_completed_handler(
+                _handle, xcmRunCommandCallback, (__bridge_retained void *)completion,
+                xcmReleaseCommandCallback);
         }
         bool ok = xm2v_command_buffer_commit(_handle);
         if (ok) {
@@ -3729,14 +3743,16 @@ static bool xcmIsAbandonedRenderError(const char *error) {
             const auto nativeStatus = (MTLCommandBufferStatus)xm2v_command_buffer_status(_handle);
             if (nativeStatus == MTLCommandBufferStatusNotEnqueued ||
                 nativeStatus == MTLCommandBufferStatusEnqueued) {
-                // The native queue never admitted this work. Its completion will not arrive.
+                // No callback will run. Break the block's retain of its own wrapper.
+                owner = nil;
                 @synchronized(self) { _seededCommitError = error; }
                 dispatch_async(xcmCommandBufferWaitQueue(), ^{
-                    [self _finishCommandBufferAfterWait:NO status:MTLCommandBufferStatusError];
+                    [self _finishCommandBuffer:NO status:MTLCommandBufferStatusError];
                 });
                 return;
             }
         }
+        if (nativeCompletion) return;
     }
     /* The display reads IOSurface pixels after commit returns. Complete
      * those writes here so that presentation cannot race the wait queue.
@@ -3768,7 +3784,7 @@ static bool xcmIsAbandonedRenderError(const char *error) {
                             ebuf[0] ? ebuf : (wok ? "ok" : xm2v_last_error()));
                 }
             }
-            [self _finishCommandBufferAfterWait:wok status:status];
+            [self _finishCommandBuffer:wok status:status];
         });
     }
 }
@@ -3786,7 +3802,7 @@ static bool xcmIsAbandonedRenderError(const char *error) {
     @synchronized(self) { failedBeforeSubmit = _seededCommitError || _abandonedRenderError; }
     const bool completed = !failedBeforeSubmit && _handle &&
         xm2v_command_buffer_wait_until_completed(_handle, 0);
-    [self _finishCommandBufferAfterWait:completed status:[self status]];
+    [self _finishCommandBuffer:completed status:[self status]];
 }
 - (id<MTLComputeCommandEncoder>)computeCommandEncoder {
     if (!_handle) return nil;

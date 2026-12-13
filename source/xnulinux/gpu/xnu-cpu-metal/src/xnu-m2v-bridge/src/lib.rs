@@ -1929,20 +1929,20 @@ pub extern "C" fn xm2v_command_buffer_commit(cb: *mut CommandBuffer) -> bool {
     })
 }
 
-type ScheduledCallback = extern "C" fn(*mut c_void);
+type CommandCallback = extern "C" fn(*mut c_void);
 
-struct ScheduledHandlerContext {
+struct CommandHandlerContext {
     address: usize,
-    release: Option<ScheduledCallback>,
+    release: Option<CommandCallback>,
 }
 
-impl ScheduledHandlerContext {
-    fn invoke(self, callback: ScheduledCallback) {
+impl CommandHandlerContext {
+    fn invoke(self, callback: CommandCallback) {
         callback(self.address as *mut c_void);
     }
 }
 
-impl Drop for ScheduledHandlerContext {
+impl Drop for CommandHandlerContext {
     fn drop(&mut self) {
         if let Some(release) = self.release {
             release(self.address as *mut c_void);
@@ -1953,13 +1953,13 @@ impl Drop for ScheduledHandlerContext {
 #[no_mangle]
 pub extern "C" fn xm2v_command_buffer_add_scheduled_handler(
     cb: *const CommandBuffer,
-    callback: Option<ScheduledCallback>,
+    callback: Option<CommandCallback>,
     context: *mut c_void,
-    release: Option<ScheduledCallback>,
+    release: Option<CommandCallback>,
 ) -> bool {
     // Take ownership before validating the handle or the callback. The native
-    // command buffer may drop a scheduled callback without running it.
-    let context = ScheduledHandlerContext {
+    // command buffer may drop a callback without running it.
+    let context = CommandHandlerContext {
         address: context as usize,
         release,
     };
@@ -1968,6 +1968,26 @@ pub extern "C" fn xm2v_command_buffer_add_scheduled_handler(
         get(cb)?
             .add_scheduled_handler(Box::new(move |_| context.invoke(callback)))
             .map_err(|e| format!("add_scheduled_handler: {e:?}"))?;
+        Ok(true)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn xm2v_command_buffer_add_completed_handler(
+    cb: *const CommandBuffer,
+    callback: Option<CommandCallback>,
+    context: *mut c_void,
+    release: Option<CommandCallback>,
+) -> bool {
+    let context = CommandHandlerContext {
+        address: context as usize,
+        release,
+    };
+    guard(false, move || {
+        let callback = callback.ok_or_else(|| "missing completed callback".to_owned())?;
+        get(cb)?
+            .add_completed_handler(Box::new(move |_| context.invoke(callback)))
+            .map_err(|e| format!("add_completed_handler: {e:?}"))?;
         Ok(true)
     })
 }
