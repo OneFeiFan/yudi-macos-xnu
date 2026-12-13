@@ -232,14 +232,18 @@ BEGIN { prefix = "fki: darwin console: YUDI_GUEST_LIVE " run " " }
     } else if (message ~ /^stream_ready source=(logger_probe|event)$/) {
         if (!anchored || ended || ready++) next
     } else if (message ~ /^event guest_seq=[0-9]+ guest_wall=[-0-9]+T[:.0-9]+([+-][0-9][0-9][0-9][0-9]|Z)? guest_process=(WindowServer|com[.]apple[.]WebKit[.]GPU|mediaanalysisd)\[[[:xdigit:]]+:[[:xdigit:]]+\] guest_event=[a-z_]+( |$)/) {
-        split(message, fields, " ")
+        field_count = split(message, fields, " ")
         if (fields[4] ~ /^guest_process=mediaanalysisd\[/ && fields[5] !~ /^guest_event=(bomap|pressure_trim|submit_loss|ib_lineage|cs_access|command_published|pipeline_companion|grow_witness|pipeline_witness|bomap_witness|local_submit_validation_lost)$/) next
         seq = substr(fields[2], 11) + 0
         if (!anchored || seq <= previous || ended) next
         previous = seq
-        if (fields[4] ~ /^guest_process=WindowServer\[/ && fields[5] == "guest_event=recovery_failed") {
-            if (fault++) next
-            action = "guest-fault"
+        # Capture at the first compositor timeout, even during a lock or
+        # wake phase marked idle. Keep subsequent events for the timeline.
+        if (fields[4] ~ /^guest_process=WindowServer\[/ &&
+            (fields[5] == "guest_event=recovery_failed" ||
+             (fields[5] == "guest_event=ca_fence_timeout" && field_count == 6 &&
+              fields[6] ~ /^fence=(0x)?[[:xdigit:]]+$/))) {
+            if (!fault++) action = "guest-fault"
         }
     } else if (message ~ /^dropped guest_event=[a-z_]+ count=[0-9]+$/) {
         if (!anchored || ended) next

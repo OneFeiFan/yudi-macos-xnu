@@ -69,6 +69,8 @@ ffprobe -v error -select_streams v:0 \
 
 ## 运行一轮组合负载
 
+[最新对照结果](DEVICE-20261213-IB.md)记录了锁屏合成超时。使用当前目录的诊断脚本，WindowServer 首次报告合成等待超时或恢复失败时会触发首故障。负载控制脚本应在发现 `guest-fault`、`incident` 或 `finished` 后停止发出操作。Safari 报告 `finish completed` 后立即将已静止的阶段设为 `idle`，避免把结束页当成停帧。
+
 设定本次会话的 `DIAG_DIR`、`RUN_ID` 与 `SESSION_ID`，在 Android 测试设备上运行采集。预检需实际收到访客时钟锚点、统一日志流、KGSL 提交和退休、IRQ、池样本、面板和至少一个共享源。对照面板与原始共享源时，只有同一 serial 的样本才能作为逐帧证据。
 
 ```sh
