@@ -188,6 +188,8 @@ for binary in "$contents/MacOS/XnuCpuMetal" "$libs"/*.dylib; do
     codesign --force --sign - "$binary"
 done
 codesign --force --sign - "$bundle"
+# WindowServer loads the root-owned bundle as a different user, even with umask 077.
+chmod -R u+rwX,go+rX,go-w "$bundle"
 codesign --verify --deep --strict "$bundle"
 tar -czf "$output/XnuCpuMetal-arm64e.bundle.tar.gz" XnuCpuMetal.bundle
 (cd "$output" && shasum -a 256 XnuCpuMetal-arm64e.bundle.tar.gz > SHA256SUMS)
