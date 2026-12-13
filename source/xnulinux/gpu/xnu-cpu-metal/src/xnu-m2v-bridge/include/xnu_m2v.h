@@ -314,9 +314,11 @@ Xm2vCommandBuffer *xm2v_command_buffer_new(Xm2vQueue *q);
 void xm2v_command_buffer_release(Xm2vCommandBuffer *cb);
 bool xm2v_command_buffer_commit(Xm2vCommandBuffer *cb);
 /* The bridge owns context after this call, even on refusal. If release is
- * provided it runs once, after callback returns or when scheduling is skipped.
+ * provided it runs once, after callback returns or if the handler is skipped.
  */
 bool xm2v_command_buffer_add_scheduled_handler(const Xm2vCommandBuffer *cb,
+    void (*callback)(void *), void *context, void (*release)(void *));
+bool xm2v_command_buffer_add_completed_handler(const Xm2vCommandBuffer *cb,
     void (*callback)(void *), void *context, void (*release)(void *));
 /* This waits for scheduling and its handlers, or a terminal error. */
 bool xm2v_command_buffer_wait_until_scheduled(const Xm2vCommandBuffer *cb);
