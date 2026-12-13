@@ -2,6 +2,10 @@
 
 目标硬件为 yudi Android ARM64 平板，宿主使用相容的 Android FKI、原厂 KGSL、16 KiB 共享页组分配器和 Anland 显示桥。准备可独立启动的 macOS 测试访客、现役配套的测试工具，以及能够正常登录该访客的测试账号。
 
+## 2026 年 12 月 13 日实机结果
+
+[共享显示与完成回调](DEVICE-20261213-COMPLETION.md)记录当前源码的组合负载、权限修正和安装包范围。复现时将 Anland 自定义分辨率设为 1280 × 800。测试只在原工作盘完成。
+
 ## 2026 年 12 月 12 日实机结果
 
 同一套访客 KC 先通过了 [16 KiB 映射和释放](../manifests/hosted-validation-20261212.json)，随后更换宿主渲染器，完成 [第 33 个上下文、组合负载和启动顺序验收](../manifests/hosted-va48-20261212.json)。两次启动的范围不同。
@@ -69,7 +73,7 @@ ffprobe -v error -select_streams v:0 \
 
 ## 运行一轮组合负载
 
-[最新对照结果](DEVICE-20261213-IB.md)记录了锁屏合成超时。使用当前目录的诊断脚本，WindowServer 首次报告合成等待超时或恢复失败时会触发首故障。负载控制脚本应在发现 `guest-fault`、`incident` 或 `finished` 后停止发出操作。Safari 报告 `finish completed` 后立即将已静止的阶段设为 `idle`，避免把结束页当成停帧。
+[前一轮对照结果](DEVICE-20261213-IB.md)记录了锁屏合成超时。使用当前目录的诊断脚本，WindowServer 首次报告合成等待超时或恢复失败时会触发首故障。负载控制脚本应在发现 `guest-fault`、`incident` 或 `finished` 后停止发出操作。Safari 报告 `finish completed` 后立即将已静止的阶段设为 `idle`，避免把结束页当成停帧。
 
 设定本次会话的 `DIAG_DIR`、`RUN_ID` 与 `SESSION_ID`，在 Android 测试设备上运行采集。预检需实际收到访客时钟锚点、统一日志流、KGSL 提交和退休、IRQ、池样本、面板和至少一个共享源。对照面板与原始共享源时，只有同一 serial 的样本才能作为逐帧证据。
 
