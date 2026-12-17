@@ -31,13 +31,14 @@
     "driver": "Mesa llvmpipe"
   },
   "protocol": {
-    "version": "0x59440001",
+    "version": "0x59440002",
     "header_sha256": "071ff7377fca3b5947760b09113780e375e58dfcaa35aed3fe2eb9fa0564dbf6",
     "api": 179,
     "generated": 121,
     "manual": 58,
     "transport": "inherited AF_UNIX SOCK_STREAM",
-    "contexts": "external mapping and callback registration refused locally"
+    "contexts": "external mapping and callback registration refused locally",
+    "shared": "opt-in Linux memfd via SCM_RIGHTS for ordinary buffers only"
   },
   "offline_checks": {
     "bgra": [
@@ -48,7 +49,202 @@
     "padding_bytes_per_row": 12,
     "release_before_commit_bytes": 16448,
     "upstream_v7": "rejected",
-    "linux_aarch64": "cross-compiled C objects and client only"
+    "linux_aarch64": "GNU/Linux cross-linked client, host library, server and test executables. Symbols only, not executed.",
+    "release_guard": "95075f4",
+    "linux_aarch64_sha256": {
+      "xm2v-server": "b53db59925e9d455e8ccee91b52724c0b04a4259c457e65e147e8b8fe1b931fa",
+      "libxnu_m2v_remote.so": "1d84492d66a67955e6543308b485b77c85218e58a7d30a834ee6f57e8d0c088e",
+      "libxnu_m2v.so": "035b338e3cca04de4f601d2e86c040ca5274eab76b796b3c56d97bdea5512517"
+    },
+    "measurement_scope": "Linux x86_64 llvmpipe. Bytes count delta payloads only, excluding commands and explicit reads.",
+    "samples": [
+      {
+        "backing": [],
+        "case": "surface/delta/startup",
+        "grants": 0,
+        "hashed": 32768,
+        "output": [
+          "frame=0 pixels=2747 bgra=0000ffff pitch=320 padding=ok tail=ok",
+          "frame=1 pixels=2747 bgra=ff0000ff pitch=320 padding=ok tail=ok"
+        ],
+        "placement": {
+          "copies": 2,
+          "in_place": 0,
+          "promoted": 0,
+          "shadows": 1,
+          "texels_back": 5494,
+          "texels_in": 0
+        },
+        "releases": 0,
+        "returned": 32768,
+        "uploaded": 16384
+      },
+      {
+        "backing": [
+          "Some(ImportedByPointer)"
+        ],
+        "case": "surface/shared/startup",
+        "grants": 1,
+        "hashed": 0,
+        "output": [
+          "frame=0 pixels=2747 bgra=0000ffff pitch=320 padding=ok tail=ok",
+          "frame=1 pixels=2747 bgra=ff0000ff pitch=320 padding=ok tail=ok"
+        ],
+        "placement": {
+          "copies": 2,
+          "in_place": 0,
+          "promoted": 0,
+          "shadows": 1,
+          "texels_back": 5494,
+          "texels_in": 0
+        },
+        "releases": 1,
+        "returned": 0,
+        "uploaded": 0
+      },
+      {
+        "backing": [
+          "Some(ImportedByPointer)",
+          "Some(ImportedByPointer)"
+        ],
+        "case": "release/shared/startup",
+        "grants": 2,
+        "hashed": 0,
+        "output": [
+          "release-before-wait bytes=4096 ok"
+        ],
+        "placement": {
+          "copies": 0,
+          "in_place": 0,
+          "promoted": 0,
+          "shadows": 0,
+          "texels_back": 0,
+          "texels_in": 0
+        },
+        "releases": 2,
+        "returned": 0,
+        "uploaded": 0
+      },
+      {
+        "backing": [
+          "Some(ImportedByPointer)"
+        ],
+        "case": "tight/shared/startup",
+        "grants": 1,
+        "hashed": 0,
+        "output": [
+          "frame=0 pixels=4096 bgra=0000ffff pitch=256 padding=ok tail=ok",
+          "frame=1 pixels=4096 bgra=ff0000ff pitch=256 padding=ok tail=ok"
+        ],
+        "placement": {
+          "copies": 2,
+          "in_place": 0,
+          "promoted": 0,
+          "shadows": 1,
+          "texels_back": 8192,
+          "texels_in": 0
+        },
+        "releases": 1,
+        "returned": 0,
+        "uploaded": 0
+      },
+      {
+        "backing": [
+          "Some(ImportedByPointer)"
+        ],
+        "case": "surface/shared/settled",
+        "grants": 1,
+        "hashed": 0,
+        "output": [
+          "frame=0 pixels=2747 bgra=0000ffff pitch=320 padding=ok tail=ok",
+          "frame=1 pixels=2747 bgra=ff0000ff pitch=320 padding=ok tail=ok"
+        ],
+        "placement": {
+          "copies": 2,
+          "in_place": 0,
+          "promoted": 0,
+          "shadows": 1,
+          "texels_back": 5494,
+          "texels_in": 0
+        },
+        "releases": 1,
+        "returned": 0,
+        "settle_ms": 2988,
+        "uploaded": 0
+      },
+      {
+        "backing": [
+          "Some(ImportedByPointer)"
+        ],
+        "case": "tight/shared/settled",
+        "grants": 1,
+        "hashed": 0,
+        "output": [
+          "frame=0 pixels=4096 bgra=0000ffff pitch=256 padding=ok tail=ok",
+          "frame=1 pixels=4096 bgra=ff0000ff pitch=256 padding=ok tail=ok"
+        ],
+        "placement": {
+          "copies": 0,
+          "in_place": 1,
+          "promoted": 0,
+          "shadows": 0,
+          "texels_back": 0,
+          "texels_in": 0
+        },
+        "releases": 1,
+        "returned": 0,
+        "settle_ms": 0,
+        "uploaded": 0
+      },
+      {
+        "backing": [
+          "Some(ImportedByPointer)"
+        ],
+        "case": "gap/shared/settled",
+        "grants": 1,
+        "hashed": 0,
+        "output": [
+          "frame=0 pixels=2624 bgra=0000ffff pitch=320 padding=ok tail=ok",
+          "frame=1 pixels=2624 bgra=ff0000ff pitch=320 padding=ok tail=ok"
+        ],
+        "placement": {
+          "copies": 2,
+          "in_place": 0,
+          "promoted": 0,
+          "shadows": 1,
+          "texels_back": 5248,
+          "texels_in": 0
+        },
+        "releases": 1,
+        "returned": 0,
+        "settle_ms": 2600,
+        "uploaded": 0
+      },
+      {
+        "backing": [
+          "Some(ImportedByPointer)"
+        ],
+        "case": "rows/shared/settled",
+        "grants": 1,
+        "hashed": 0,
+        "output": [
+          "frame=0 pixels=2624 bgra=0000ffff pitch=256 padding=ok tail=ok",
+          "frame=1 pixels=2624 bgra=ff0000ff pitch=256 padding=ok tail=ok"
+        ],
+        "placement": {
+          "copies": 0,
+          "in_place": 1,
+          "promoted": 0,
+          "shadows": 0,
+          "texels_back": 0,
+          "texels_in": 0
+        },
+        "releases": 1,
+        "returned": 0,
+        "settle_ms": 2658,
+        "uploaded": 0
+      }
+    ]
   },
   "device_tests": []
 }

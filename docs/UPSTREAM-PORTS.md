@@ -2,7 +2,7 @@
 
 ## 2026-12-17 宿主渲染实验
 
-[方案二的离线移植](../source/xnulinux/gpu/xnu-m2v-remote/README.md) 补入此前遗漏的命令传递目录。已在两个 Linux 进程间验证普通 BGRA 清屏和缓冲释放。默认实机套件未变。[来源和范围](../manifests/host-m2v-20261217.json)
+[方案二的离线移植](../source/xnulinux/gpu/xnu-m2v-remote/README.md) 补入此前遗漏的命令传递目录。两个 Linux 进程间已验证普通 BGRA 清屏、共享缓冲和异步释放。Linux ARM64 已交叉链接，尚未实机运行。默认实机套件未变。[来源和范围](../manifests/host-m2v-20261217.json)
 
 ## 2026-12-12 实机候选
 

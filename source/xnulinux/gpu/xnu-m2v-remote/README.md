@@ -26,6 +26,10 @@ bash "$r/build-host.sh" "$work/host"
 bash "$r/build.sh" "$work/pair" "$work/host/target/debug"
 python3 "$r/check-abi.py" "$work/pair"
 python3 "$r/check-pair.py" "$work/pair" "$icd"
+"$work/pair/check-fd"
+mkdir -p "$work/cache"
+"$work/pair/host-release-local" libvulkan.so.1 "$icd" "$work/cache"
+python3 "$r/check-shared.py" "$work/pair" "$icd" --settled
 ```
 
 - 已有 steelbrain/metal2vulkan Git 仓库时，可把仓库目录作为 `build-host.sh` 的第二个参数。脚本只导出固定提交，叠加当前 yudi 源码及 0006 至 0008 补丁。依赖已缓存时还可设置 `CARGO_NET_OFFLINE=true`。Linux 使用随仓库锁定的 crates.io ash，不套用访客的 arm64e 构建设置。
@@ -36,9 +40,30 @@ python3 "$r/check-pair.py" "$work/pair" "$icd"
 
 2026-12-17 在 WSL x86_64 上使用真实 yudi M2V 和 Mesa llvmpipe。接口声明 179 项，客户端导出逐项匹配。上游 v7 被拒绝。两条路径都在等待调度和完成后正确读到 67 × 41 的红、蓝两帧。逐像素检查通过，每行额外 12 字节未改变。另在录制后改写源缓冲，提交前释放源句柄并分配另一块缓冲，目标的 16,448 字节与预期相同。
 
-**仍未实现的部分**
+## 方案二离线检查点
 
-- 客户端暂时使用上游的页差分和显式读回。这能核对像素，不能证明共享单拷贝。下一步需要跨系统可共享的表面、访问代次和最后读者释放。
+协议 v2 默认保留页差分对照。开启 YUDI_M2V_SHARED=1 后，普通缓冲在创建时多一次往返，宿主通过 SCM_RIGHTS 传递限制大小的 memfd。客户端和宿主共用这块存储，跳过逐页计算哈希、上传和完成时的差分读回。显式读回和命令传输仍存在。释放回归用例覆盖先释放句柄再收到完成通知的场景。修复见 95075f4，查询设备状态时持有访问保护，释放回调在保护范围外执行。
+
+在 x86_64 软件 Vulkan 上，67 × 41 两帧、行距 320、映射 16 KiB 的像素和填充区均正确。哈希扫描从 32,768 字节降至 0，差分上传从 16,384 字节降至 0，差分返回从 32,768 字节降至 0。七个共享用例共发出 8 次映射授权，释放 8 次。
+
+M2V 内部仍可能复制纹理。仅在离线实验中等能力检测完成，固定 64 × 41 和 16 KiB，行距 320 时有两次内部回写，256 时为零。不能将这个行距或等待策略套到 Adreno。原始计数见[清单](../../../../manifests/host-m2v-20261217.json)。
+
+### Linux ARM64 构建
+
+在上述环境另安装相同 nightly 的 rust-src、aarch64-linux-gnu-gcc 和交叉 libc 开发文件。
+
+```sh
+YUDI_HOST_TARGET=aarch64-unknown-linux-gnu bash "$r/build-host.sh" "$work/arm"
+CC=aarch64-linux-gnu-gcc bash "$r/build.sh" "$work/pair-arm" "$work/arm/target/aarch64-unknown-linux-gnu/debug"
+python3 "$r/check-abi.py" "$work/pair-arm" --symbols-only
+```
+
+客户端、宿主库、服务端和用例已交叉链接，179 项接口符号核对通过。该构建使用 GNU/Linux ABI，未在 ARM64 上运行。
+
+### 下次继续
+
+从 codex/host-m2v-port-1217 接手。先确认访客和宿主能够用已有机制共享同一表面，处理布局协商、更新代次和最后读者释放。Linux 同机的 memfd 验证不能代替跨系统共享。保留 66f8200 实机对照，独立核对产物加载、共享单拷贝及首故障采集后再按项目约定做组合验收。当前未部署。
+
 - `local_context.inc` 对依赖访客地址和回调的接口明确拒绝并释放上下文。当前只接受普通缓冲和显式等待。六个上下文入口的拒绝处理已验证，不能据此宣称支持 IOSurface 导入、异步完成回调或故障后的外部存储保留。
 - 只允许同一构建的可信测试进程使用此协议。上游对象编号会复用，服务端没有完整的对象类型和代次检查。上游对完成时读回的缓冲数也有上限。禁止把它用作对外服务。
 - 尚未连接 macOS XnuCpuMetal、Android 宿主、Turnip / KGSL 或显示桥。三项独立的 scanout 导出也不在本轮 179 项接口范围内。没有新的平板性能或稳定性结论。

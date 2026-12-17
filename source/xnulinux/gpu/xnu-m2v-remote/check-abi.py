@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 """No Apple SDK, GPU or live guest required. Only load the native Linux client."""
+import argparse
 import ctypes as C
 from pathlib import Path
 import re
 import subprocess
-import sys
 
 HERE = Path(__file__).resolve().parent
 HEADER = HERE.parent / 'xnu-cpu-metal/src/xnu-m2v-bridge/include/xnu_m2v.h'
@@ -20,6 +20,14 @@ def check_exports(out):
     if not wanted or actual != wanted:
         raise RuntimeError(f'missing={wanted-actual} extra={actual-wanted}')
     print(f'client exports match all {len(wanted)} declarations')
+    host = out / 'libxnu_m2v.so'
+    if host.exists():
+        symbols = subprocess.check_output(['nm', '-D', '--defined-only', str(host)], text=True)
+        actual = set(re.findall(r' T (\w+)$', symbols, flags=re.M))
+        missing = (wanted | {'yudi_probe_placement', 'yudi_probe_backing'}) - actual
+        if missing:
+            raise RuntimeError(f'host missing={missing}')
+        print(f'host exports cover {len(wanted)} declarations and both offline probes')
     return binary
 
 
@@ -52,4 +60,10 @@ def check_contexts(binary):
 
 
 if __name__ == '__main__':
-    check_contexts(check_exports(Path(sys.argv[1]).resolve()))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('out', type=Path)
+    parser.add_argument('--symbols-only', action='store_true', help='do not load cross-compiled code')
+    args = parser.parse_args()
+    binary = check_exports(args.out.resolve())
+    if not args.symbols_only:
+        check_contexts(binary)

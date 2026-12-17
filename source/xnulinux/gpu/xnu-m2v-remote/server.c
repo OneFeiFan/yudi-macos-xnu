@@ -2,6 +2,7 @@
 // One rendering device per inherited, connected local socket. No listener.
 // Calls are made in the order they arrive, on one thread; the two that wait for the GPU (wait_until_completed, a shared
 // event's wait) run on a thread of their own, so that what they wait for can still arrive.
+#define _GNU_SOURCE
 #include <errno.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -15,8 +16,13 @@
 #include "xnu_m2v.h"
 #include "proto.h"
 #include "local_fd.h"
+#include "shared_fd.h"
 
-struct sbuf { Xm2vBuffer *buf; uint8_t *mem; uint64_t len, opts, *hash; int refs; bool released; };	// what the client has of a buffer
+// Linux-only diagnostics in the test host library. They are not wire ops.
+extern bool yudi_probe_placement(const Xm2vDevice *, bool);
+extern void yudi_probe_backing(const Xm2vBuffer *, uint64_t);
+
+struct sbuf { Xm2vBuffer *buf; uint8_t *mem; uint64_t len, opts, *hash; int refs; bool released, shared; };	// what the client has of a buffer
 struct sarg { uint64_t buf_id, base; };	// an argument encoder's argument buffer
 
 static int fd;
@@ -38,16 +44,20 @@ static void rd(void *p, size_t n) {
         if (n >= sizeof rbuf) { p = (char *)p + r; n -= r; } else { rpos = 0; rlen = r; }
     }
 }
-static void answer2(uint64_t req, const void *a, uint64_t an, const void *b, uint64_t bn) {
-    struct xr_ans h = { req, an + bn };
+static void answer_parts(uint64_t req, const void *a, uint64_t an, const void *b, uint64_t bn, int backing) {
+    struct xr_ans h = { req, backing >= 0 ? XR_FD_REPLY : an + bn };
     struct iovec iov[3] = { { &h, sizeof h }, { (void *)a, an }, { (void *)b, bn } };
     pthread_mutex_lock(&wr_mu);
     for (int i = 0; i < 3; i++) {
         const char *p = iov[i].iov_base; size_t n = iov[i].iov_len;
         while (n) { ssize_t r = send(fd, p, n, MSG_NOSIGNAL); if (r < 0 && errno == EINTR) continue; if (r <= 0) _exit(0); p += r; n -= r; }
     }
+    if (backing >= 0 && xr_send_descriptor(fd, backing)) _exit(2);
     st_answers++;
     pthread_mutex_unlock(&wr_mu);
+}
+static void answer2(uint64_t req, const void *a, uint64_t an, const void *b, uint64_t bn) {
+    answer_parts(req, a, an, b, bn, -1);
 }
 static void sv_answer(uint64_t req, const void *p, uint64_t n) { answer2(req, p, n, 0, 0); }
 static void sv_answer_u64(uint64_t req, uint64_t v) { sv_answer(req, &v, 8); }
@@ -82,6 +92,7 @@ static void sv_set(uint64_t id, void *p) {
         nobj = n;
     }
     obj[id] = p;
+    sargs[id] = (struct sarg){0};
 }
 static void sv_fail(uint32_t op) { if (st_fail++ < 200) fprintf(stderr, "[%d] %s failed: %s\n", getpid(), op_names[op], xm2v_last_error()); }
 static void sv_short(uint32_t op) { if (st_fail++ < 200) fprintf(stderr, "[%d] %s: the message is shorter than what it says\n", getpid(), op_names[op]); }
@@ -95,7 +106,7 @@ static void sbuf_unref(struct sbuf *b) {	// with buf_mu
 }
 // Appends the pages of a buffer that are not what the client has: (id, offset, length, bytes).
 static void changed_pages(uint64_t id, struct sbuf *b, uint8_t **out, size_t *n, size_t *cap) {
-    if (!b->mem) return;
+    if (!b->mem || b->shared) return;
     for (uint64_t i = 0, np = pages(b->len); i < np; i++) {
         uint64_t l = page_len(b, i), hsh = xr_hash(b->mem + i * XR_PAGE, l);
         if (hsh == b->hash[i]) continue;
@@ -109,12 +120,12 @@ static void changed_pages(uint64_t id, struct sbuf *b, uint8_t **out, size_t *n,
 }
 // The answer to a wait or a status: status, the error's text, the changed buffers.
 // A status of one that is not done brings no buffers: the answer that says it is done will.
-static void answer_status(uint64_t req, Xm2vCommandBuffer *cb, uint64_t *ids, struct sbuf **bufs, uint64_t nb, bool waited) {
+static void answer_status(uint64_t req, Xm2vCommandBuffer *cb, uint64_t *ids, struct sbuf **bufs, uint64_t nb) {
     uint64_t head[2 + 32] = { xm2v_command_buffer_status(cb), 0 };
     if (head[0] == 5) { char *e = (char *)(head + 2); size_t l = xm2v_command_buffer_error(cb, e, 250); head[1] = l < 249 ? l : 249; }
     uint8_t *out = 0; size_t n = 0, cap = 0;
     pthread_mutex_lock(&buf_mu);
-    for (uint64_t i = 0; i < nb; i++) { if (!bufs[i]->released && (waited || head[0] >= 4)) changed_pages(ids[i], bufs[i], &out, &n, &cap); sbuf_unref(bufs[i]); }
+    for (uint64_t i = 0; i < nb; i++) { if (!bufs[i]->released && head[0] == 4) changed_pages(ids[i], bufs[i], &out, &n, &cap); sbuf_unref(bufs[i]); }
     pthread_mutex_unlock(&buf_mu);
     answer2(req, head, 16 + ((head[1] + 7) & ~7ull), out, n);
     free(out);
@@ -122,14 +133,18 @@ static void answer_status(uint64_t req, Xm2vCommandBuffer *cb, uint64_t *ids, st
 struct wait_job { uint64_t req, timeout, nb, *ids; struct sbuf **bufs; Xm2vCommandBuffer *cb; const Xm2vSharedEvent *ev; uint64_t value; };
 static void *wait_thread(void *p) {
     struct wait_job *j = p;
-    if (j->cb) { xm2v_command_buffer_wait_until_completed(j->cb, j->timeout); answer_status(j->req, j->cb, j->ids, j->bufs, j->nb, true); }
+    if (j->cb) { xm2v_command_buffer_wait_until_completed(j->cb, j->timeout); answer_status(j->req, j->cb, j->ids, j->bufs, j->nb); }
     else sv_answer_u64(j->req, xm2v_shared_event_wait_until(j->ev, j->value, j->timeout));
     free(j->ids); free(j->bufs); free(j);
     return 0;
 }
 static void start_wait(struct wait_job *j) {
     pthread_t t; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setstacksize(&a, 256 << 10); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
-    if (pthread_create(&t, &a, wait_thread, j)) wait_thread(j);
+    // Blocking this decoder can deadlock a wait on a command not decoded yet.
+    if (pthread_create(&t, &a, wait_thread, j)) {
+        fprintf(stderr, "wait worker unavailable: closing the connection\n");
+        _exit(2);
+    }
     pthread_attr_destroy(&a);
 }
 static void notified(void *ctx, uint64_t value) { uint64_t d[2] = { (uint64_t)(uintptr_t)ctx, value }; sv_answer(XR_CALLBACK, d, sizeof d); }
@@ -163,6 +178,50 @@ static void *sv_render_ref(uint64_t id, bool buffer) {
     return p;
 }
 
+// Only the runtime knows when the final command and all derived textures
+// have retired. sbuf_unref drops the API handle but never unmaps its pages.
+static void sv_unmap_shared(void *ptr, uint64_t len, void *ctx) {
+    if (munmap(ptr, len)) _exit(2);
+    if (getenv("YUDI_M2V_TRACE"))
+        fprintf(stderr, "shared unmap token=%lu len=%lu\n", (unsigned long)(uintptr_t)ctx, (unsigned long)len);
+}
+
+static void sv_new_shared(uint64_t req, uint64_t id, uint64_t dev, uint64_t len, uint64_t opts) {
+    if (!req || !id || id >= SV_MAX_ID || sv_obj(id) || dev != 1 || !sv_obj(dev) || !xr_shareable(len, opts)) {
+        sv_answer_u64(req, 0);
+        return;
+    }
+    int backing = memfd_create("yudi-m2v", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    struct sbuf *s = calloc(1, sizeof *s);
+    if (backing < 0 || !s || ftruncate(backing, (off_t)len) ||
+        fcntl(backing, F_ADD_SEALS, XR_SEALS)) goto refused;
+    s->mem = xr_map_descriptor(backing, len);
+    if (s->mem == MAP_FAILED) goto refused;
+    s->buf = xm2v_buffer_new_no_copy_dealloc(sv_obj(dev), s->mem, len, opts,
+                                              sv_unmap_shared, (void *)(uintptr_t)req);
+    if (!s->buf) {
+        // A refusal never consumes the deallocator.
+        munmap(s->mem, len);
+        goto refused;
+    }
+    s->len = len;
+    s->opts = opts;
+    s->refs = 1;
+    s->shared = true;
+    if (getenv("YUDI_M2V_TRACE")) yudi_probe_backing(s->buf, req);
+    sv_set(id, s->buf);
+    sbufs[id] = s;
+    if (getenv("YUDI_M2V_TRACE"))
+        fprintf(stderr, "shared map token=%lu len=%lu\n", (unsigned long)req, (unsigned long)len);
+    answer_parts(req, NULL, 0, NULL, 0, backing);
+    close(backing);
+    return;
+refused:
+    if (backing >= 0) close(backing);
+    free(s);
+    sv_answer_u64(req, 0);
+}
+
 static void serve(void) {
     bool ready = false;
     size_t cap = 1 << 20; uint8_t *msg = aligned_alloc(64, cap);
@@ -182,6 +241,9 @@ static void serve(void) {
             if (ready || nid != 1) _exit(2);
             void *d = ver == XR_VERSION && !sv_bad ? xm2v_device_open(loader, icd, cache) : 0;
             if (!d) fprintf(stderr, "[%d] device_open (client version %lu): %s\n", getpid(), (unsigned long)ver, ver == XR_VERSION ? xm2v_last_error() : "version");
+            // Test control: compare the first frame against a settled device.
+            // Never wait on this probe during ordinary allocation or rendering.
+            if (d && getenv("YUDI_M2V_SETTLE") && !yudi_probe_placement(d, true)) _exit(3);
             sv_set(nid, d); sv_answer_u64(h.req, d != 0);
             if (!d) _exit(2);
             ready = true;
@@ -197,6 +259,11 @@ static void serve(void) {
         case OP_xm2v_texture_gpu_resource_id: { void *o = sv_obj(sv_u64(&m)); sv_answer_u64(h.req, o ? xm2v_texture_gpu_resource_id(o) : 0); break; }
         case OP_xm2v_sampler_gpu_resource_id: { void *o = sv_obj(sv_u64(&m)); sv_answer_u64(h.req, o ? xm2v_sampler_gpu_resource_id(o) : 0); break; }
 
+        case OP_BUFFER_SHARED: {
+            if (h.len != 32 || !h.req) _exit(2);
+            uint64_t id = sv_u64(&m), dev = sv_u64(&m), len = sv_u64(&m), opts = sv_u64(&m);
+            sv_new_shared(h.req, id, dev, len, opts);
+            break; }
         case OP_xm2v_buffer_new: {
             uint64_t nid = sv_u64(&m), dev = sv_u64(&m), len = sv_u64(&m), opts = sv_u64(&m), aligned = sv_u64(&m), has = sv_u64(&m);
             void *d = sv_obj(dev);
@@ -215,11 +282,12 @@ static void serve(void) {
         case OP_xm2v_buffer_release: {
             uint64_t id = sv_u64(&m); struct sbuf *s = id < nobj ? sbufs[id] : 0;
             if (!s) break;
+            if (getenv("YUDI_M2V_TRACE")) yudi_probe_placement(sv_obj(1), false);
             pthread_mutex_lock(&buf_mu); s->released = true; sbuf_unref(s); pthread_mutex_unlock(&buf_mu);
             sbufs[id] = 0; sv_set(id, 0); break; }
         case OP_BUFFER_WRITE: {
             uint64_t id = sv_u64(&m), off = sv_u64(&m), len = sv_u64(&m); struct sbuf *s = id < nobj ? sbufs[id] : 0;
-            if (sv_bad || !s || !s->mem || off > s->len || len > s->len - off || sv_left(m) < len) { sv_null(h.op, 0); break; }
+            if (sv_bad || !s || s->shared || !s->mem || off > s->len || len > s->len - off || sv_left(m) < len) { sv_null(h.op, 0); break; }
             pthread_mutex_lock(&buf_mu);
             memcpy(s->mem + off, m, len);
             for (uint64_t p = off / XR_PAGE; p * XR_PAGE < off + len; p++) s->hash[p] = xr_hash(s->mem + p * XR_PAGE, page_len(s, p));
@@ -313,7 +381,7 @@ static void serve(void) {
                 if (h.op == OP_xm2v_argument_encoder_set_argument_buffer && o) { sargs[eid].buf_id = a; sargs[eid].base = b; }
                 if (h.op == OP_xm2v_argument_encoder_set_argument_buffer_array_element && o) { sargs[eid].buf_id = a; sargs[eid].base = b + c * el; }
                 struct sbuf *s = sargs[eid].buf_id < nobj ? sbufs[sargs[eid].buf_id] : 0; uint64_t base = sargs[eid].base;
-                bool span = s && s->mem && base + el <= s->len;
+                bool span = s && !s->shared && s->mem && base <= s->len && el <= s->len - base;
                 uint8_t *before = span ? malloc(el + 1) : 0;
                 if (before) memcpy(before, s->mem + base, el);
                 switch (h.op) {
@@ -354,9 +422,9 @@ static void serve(void) {
             if (!o || sv_bad) { uint64_t r[2] = { 5, 0 }; sv_answer(h.req, r, 16); break; }
             uint64_t *ids = malloc((n + 1) * 8); struct sbuf **bufs = malloc((n + 1) * sizeof *bufs);
             pthread_mutex_lock(&buf_mu);
-            for (uint64_t i = 0; i < n; i++) { uint64_t id = sv_u64(&m); struct sbuf *b = id < nobj ? sbufs[id] : 0; if (b && b->mem) { b->refs++; ids[nb] = id; bufs[nb++] = b; } }
+            for (uint64_t i = 0; i < n; i++) { uint64_t id = sv_u64(&m); struct sbuf *b = id < nobj ? sbufs[id] : 0; if (b && b->mem && !b->shared) { b->refs++; ids[nb] = id; bufs[nb++] = b; } }
             pthread_mutex_unlock(&buf_mu);
-            answer_status(h.req, o, ids, bufs, nb, false);
+            answer_status(h.req, o, ids, bufs, nb);
             free(ids); free(bufs); break; }
         case OP_xm2v_command_buffer_wait_until_completed: {
             struct wait_job *j = calloc(1, sizeof *j);
@@ -364,7 +432,7 @@ static void serve(void) {
             if (!j->cb || sv_bad) { uint64_t r[2] = { 5, 0 }; sv_answer(h.req, r, 16); free(j); break; }
             j->ids = malloc((n + 1) * 8); j->bufs = malloc((n + 1) * sizeof *j->bufs);
             pthread_mutex_lock(&buf_mu);
-            for (uint64_t i = 0; i < n; i++) { uint64_t id = sv_u64(&m); struct sbuf *s = id < nobj ? sbufs[id] : 0; if (s && s->mem) { s->refs++; j->ids[j->nb] = id; j->bufs[j->nb++] = s; } }
+            for (uint64_t i = 0; i < n; i++) { uint64_t id = sv_u64(&m); struct sbuf *s = id < nobj ? sbufs[id] : 0; if (s && s->mem && !s->shared) { s->refs++; j->ids[j->nb] = id; j->bufs[j->nb++] = s; } }
             pthread_mutex_unlock(&buf_mu);
             start_wait(j); break; }
         case OP_xm2v_shared_event_wait_until: {
