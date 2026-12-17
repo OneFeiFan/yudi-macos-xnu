@@ -1,0 +1,10 @@
+gen_ops.h
+gen_client.inc
+gen_server.inc
+xm2v-server
+*-remote
+*-local
+*.so
+*.o
+*.air
+*.metallib
