@@ -14,8 +14,9 @@ struct xr_ans { uint64_t req; uint64_t len; };
 #define XR_CALLBACK (~0ull)
 #define XR_PAGE 4096ull	// the unit a buffer's changes are found and sent in
 // Yudi's operation table, render-pass layout and callback protocol differ from upstream.
-// Use a separate version space ("YD", revision 1) even if the open op still matches.
-#define XR_VERSION 0x59440001u
+// Use a separate version space ("YD", revision 2) even if the open op still matches.
+#define XR_VERSION 0x59440002u
+#define XR_FD_REPLY UINT64_MAX  // len tag, one ancillary record follows the header
 #define XR_MAX_MSG ((4ull << 30) + (1 << 20))	// a buffer's first contents are one message, and a buffer is 4 GB at most
 // A page's fingerprint: what changed since it was last sent is found by comparing these.
 static inline uint64_t xr_hash(const uint8_t *p, uint64_t n) {

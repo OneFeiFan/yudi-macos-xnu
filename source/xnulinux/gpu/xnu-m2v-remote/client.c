@@ -2,11 +2,11 @@
 // yudi's host-rendering experiment. The harness passes a connected socket to
 // each process. There is no network or in-process fallback.
 //
-// Objects: the caller's handle is a struct xh here, with the id the server knows the object by. Buffers keep their
-// contents in this process; a command buffer remembers the buffers its encoders name, and at commit the pages of those
-// that changed since they were last sent go first. Buffers the GPU may have written come back with the answer to
-// wait_until_completed.
+// The client keeps ordinary shared mappings through final use. Other buffers
+// use upstream page deltas. Only handles, never process pointers, go on wire.
+#define _GNU_SOURCE
 #include <errno.h>
+#include <time.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -19,6 +19,7 @@
 #include "xnu_m2v.h"
 #include "proto.h"
 #include "local_fd.h"
+#include "shared_fd.h"
 
 struct xh {
     uint64_t id;
@@ -29,12 +30,12 @@ struct xh {
     uint64_t serial;	// ids are used again: this is not
     uint64_t fmt;	// a texture's pixel format, 0 when it was not said
     // a buffer
-    uint8_t *mem; uint64_t len; uint64_t *hash; uint64_t opts; bool mapped;
+    uint8_t *mem; uint64_t len; uint64_t *hash; uint64_t opts; bool mapped, shared;
     struct xh *last_cb; uint32_t last_idx;
     uint64_t cached[2]; bool have[2];	// gpu address / resource id
     // a command buffer
     struct xh **ref; uint8_t *refw; uint32_t nref, capref;
-    bool committed, final, asked; uint32_t status; char *err;
+    bool committed, final, asked, uses_shared, retired; uint32_t status; char *err;
 };
 
 static pthread_mutex_t xr_mu = PTHREAD_MUTEX_INITIALIZER;	// the stream out, the handles
@@ -46,11 +47,18 @@ static uint64_t xr_next_serial = 1, xr_next_id = 1, *xr_free_ids; static size_t 
 static struct xh **xr_tab; static size_t xr_ntab;
 static uint64_t xr_next_req = 1, xr_cur_req;
 static pthread_cond_t xr_pending = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t xr_drained = PTHREAD_COND_INITIALIZER;
+static unsigned xr_retiring, xr_deferred;
+static unsigned long xr_page_bytes_in, xr_shared_grants;
 unsigned long xm2v_remote_answers, xm2v_remote_bytes_out, xm2v_remote_bytes_in, xm2v_remote_buffer_bytes, xm2v_remote_hashed;
 
-struct waiter { uint64_t req; uint8_t *data; uint64_t len; bool done; pthread_cond_t cv; struct waiter *next; uint64_t status_of, status_serial; };	// status_of: nobody waits, the answer is the status of the command buffer with that id and serial
+struct waiter { int backing; bool expects_fd, retire; uint64_t req; uint8_t *data; uint64_t len; bool done; pthread_cond_t cv; struct waiter *next; uint64_t status_of, status_serial; };	// status_of: nobody waits, the answer is the status of the command buffer with that id and serial
 static pthread_mutex_t rp_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct waiter *rp_waiters;
+// Only the existing flusher takes xr_mu for asynchronous replies. The sole
+// reader must always be able to drain the socket while another thread writes.
+static struct waiter *rp_ready, **rp_tail = &rp_ready;
+static bool rp_dirty;
 static int xr_nwait;	// answers being waited for
 struct notify { uint64_t token; Xm2vSharedEventNotifyFn fn; void *ctx; uint64_t value; struct notify *next; };
 static struct notify *rp_notifies; static uint64_t rp_next_token = 1;
@@ -58,7 +66,9 @@ static struct notify *rp_notifies; static uint64_t rp_next_token = 1;
 static void xr_die(const char *what) {
     if (!xr_dead) fprintf(stderr, "xm2v remote: %s: %s; the renderer is gone\n", what, strerror(errno));
     xr_dead = true;
+    pthread_cond_broadcast(&xr_drained);
     pthread_mutex_lock(&rp_mu);
+    pthread_cond_signal(&xr_pending);
     for (struct waiter *w = rp_waiters; w; w = w->next) { w->done = true; pthread_cond_signal(&w->cv); }
     pthread_mutex_unlock(&rp_mu);
 }
@@ -96,7 +106,11 @@ static void xr_free(struct xh *h) {
     if (xr_nfree == xr_capfree) { xr_capfree = xr_capfree ? xr_capfree * 2 : 1024; xr_free_ids = realloc(xr_free_ids, xr_capfree * sizeof *xr_free_ids); }
     xr_free_ids[xr_nfree++] = h->id;
     xr_tab[h->id] = 0;
-    if (h->mem) { if (h->mapped) munmap(h->mem, (h->len + 16383) & ~16383ull); else free(h->mem); }
+    if (h->mem) {
+        if (h->shared) munmap(h->mem, h->len);
+        else if (h->mapped) munmap(h->mem, (h->len + 16383) & ~16383ull);
+        else free(h->mem);
+    }
     free(h->hash); free(h->ref); free(h->refw); free(h->err);
     h->id = 0; h->kind = 0;
     free(h);
@@ -105,7 +119,12 @@ static void xr_retain(struct xh *b) { if (b) ++b->owners; }
 
 static uint8_t *xr_begin(uint32_t op, uint64_t req) {
     if (xr_outn + XR_ROOM > XR_OUT) xr_flush();
-    if (!xr_outn) pthread_cond_signal(&xr_pending);
+    if (!xr_outn) {
+        pthread_mutex_lock(&rp_mu);
+        rp_dirty = true;
+        pthread_cond_signal(&xr_pending);
+        pthread_mutex_unlock(&rp_mu);
+    }
     xr_msg = xr_out + xr_outn;
     struct xr_hdr h = { op, 0, 0, req };
     memcpy(xr_msg, &h, sizeof h);
@@ -130,8 +149,10 @@ static void xr_end_raw(uint8_t *m, const void *raw, uint64_t n) {	// the message
     xr_flush(); xr_write(raw, n);
 }
 static void xr_end(uint8_t *m) { xr_end_raw(m, 0, 0); }
-static uint64_t xr_req(void) {
+static uint64_t xr_request(bool expects_fd) {
     struct waiter *w = calloc(1, sizeof *w);
+    w->backing = -1;
+    w->expects_fd = expects_fd;
     pthread_cond_init(&w->cv, 0);
     pthread_mutex_lock(&rp_mu);
     w->req = xr_cur_req = xr_next_req++;
@@ -139,8 +160,9 @@ static uint64_t xr_req(void) {
     pthread_mutex_unlock(&rp_mu);
     return w->req;
 }
+static uint64_t xr_req(void) { return xr_request(false); }
 // Sends what is written, lets go of the stream and waits for the answer. The answer is the caller's to free.
-static uint8_t *xr_wait(uint64_t req, uint64_t *len) {
+static uint8_t *xr_collect(uint64_t req, uint64_t *len, int *backing) {
     xr_flush(); xr_unlock();
     pthread_mutex_lock(&rp_mu);
     struct waiter **pw = &rp_waiters, *w;
@@ -149,10 +171,14 @@ static uint8_t *xr_wait(uint64_t req, uint64_t *len) {
     for (pw = &rp_waiters; *pw != w; pw = &(*pw)->next) ;
     *pw = w->next; xr_nwait--;
     pthread_mutex_unlock(&rp_mu);
+    if (backing) *backing = w->backing;
     uint8_t *d = w->data; if (len) *len = d ? w->len : 0;
     pthread_cond_destroy(&w->cv); free(w);
     xm2v_remote_answers++;
     return d;
+}
+static uint8_t *xr_wait(uint64_t req, uint64_t *len) {
+    return xr_collect(req, len, NULL);
 }
 static uint64_t xr_wait_u64(uint64_t req) {
     uint64_t len, v = 0; uint8_t *d = xr_wait(req, &len);
@@ -161,6 +187,7 @@ static uint64_t xr_wait_u64(uint64_t req) {
 }
 
 static void xr_took_status_id(uint64_t id, uint64_t serial, uint8_t *d, uint64_t len);
+static void xr_finish_retire(uint64_t id, uint64_t serial, const uint8_t *d, uint64_t len);
 static void *xr_notify_thread(void *p) { struct notify *n = p; n->fn(n->ctx, n->value); free(n); return 0; }
 static bool xr_read(void *p, size_t n) {
     while (n) { ssize_t r = recv(xr_fd, p, n, 0); if (r < 0 && errno == EINTR) continue; if (r <= 0) return false; p = (char *)p + r; n -= r; xm2v_remote_bytes_in += r; }
@@ -171,6 +198,24 @@ static void *xr_reader(void *unused) {
     for (;;) {
         struct xr_ans a;
         if (!xr_read(&a, sizeof a)) break;
+        if (a.len == XR_FD_REPLY) {
+            int backing = xr_receive_descriptor(xr_fd);
+            if (backing < 0) break;
+            xm2v_remote_bytes_in++;
+            pthread_mutex_lock(&rp_mu);
+            struct waiter *w = rp_waiters;
+            while (w && w->req != a.req) w = w->next;
+            if (!w || !w->expects_fd || w->done) {
+                pthread_mutex_unlock(&rp_mu);
+                close(backing);
+                break;
+            }
+            w->backing = backing;
+            w->done = true;
+            pthread_cond_signal(&w->cv);
+            pthread_mutex_unlock(&rp_mu);
+            continue;
+        }
         if (a.len > XR_MAX_MSG || (a.req == XR_CALLBACK && a.len != 16)) break;
         uint8_t *d = malloc(a.len + 8);
         if (!d || !xr_read(d, a.len)) { free(d); break; }
@@ -183,10 +228,15 @@ static void *xr_reader(void *unused) {
         } else {
             struct waiter **pw = &rp_waiters, *w;
             while ((w = *pw) && w->req != a.req) pw = &w->next;
-            if (w && w->status_of) {	// asked without waiting (xm2v_command_buffer_status)
-                uint64_t id = w->status_of, serial = w->status_serial; *pw = w->next; pthread_cond_destroy(&w->cv); free(w);
+            if (w && w->status_of) {
+                *pw = w->next;
+                w->data = d;
+                w->len = a.len;
+                w->next = NULL;
+                *rp_tail = w;
+                rp_tail = &w->next;
+                pthread_cond_signal(&xr_pending);
                 pthread_mutex_unlock(&rp_mu);
-                xr_took_status_id(id, serial, d, a.len); free(d);
                 continue;
             }
             if (w) { w->data = d; w->len = a.len; w->done = true; pthread_cond_signal(&w->cv); } else free(d);
@@ -200,11 +250,26 @@ static void *xr_reader(void *unused) {
 static void *xr_flusher(void *unused) {
     (void)unused;
     for (;;) {
-        xr_lock();
-        while (!xr_outn && !xr_dead) pthread_cond_wait(&xr_pending, &xr_mu);
-        xr_unlock();
-        if (xr_dead) return 0;
-        usleep(1000);
+        pthread_mutex_lock(&rp_mu);
+        while (!rp_dirty && !rp_ready && !xr_dead) pthread_cond_wait(&xr_pending, &rp_mu);
+        struct waiter *list = rp_ready;
+        rp_ready = NULL;
+        rp_tail = &rp_ready;
+        rp_dirty = false;
+        pthread_mutex_unlock(&rp_mu);
+        if (!list && !xr_dead) usleep(1000);
+        while (list) {
+            struct waiter *w = list;
+            list = w->next;
+            if (w->retire)
+                xr_finish_retire(w->status_of, w->status_serial, w->data, w->len);
+            else
+                xr_took_status_id(w->status_of, w->status_serial, w->data, w->len);
+            free(w->data);
+            pthread_cond_destroy(&w->cv);
+            free(w);
+        }
+        if (xr_dead) return NULL;
         xr_lock(); xr_flush(); xr_unlock();
     }
 }
@@ -217,7 +282,7 @@ static void xr_hash_all(struct xh *b) { for (uint64_t i = 0, n = xr_pages(b->len
 static bool xr_cpu_visible(const struct xh *b) { return ((b->opts >> 4) & 15) != 2; }	// not MTLStorageModePrivate
 // Sends the pages of a buffer that are not what the server has.
 static void xr_sync_buffer(struct xh *b) {
-    if (!b->mem || !xr_cpu_visible(b)) return;
+    if (b->shared || !b->mem || !xr_cpu_visible(b)) return;
     uint64_t n = xr_pages(b->len), run = ~0ull;
     xm2v_remote_hashed += b->len;
     for (uint64_t i = 0; i <= n; i++) {
@@ -240,6 +305,7 @@ static void xr_ref_buffer(struct xh *owner, struct xh *b, bool write) {
     for (uint32_t i = 0; i < cb->nref; i++) if (cb->ref[i] == b) { cb->refw[i] |= write; b->last_cb = cb; b->last_idx = i; return; }
     if (cb->nref == cb->capref) { cb->capref = cb->capref ? cb->capref * 2 : 16; cb->ref = realloc(cb->ref, cb->capref * sizeof *cb->ref); cb->refw = realloc(cb->refw, cb->capref); }
     xr_retain(b);
+    cb->uses_shared |= b->shared;
     b->last_cb = cb; b->last_idx = cb->nref; cb->ref[cb->nref] = b; cb->refw[cb->nref++] = write;
 }
 // A texture over a buffer: the buffer is what goes and comes. Written only where the GPU may write the texture: a buffer
@@ -251,7 +317,8 @@ static void xr_take_ranges(const uint8_t *d, const uint8_t *end, struct xh *only
         uint64_t id, off, len; memcpy(&id, d, 8); memcpy(&off, d + 8, 8); memcpy(&len, d + 16, 8); d += 24;
         struct xh *b = only ? only : id < xr_ntab ? xr_tab[id] : 0;
         if (len > (uint64_t)(end - d)) break;
-        if (b && b->kind == K_Xm2vBuffer && b->mem && off <= b->len && len <= b->len - off) {
+        if (b && !b->shared && b->kind == K_Xm2vBuffer && b->mem && off <= b->len && len <= b->len - off) {
+            xr_page_bytes_in += len;
             memcpy(b->mem + off, d, len);
             if (!only) for (uint64_t p = off / XR_PAGE; p * XR_PAGE < off + len; p++) b->hash[p] = xr_hash(b->mem + p * XR_PAGE, xr_page_len(b, p));
         }
@@ -259,11 +326,42 @@ static void xr_take_ranges(const uint8_t *d, const uint8_t *end, struct xh *only
     }
 }
 
+// The server grants a fresh mapping in one reply. Do not expose a handle
+// until the local mapping is valid. A refused import is never silently retried
+// as a different allocation with the same wire ID.
+static Xm2vBuffer *xr_new_shared(Xm2vDevice *dev, struct xh *b, const void *bytes) {
+    uint64_t req = xr_request(true);
+    uint8_t *m = xr_begin(OP_BUFFER_SHARED, req);
+    m = xr_u64(m, b->id); m = xr_u64(m, XID(dev));
+    m = xr_u64(m, b->len); m = xr_u64(m, b->opts);
+    xr_end(m);
+    int backing = -1;
+    free(xr_collect(req, NULL, &backing)); // drops xr_mu
+    if (backing < 0) {
+        xr_lock(); xr_free(b); xr_unlock();
+        return NULL;
+    }
+    void *mem = xr_map_descriptor(backing, b->len);
+    close(backing);
+    if (mem == MAP_FAILED) {
+        xr_lock(); xr_drop_buffer(b); xr_unlock();
+        return NULL;
+    }
+    b->mem = mem;
+    b->shared = true;
+    __atomic_fetch_add(&xr_shared_grants, 1, __ATOMIC_RELAXED);
+    if (bytes) memcpy(b->mem, bytes, b->len);
+    return (Xm2vBuffer *)b;
+}
+
 static Xm2vBuffer *xr_buffer_new(Xm2vDevice *dev, uint64_t length, uint64_t opts, const void *bytes, uint64_t aligned) {
     if (!dev || !length || length > (4ull << 30)) return 0;
     xr_lock();
     struct xh *b = xr_new(K_Xm2vBuffer, 0);
     b->len = length; b->opts = opts;
+    const char *mode = getenv("YUDI_M2V_SHARED");
+    if (!aligned && xr_shareable(length, opts) && mode && !strcmp(mode, "1"))
+        return xr_new_shared(dev, b, bytes);
     if (length >= 16384) { b->mem = mmap(0, (length + 16383) & ~16383ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0); b->mapped = true; if (b->mem == MAP_FAILED) b->mem = 0; }
     else b->mem = calloc(1, (length + 63) & ~63ull);
     if (!b->mem) { xr_free(b); xr_unlock(); return 0; }
@@ -334,9 +432,14 @@ const char *xm2v_last_error(void) {
     xr_err[d ? len : 0] = 0; free(d);
     return xr_err;
 }
-static void xr_start_threads(void) {
+static bool xr_start_threads(void) {
     xr_out = malloc(XR_OUT);
-    pthread_t t; pthread_create(&t, 0, xr_reader, 0); pthread_detach(t); pthread_create(&t, 0, xr_flusher, 0); pthread_detach(t);
+    pthread_t t;
+    if (!xr_out || pthread_create(&t, NULL, xr_flusher, NULL)) return false;
+    pthread_detach(t);
+    if (pthread_create(&t, NULL, xr_reader, NULL)) return false;
+    pthread_detach(t);
+    return true;
 }
 static bool xr_connect(void) {
     xr_fd = xr_local_fd();
@@ -344,7 +447,11 @@ static bool xr_connect(void) {
         snprintf(xr_err, sizeof xr_err, "missing or invalid XM2V_LOCAL_FD");
         return false;
     }
-    xr_start_threads();
+    if (!xr_start_threads()) {
+        shutdown(xr_fd, SHUT_RDWR);
+        xr_die("start transport workers");
+        return false;
+    }
     return true;
 }
 Xm2vDevice *xm2v_device_open_direct(const char *loader, uintptr_t pfn, const char *icd, const char *cache) {
@@ -358,7 +465,24 @@ Xm2vDevice *xm2v_device_open_direct(const char *loader, uintptr_t pfn, const cha
     return (Xm2vDevice *)d;
 }
 Xm2vDevice *xm2v_device_open(const char *loader, const char *icd, const char *cache) { return xm2v_device_open_direct(loader, 0, icd, cache); }
-void xm2v_device_release(Xm2vDevice *dev) { (void)dev; }
+void xm2v_device_release(Xm2vDevice *dev) {
+    if (!dev) return;
+    xr_lock();
+    // One device per offline process. Drain only deferred releases at teardown.
+    // A stalled peer never authorizes reuse of an in-flight ID.
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += 5;
+    while (xr_retiring && !xr_dead) {
+        if (pthread_cond_timedwait(&xr_drained, &xr_mu, &until)) break;
+    }
+    xr_flush();
+    if (getenv("YUDI_M2V_TRACE"))
+        fprintf(stderr, "wire grants=%lu hashed=%lu uploaded=%lu returned=%lu pending=%u dead=%d deferred=%u\n",
+                __atomic_load_n(&xr_shared_grants, __ATOMIC_RELAXED), xm2v_remote_hashed,
+                xm2v_remote_buffer_bytes, xr_page_bytes_in, xr_retiring, (int)xr_dead, xr_deferred);
+    xr_unlock();
+}
 // An answer that is a string, as the functions with (out, size) give it.
 static size_t xr_string(uint8_t *d, uint64_t len, char *out, size_t size) {
     if (!d) return 0;
@@ -614,11 +738,58 @@ Xm2vCommandBuffer *xm2v_command_buffer_new(Xm2vQueue *q) {
     xr_unlock();
     return (Xm2vCommandBuffer *)cb;
 }
-void xm2v_command_buffer_release(Xm2vCommandBuffer *cb) {
+static void xr_release_command(struct xh *cb) {
+    uint8_t *m = xr_begin(OP_xm2v_command_buffer_release, 0);
+    m = xr_u64(m, cb->id);
+    xr_end(m);
+    xr_free(cb);
+}
+
+static void xr_finish_retire(uint64_t id, uint64_t serial, const uint8_t *d, uint64_t len) {
+    uint64_t result[2] = {0};
+    if (len == sizeof result) memcpy(result, d, sizeof result);
+    xr_lock();
+    struct xh *cb = id < xr_ntab ? xr_tab[id] : NULL;
+    if (!cb || cb->serial != serial || cb->kind != K_Xm2vCommandBuffer || result[0] != 4 || result[1]) {
+        // Completion is not established. Discard the connection, never recycle
+        // this ID or issue a second submission.
+        shutdown(xr_fd, SHUT_RDWR);
+        xr_die("unconfirmed retirement");
+    } else {
+        xr_release_command(cb);
+        --xr_retiring;
+        pthread_cond_broadcast(&xr_drained);
+    }
+    xr_unlock();
+}
+
+void xm2v_command_buffer_release(Xm2vCommandBuffer *c) {
+    struct xh *cb = (struct xh *)c;
     if (!cb) return;
     xr_lock();
-    uint8_t *m = xr_begin(OP_xm2v_command_buffer_release, 0); m = xr_u64(m, XID(cb)); xr_end(m);
-    xr_free((struct xh *)cb);
+    if (cb->uses_shared && cb->committed && !cb->retired && !xr_dead) {
+        // The caller is done, but M2V may still be using the backing. Reuse
+        // the existing wait worker and reader. Do not block the caller: a
+        // different command may still need to signal this one.
+        uint64_t req = xr_req();
+        pthread_mutex_lock(&rp_mu);
+        struct waiter *w = rp_waiters;
+        w->status_of = cb->id;
+        w->status_serial = cb->serial;
+        w->retire = true;
+        xr_nwait--;
+        pthread_mutex_unlock(&rp_mu);
+        ++xr_retiring;
+        ++xr_deferred;
+        uint8_t *m = xr_begin(OP_xm2v_command_buffer_wait_until_completed, req);
+        m = xr_u64(m, cb->id);
+        m = xr_u64(m, 0); // wait until terminal
+        m = xr_u64(m, 0); // no readback for a discarded command
+        xr_end(m);
+        xr_flush();
+    } else {
+        xr_release_command(cb);
+    }
     xr_unlock();
 }
 bool xm2v_command_buffer_commit(Xm2vCommandBuffer *c) {
@@ -661,7 +832,7 @@ static void xr_lost(struct xh *cb) {
 static uint8_t *xr_written(uint8_t *m, const struct xh *cb) {
     uint8_t *count = m; uint64_t n = 0; m += 8;
     for (uint32_t i = 0; i < cb->nref && n < 4096; i++)
-        if (cb->refw[i] && cb->ref[i]->kind == K_Xm2vBuffer && xr_cpu_visible(cb->ref[i])) { m = xr_u64(m, cb->ref[i]->id); n++; }
+        if (cb->refw[i] && !cb->ref[i]->shared && cb->ref[i]->kind == K_Xm2vBuffer && xr_cpu_visible(cb->ref[i])) { m = xr_u64(m, cb->ref[i]->id); n++; }
     xr_u64(count, n);
     return m;
 }
@@ -678,7 +849,9 @@ bool xm2v_command_buffer_wait_until_completed(Xm2vCommandBuffer *c, uint64_t tim
     uint64_t len; uint8_t *d = xr_wait(req, &len);
     xr_took_status_id(id, serial, d, len);
     free(d);
-    xr_lock(); xr_lost(cb); bool ok = cb->status == 4; xr_unlock();
+    xr_lock(); xr_lost(cb); bool ok = cb->status == 4;
+    if (ok) cb->retired = true;
+    xr_unlock();
     return ok;
 }
 // What is known of it now, without waiting: a committed one that is not done is asked about, and the answer is what a
