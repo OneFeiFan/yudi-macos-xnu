@@ -2113,6 +2113,16 @@ impl Imported {
     }
 }
 
+// Keep host pages mapped on process exit or when a parked device may still read them.
+// Guard access to the device table even on runtime threads. End this section before
+// running a deallocator or dropping a keep-alive.
+fn keep_host_pages(device: &Device) -> bool {
+    let Some(_busy) = exit_guard::enter() else {
+        return true;
+    };
+    crate::release::parked(device.shared().vk().handle())
+}
+
 impl Drop for Imported {
     fn drop(&mut self) {
         let left = (self.after.get_mut())
@@ -2125,7 +2135,7 @@ impl Drop for Imported {
         // If the VkDevice was parked (e.g. watchdog/device-lost), vkFreeMemory will be skipped
         // because the driver may still be reading these imported host pages; never run caller
         // deallocators or drop keep-alives that could unmap the pages out from under the driver.
-        if crate::release::parked(self.device.shared().vk().handle()) {
+        if keep_host_pages(&self.device) {
             if let Some(after) = after {
                 std::mem::forget(after);
             }
@@ -2231,17 +2241,8 @@ impl Drop for HostPages {
         let Some(release) = self.release.take() else {
             return;
         };
-        // The exit guard runs no deallocator and drops no keep-alive.
-        let Some(busy) = exit_guard::enter() else {
-            // The process is exiting: the pages stay imported to its end (`exit_guard`).
-            release.keep();
-            return;
-        };
-        drop(busy);
         let import = &self.import;
-        // If the VkDevice is parked, its driver may still be reading these host pages; keep them
-        // mapped instead of invoking the caller's deallocator (which would munmap under the driver).
-        if crate::release::parked(import.device.shared().vk().handle()) {
+        if keep_host_pages(&import.device) {
             release.keep();
             return;
         }
