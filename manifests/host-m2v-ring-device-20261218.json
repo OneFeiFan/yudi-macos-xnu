@@ -1,0 +1,109 @@
+{
+  "date": "2026-12-18",
+  "scope": "yudi single-user macOS to Android, single-client M2V ring. Direct probes only.",
+  "source_revision": "00c80885000c99ca82235fc8eadb1d66398d6bed",
+  "guest_link": "clang-21, arm64e-apple-macos14.0, MacOSX26.1.sdk, Apple ld-classic; linked client.o + xnu-view.o into each CLI",
+  "kernel": "5.10.272",
+  "kit_source_revision": "6241b5d8b62652357e1797e48b7f3585434dd71c",
+  "driver": "Turnip Adreno (TM) 725",
+  "sha256": {
+    "host": {
+      "xm2v-hostcall": "c80aebe59abd406d560b09f5047afaf202de62ab58e44e04a998e42eec050eae",
+      "libxnu_m2v.so": "6fe96c90fa85a51f88d0732f9201b7bf5af95a2abe0f6124aca276df10808b1b"
+    },
+    "guest": {
+      "surface-remote": "d9961896bff980b1722fa7e4d83c6ffc9a581e96133049b47f3281608c64b532",
+      "release-remote": "87e5538518028d2592d0d8d7f357314bcc77c4d87b59904a7f2d44635fbcf18b"
+    },
+    "kit": {
+      "firmware/kc.bin": "ab781cddd4b0c4c418f401ffe3ba7408af8a5b0ede69119d19034324c451068f",
+      "lib/libvulkan.so.1": "1384294a60185c780fb324dfa87fc3367bdd6e4f71a8307a52c329ca2bcafe0a",
+      "lib/libvulkan_freedreno.so": "33b4acfbc04205d34e57178301b32f06df1539568fcb1e9b37688a3e777163ab",
+      "modules/xnu.ko": "65766cd24dd957a4f5eba0d7ae5882d80f602772bf813e1da4412fe6409cd084",
+      "modules/yudi_dma16.ko": "a3e31c7bff55fedeccaf5f0d44ed86aad65f09d50f7fdb8696b994c5992b1bd7",
+      "modules/yudi_scanout.ko": "1d93d1ded19c06bcf8dc5d9bf0b66eee4fed2b1a1e51e403e4277aa11cf3b2f6"
+    },
+    "local_evidence_archive": "46ee640348269275869f8549cf33f0a6d349c5a290a614b511d3cc5e1d786365"
+  },
+  "initial_failure": "surface1: dyld reported different Team IDs for the dynamic client library, exit 134 before any GPU session. The self-contained CLIs use only IOKit and libSystem. No guest trust policy changes.",
+  "cases": [
+    {
+      "session": "surface2",
+      "probe": "surface",
+      "kgsl_issue_submit_retire_matched": 128,
+      "dma_buf_imports": 1,
+      "wire_buffer_bytes": 0,
+      "drain": {
+        "ops": 24,
+        "bytes": 1224,
+        "answers": 9,
+        "failures": 0
+      },
+      "placement": {
+        "in_place": 0,
+        "promoted": 0,
+        "shadows": 1,
+        "copies": 2,
+        "texels_in": 0,
+        "texels_back": 5494
+      },
+      "settle_ms": null,
+      "dma16_charged_after": 0,
+      "dma16_cached_after": 557056
+    },
+    {
+      "session": "release1",
+      "probe": "release",
+      "kgsl_issue_submit_retire_matched": 34,
+      "dma_buf_imports": 2,
+      "wire_buffer_bytes": 0,
+      "drain": {
+        "ops": 23,
+        "bytes": 976,
+        "answers": 5,
+        "failures": 0
+      },
+      "placement": {
+        "in_place": 0,
+        "promoted": 0,
+        "shadows": 0,
+        "copies": 0,
+        "texels_in": 0,
+        "texels_back": 0
+      },
+      "settle_ms": null,
+      "dma16_charged_after": 0,
+      "dma16_cached_after": 573440
+    },
+    {
+      "session": "settled1",
+      "probe": "surface",
+      "kgsl_issue_submit_retire_matched": 714,
+      "dma_buf_imports": 1,
+      "wire_buffer_bytes": 0,
+      "drain": {
+        "ops": 24,
+        "bytes": 1224,
+        "answers": 9,
+        "failures": 0
+      },
+      "placement": {
+        "in_place": 1,
+        "promoted": 0,
+        "shadows": 0,
+        "copies": 0,
+        "texels_in": 0,
+        "texels_back": 0
+      },
+      "settle_ms": 2998,
+      "dma16_charged_after": 0,
+      "dma16_cached_after": 573440
+    }
+  ],
+  "notes": [
+    "KGSL covers the full context including hardware capability checks. These counts do not measure FPS.",
+    "The default and settled cases validated two different 67 x 41 BGRA frames each, pitch 320, padding and tail intact. The settled case enabled YUDI_M2V_SETTLE for measurement only.",
+    "Recycled bytes remain in the heap for reuse. End-of-session charged bytes were zero.",
+    "No Metal plugin, WindowServer, scanout, cross-process IOSurface or desktop stress validation in these sessions."
+  ]
+}

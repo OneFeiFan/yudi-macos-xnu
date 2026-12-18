@@ -16,9 +16,12 @@ jobs:
           bash "$PROBE/build-ring-guest.sh" out
           cd out
           shasum -a 256 -c SHA256SUMS
-          otool -L libxnu_m2v_remote.dylib
+          (cd cli && shasum -a 256 -c SHA256SUMS)
+          otool -L libxnu_m2v_remote.dylib cli/surface-remote cli/release-remote
           git rev-parse HEAD > SOURCE-REVISION
-          tar -czf ../guest-arm64e.tar.gz libxnu_m2v_remote.dylib surface-remote release-remote SHA256SUMS SOURCE-REVISION
+          tar -czf ../guest-arm64e.tar.gz libxnu_m2v_remote.dylib \
+            surface-remote release-remote SHA256SUMS SOURCE-REVISION \
+            cli/surface-remote cli/release-remote cli/SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
           name: m2v-ring-guest-arm64e
