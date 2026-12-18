@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Host side of the experimental XnuDrm MAP. The only allocation source here
+// is the regular yudi DMA16 heap. XLATE is a lookup, not a pin operation.
+#define _GNU_SOURCE
+#include "xnu-map.h"
+#include "xnu_m2v.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/dma-heap.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#define HOST_PAGE 4096u
+struct xnu_hostcall_xlate { uint64_t va, len, out, max; };
+#define XNU_HOSTCALL_XLATE _IOWR('X', 1, struct xnu_hostcall_xlate)
+_Static_assert(sizeof(struct xnudrm_range) == 16 && sizeof(struct xnudrm_hdr) == 40, "XnuDrm ABI");
+
+struct backing {
+    struct backing *next;
+    uint64_t token;
+    void *va;
+    size_t size;
+    int fd;
+    bool bound;
+    atomic_uint refs; // one for the XNU slot, one for M2V until its deallocator
+};
+struct xr_maps {
+    uint32_t owner;
+    int heap, hc;
+    pthread_mutex_t lock;
+    struct backing *head;
+};
+#ifdef XR_MAP_TEST
+extern int xr_test_alloc(int heap, size_t size);
+extern int xr_test_translate(int hc, int fd, size_t size, uint64_t *frames);
+extern void xr_test_released(uint64_t token, size_t size);
+#define allocate xr_test_alloc
+#define translate xr_test_translate
+#else
+extern Xm2vBuffer *yudi_host_buffer_dma16(Xm2vDevice *, void *, uint64_t, int, uint64_t,
+                                          Xm2vDeallocatorFn, void *);
+static int allocate(int heap, size_t size) {
+    struct dma_heap_allocation_data req = { .len = size, .fd_flags = O_CLOEXEC | O_RDWR };
+    return ioctl(heap, DMA_HEAP_IOCTL_ALLOC, &req) ? -errno : (int)req.fd;
+}
+static int translate(int hc, const struct backing *b, uint64_t *frames) {
+    struct xnu_hostcall_xlate req = { (uintptr_t)b->va, b->size, (uintptr_t)frames, b->size / HOST_PAGE };
+    return ioctl(hc, XNU_HOSTCALL_XLATE, &req) ? -errno : 0;
+}
+#endif
+
+struct xr_maps *xr_maps_open(uint32_t owner, int dma16, int hostcall) {
+    if (!owner || dma16 < 0 || hostcall < 0) return NULL;
+    struct xr_maps *s = calloc(1, sizeof *s);
+    if (!s || pthread_mutex_init(&s->lock, NULL)) { free(s); return NULL; }
+    s->owner = owner;
+    s->heap = dma16;
+    s->hc = hostcall;
+    return s;
+}
+
+static void put(struct backing *b) {
+    if (atomic_fetch_sub_explicit(&b->refs, 1, memory_order_acq_rel) != 1) return;
+    munmap(b->va, b->size);
+    close(b->fd);
+#ifdef XR_MAP_TEST
+    xr_test_released(b->token, b->size);
+#endif
+    free(b);
+}
+
+static void gpu_drop(void *ptr, uint64_t bytes, void *ctx) {
+    (void)ptr; (void)bytes;
+    put(ctx); // can run after CLOSE, never refers to the session
+}
+
+void xr_maps_close(struct xr_maps *s) {
+    if (!s) return;
+    while (s->head) {
+        struct backing *b = s->head;
+        s->head = b->next;
+        put(b);
+    }
+    pthread_mutex_destroy(&s->lock);
+    free(s);
+}
+
+// DMA16 guarantees four adjacent 4 KiB frames per guest page. Check
+// the complete group before publishing it. Only merge in logical order.
+static int ranges_for(struct xr_maps *s, struct backing *b, struct xnudrm_range *out, size_t capacity) {
+    size_t count = b->size / HOST_PAGE;
+    uint64_t *frames = calloc(count, sizeof *frames);
+    if (!frames) return -ENOMEM;
+#ifdef XR_MAP_TEST
+    int status = translate(s->hc, b->fd, b->size, frames);
+#else
+    int status = translate(s->hc, b, frames);
+#endif
+    int n = 0;
+    for (size_t i = 0; !status && i < count; i += 4) {
+        uint64_t pa = frames[i];
+        if (!pa || pa >= (UINT64_C(1) << 44) || (pa & (XR_MAP_PAGE - 1)) ||
+            frames[i+1] != pa + HOST_PAGE || frames[i+2] != pa + 2*HOST_PAGE ||
+            frames[i+3] != pa + 3*HOST_PAGE) { status = -EINVAL; break; }
+        if (n && out[n-1].pa + out[n-1].len == pa) {
+            out[n-1].len += XR_MAP_PAGE;
+        } else {
+            if ((size_t)n >= capacity) { status = -E2BIG; break; }
+            out[n++] = (struct xnudrm_range){pa, XR_MAP_PAGE};
+        }
+    }
+    free(frames);
+    return status ? status : n;
+}
+
+static int new_map(struct xr_maps *s, struct xnudrm_hdr *h, struct xnudrm_range *out, size_t capacity) {
+    size_t size = xr_map_size(h->arg1);
+    if (!size || size != h->arg1 || !out || !capacity || h->arg0 != XR_ALLOCATE_MAP) return -EINVAL;
+    struct backing *b = calloc(1, sizeof *b);
+    if (!b) return -ENOMEM;
+    b->fd = allocate(s->heap, size);
+    if (b->fd < 0) { int err = b->fd; free(b); return err; }
+    b->va = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, b->fd, 0);
+    if (b->va == MAP_FAILED) { int err = errno; close(b->fd); free(b); return -err; }
+    b->size = size;
+    atomic_init(&b->refs, 1);
+    int n = ranges_for(s, b, out, capacity);
+    if (n <= 0) { put(b); return n ? n : -EINVAL; }
+
+    // Never reuse a token in this process. The low word stays zero, so
+    // truncation in a legacy daemon cannot target one of its live slots.
+    static atomic_uint_fast64_t serial;
+    uint64_t id = atomic_fetch_add(&serial, 1) + 1;
+    if (id > UINT32_MAX) { put(b); return -EOVERFLOW; }
+    b->token = h->arg0 = id << 32;
+    h->payload_len = n * sizeof(*out);
+    pthread_mutex_lock(&s->lock);
+    b->next = s->head;
+    s->head = b;
+    pthread_mutex_unlock(&s->lock);
+    return 0;
+}
+
+static int unmap(struct xr_maps *s, uint64_t id) {
+    pthread_mutex_lock(&s->lock);
+    struct backing **p = &s->head;
+    while (*p && (*p)->token != id) p = &(*p)->next;
+    struct backing *b = *p;
+    if (b) *p = b->next;
+    pthread_mutex_unlock(&s->lock);
+    if (!b) return -ENOENT;
+    put(b);
+    return 0;
+}
+
+int xr_maps_dispatch(struct xr_maps *s, struct xnudrm_hdr *h, struct xnudrm_range *out, size_t capacity) {
+    if (!h) return -EINVAL;
+    bool valid = s && h->magic == XNUDRM_MAGIC && h->client == s->owner && !h->payload_len &&
+                 !h->status && !h->pad;
+    h->payload_len = 0;
+    int rc = -EINVAL;
+    if (valid && h->op == XNUDRM_MAP) rc = new_map(s, h, out, capacity);
+    if (valid && h->op == XNUDRM_UNMAP && h->arg0 && !h->arg1) rc = unmap(s, h->arg0);
+    h->status = rc;
+    return rc;
+}
+
+Xm2vBuffer *xr_maps_bind(struct xr_maps *s, Xm2vDevice *dev, uint64_t token, uint64_t bytes, void **base) {
+    if (!s || !dev || !base || !xr_map_size(bytes)) return NULL;
+    pthread_mutex_lock(&s->lock);
+    struct backing *b = s->head;
+    while (b && b->token != token) b = b->next;
+    if (!b || b->bound || b->size != xr_map_size(bytes)) {
+        pthread_mutex_unlock(&s->lock);
+        return NULL;
+    }
+    b->bound = true;
+    atomic_fetch_add(&b->refs, 1);
+    pthread_mutex_unlock(&s->lock);
+    // No GPU operation under the table lock or on the hostcall thread.
+#ifdef XR_MAP_TEST
+    // Regular files are never advertised as hardware DMA-BUFs.
+    Xm2vBuffer *buf = xm2v_buffer_new_no_copy_dealloc(dev, b->va, bytes, 0, gpu_drop, b);
+#else
+    Xm2vBuffer *buf = yudi_host_buffer_dma16(dev, b->va, bytes, b->fd, b->size, gpu_drop, b);
+#endif
+    if (!buf) { put(b); return NULL; } // failure consumes the token, the guest still unmaps
+    *base = b->va;
+    return buf;
+}

@@ -25,6 +25,13 @@ extern void yudi_probe_backing(const Xm2vBuffer *, uint64_t);
 struct sbuf { Xm2vBuffer *buf; uint8_t *mem; uint64_t len, opts, *hash; int refs; bool released, shared; };	// what the client has of a buffer
 struct sarg { uint64_t buf_id, base; };	// an argument encoder's argument buffer
 
+#ifdef XR_XNU_MAP
+// This server serves one client. No client IDs come from the M2V stream.
+static struct xr_maps *session_maps;
+#ifdef XR_MAP_TEST
+extern struct xr_maps *xr_test_start(void);
+#endif
+#endif
 static int fd;
 static const char *loader, *icd, *cache = "/tmp/m2v-cache";
 static void **obj; static struct sbuf **sbufs; static struct sarg *sargs; static size_t nobj;
@@ -186,13 +193,19 @@ static void sv_unmap_shared(void *ptr, uint64_t len, void *ctx) {
         fprintf(stderr, "shared unmap token=%lu len=%lu\n", (unsigned long)(uintptr_t)ctx, (unsigned long)len);
 }
 
-static void sv_new_shared(uint64_t req, uint64_t id, uint64_t dev, uint64_t len, uint64_t opts) {
+static void sv_new_shared(uint64_t req, uint64_t id, uint64_t dev, uint64_t len, uint64_t opts, uint64_t token) {
     if (!req || !id || id >= SV_MAX_ID || sv_obj(id) || dev != 1 || !sv_obj(dev) || !xr_shareable(len, opts)) {
         sv_answer_u64(req, 0);
         return;
     }
-    int backing = memfd_create("yudi-m2v", MFD_CLOEXEC | MFD_ALLOW_SEALING);
     struct sbuf *s = calloc(1, sizeof *s);
+#ifdef XR_XNU_MAP
+    void *base = NULL;
+    if (!xr_map_eligible(len, opts) || !s || !(s->buf = xr_maps_bind(session_maps, sv_obj(dev), token, len, &base))) goto refused;
+    s->mem = base;
+#else
+    (void)token;
+    int backing = memfd_create("yudi-m2v", MFD_CLOEXEC | MFD_ALLOW_SEALING);
     if (backing < 0 || !s || ftruncate(backing, (off_t)len) ||
         fcntl(backing, F_ADD_SEALS, XR_SEALS)) goto refused;
     s->mem = xr_map_descriptor(backing, len);
@@ -204,20 +217,27 @@ static void sv_new_shared(uint64_t req, uint64_t id, uint64_t dev, uint64_t len,
         munmap(s->mem, len);
         goto refused;
     }
+#endif
     s->len = len;
     s->opts = opts;
     s->refs = 1;
     s->shared = true;
-    if (getenv("YUDI_M2V_TRACE")) yudi_probe_backing(s->buf, req);
+    if (getenv("YUDI_M2V_TRACE")) yudi_probe_backing(s->buf, token ? token : req);
     sv_set(id, s->buf);
     sbufs[id] = s;
     if (getenv("YUDI_M2V_TRACE"))
-        fprintf(stderr, "shared map token=%lu len=%lu\n", (unsigned long)req, (unsigned long)len);
+        fprintf(stderr, "shared map token=%lu len=%lu\n", (unsigned long)(token ? token : req), (unsigned long)len);
+#ifdef XR_XNU_MAP
+    sv_answer_u64(req, token);
+#else
     answer_parts(req, NULL, 0, NULL, 0, backing);
     close(backing);
+#endif
     return;
 refused:
+#ifndef XR_XNU_MAP
     if (backing >= 0) close(backing);
+#endif
     free(s);
     sv_answer_u64(req, 0);
 }
@@ -260,9 +280,13 @@ static void serve(void) {
         case OP_xm2v_sampler_gpu_resource_id: { void *o = sv_obj(sv_u64(&m)); sv_answer_u64(h.req, o ? xm2v_sampler_gpu_resource_id(o) : 0); break; }
 
         case OP_BUFFER_SHARED: {
-            if (h.len != 32 || !h.req) _exit(2);
             uint64_t id = sv_u64(&m), dev = sv_u64(&m), len = sv_u64(&m), opts = sv_u64(&m);
-            sv_new_shared(h.req, id, dev, len, opts);
+            uint64_t token = 0;
+#ifdef XR_XNU_MAP
+            token = sv_u64(&m);
+#endif
+            if (sv_bad || sv_left(m) || !h.req) _exit(2);
+            sv_new_shared(h.req, id, dev, len, opts, token);
             break; }
         case OP_xm2v_buffer_new: {
             uint64_t nid = sv_u64(&m), dev = sv_u64(&m), len = sv_u64(&m), opts = sv_u64(&m), aligned = sv_u64(&m), has = sv_u64(&m);
@@ -529,6 +553,9 @@ int main(int argc, char **argv) {
         return 2;
     }
     loader = argv[1]; icd = argv[2]; cache = argv[3];
+#ifdef XR_MAP_TEST
+    if (!(session_maps = xr_test_start())) return 2;
+#endif
     stats = getenv("XM2V_STATS") != 0;
     serve();
     return 0;

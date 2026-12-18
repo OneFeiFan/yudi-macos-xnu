@@ -19,8 +19,14 @@
 #include "xnu_m2v.h"
 #include "proto.h"
 #include "local_fd.h"
+#ifndef XR_XNU_MAP
 #include "shared_fd.h"
+#endif
 
+#ifdef XR_XNU_MAP
+// Fixed when the renderer connection is opened, not sent over the wire.
+extern uint32_t xr_guest_connection(void);
+#endif
 struct xh {
     uint64_t id;
     uint32_t kind;
@@ -31,6 +37,9 @@ struct xh {
     uint64_t fmt;	// a texture's pixel format, 0 when it was not said
     // a buffer
     uint8_t *mem; uint64_t len; uint64_t *hash; uint64_t opts; bool mapped, shared;
+#ifdef XR_XNU_MAP
+    struct xr_view view;
+#endif
     struct xh *last_cb; uint32_t last_idx;
     uint64_t cached[2]; bool have[2];	// gpu address / resource id
     // a command buffer
@@ -106,6 +115,11 @@ static void xr_free(struct xh *h) {
     if (xr_nfree == xr_capfree) { xr_capfree = xr_capfree ? xr_capfree * 2 : 1024; xr_free_ids = realloc(xr_free_ids, xr_capfree * sizeof *xr_free_ids); }
     xr_free_ids[xr_nfree++] = h->id;
     xr_tab[h->id] = 0;
+#ifdef XR_XNU_MAP
+    if (h->view.token) {
+        if (!xr_view_drop(xr_guest_connection(), &h->view)) xr_die("XnuDrm unmap");
+    } else
+#endif
     if (h->mem) {
         if (h->shared) munmap(h->mem, h->len);
         else if (h->mapped) munmap(h->mem, (h->len + 16383) & ~16383ull);
@@ -199,6 +213,10 @@ static void *xr_reader(void *unused) {
         struct xr_ans a;
         if (!xr_read(&a, sizeof a)) break;
         if (a.len == XR_FD_REPLY) {
+#ifdef XR_XNU_MAP
+            errno = EPROTO;
+            break; // no ancillary record can follow in the XnuDrm protocol
+#else
             int backing = xr_receive_descriptor(xr_fd);
             if (backing < 0) break;
             xm2v_remote_bytes_in++;
@@ -215,6 +233,7 @@ static void *xr_reader(void *unused) {
             pthread_cond_signal(&w->cv);
             pthread_mutex_unlock(&rp_mu);
             continue;
+#endif
         }
         if (a.len > XR_MAX_MSG || (a.req == XR_CALLBACK && a.len != 16)) break;
         uint8_t *d = malloc(a.len + 8);
@@ -326,14 +345,30 @@ static void xr_take_ranges(const uint8_t *d, const uint8_t *end, struct xh *only
     }
 }
 
-// The server grants a fresh mapping in one reply. Do not expose a handle
+// A grant is a Linux descriptor (v2) or a confirmed map token (v3). Do not expose a handle
 // until the local mapping is valid. A refused import is never silently retried
 // as a different allocation with the same wire ID.
 static Xm2vBuffer *xr_new_shared(Xm2vDevice *dev, struct xh *b, const void *bytes) {
+#ifdef XR_XNU_MAP
+    if (!xr_view_map(xr_guest_connection(), b->len, &b->view)) {
+        xr_free(b); xr_unlock(); return NULL;
+    }
+    uint64_t req = xr_req();
+#else
     uint64_t req = xr_request(true);
+#endif
     uint8_t *m = xr_begin(OP_BUFFER_SHARED, req);
     m = xr_u64(m, b->id); m = xr_u64(m, XID(dev));
     m = xr_u64(m, b->len); m = xr_u64(m, b->opts);
+#ifdef XR_XNU_MAP
+    m = xr_u64(m, b->view.token);
+    xr_end(m);
+    if (xr_wait_u64(req) != b->view.token) {
+        xr_lock(); xr_free(b); xr_unlock();
+        return NULL;
+    }
+    b->mem = b->view.base;
+#else
     xr_end(m);
     int backing = -1;
     free(xr_collect(req, NULL, &backing)); // drops xr_mu
@@ -348,6 +383,7 @@ static Xm2vBuffer *xr_new_shared(Xm2vDevice *dev, struct xh *b, const void *byte
         return NULL;
     }
     b->mem = mem;
+#endif
     b->shared = true;
     __atomic_fetch_add(&xr_shared_grants, 1, __ATOMIC_RELAXED);
     if (bytes) memcpy(b->mem, bytes, b->len);
@@ -360,7 +396,12 @@ static Xm2vBuffer *xr_buffer_new(Xm2vDevice *dev, uint64_t length, uint64_t opts
     struct xh *b = xr_new(K_Xm2vBuffer, 0);
     b->len = length; b->opts = opts;
     const char *mode = getenv("YUDI_M2V_SHARED");
-    if (!aligned && xr_shareable(length, opts) && mode && !strcmp(mode, "1"))
+#ifdef XR_XNU_MAP
+    bool eligible = xr_map_eligible(length, opts);
+#else
+    bool eligible = xr_shareable(length, opts);
+#endif
+    if (!aligned && eligible && mode && !strcmp(mode, "1"))
         return xr_new_shared(dev, b, bytes);
     if (length >= 16384) { b->mem = mmap(0, (length + 16383) & ~16383ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0); b->mapped = true; if (b->mem == MAP_FAILED) b->mem = 0; }
     else b->mem = calloc(1, (length + 63) & ~63ull);

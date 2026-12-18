@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Trace transport bytes independently from actual M2V texture placement."""
 import argparse
+from contextlib import ExitStack
 from collections import Counter
 import json
 import os
@@ -12,19 +13,29 @@ import subprocess
 import tempfile
 
 
-def run_case(out, sample, shared, settle, args, env):
+def run_case(out, sample, shared, settle, args, env, xnu=False):
     settings = dict(env, YUDI_M2V_TRACE="1", YUDI_M2V_SHARED=str(int(shared)))
     settings.pop("YUDI_M2V_SETTLE", None)
     if settle:
         settings["YUDI_M2V_SETTLE"] = "1"
     left, right = socket.socketpair()
     children = []
-    with left, right, tempfile.TemporaryFile() as diagnostics:
+    with left, right, tempfile.TemporaryFile() as diagnostics, ExitStack() as stack:
+        model = {}
+        if xnu:
+            pair = socket.socketpair(type=socket.SOCK_SEQPACKET)
+            model = {ch: stack.enter_context(end) for ch, end in zip((left, right), pair)}
         def start(exe, channel, stdout=None):
-            child = subprocess.Popen([out / exe, *args], pass_fds=(channel.fileno(),),
-                                     env=dict(settings, XM2V_LOCAL_FD=str(channel.fileno())),
+            fds = [channel.fileno()]
+            config = dict(settings, XM2V_LOCAL_FD=str(channel.fileno()))
+            if xnu:
+                fds.append(model[channel].fileno())
+                config["XR_MODEL_FD"] = str(fds[-1])
+            child = subprocess.Popen([out / exe, *args], pass_fds=fds, env=config,
                                      stdout=stdout, stderr=diagnostics)
             children.append(child)
+            if xnu:
+                model[channel].close()
             channel.close()
             return child
         try:
@@ -56,6 +67,14 @@ def run_case(out, sample, shared, settle, args, env):
     unmapped = re.findall(r"shared unmap token=(\d+) len=(\d+)", log)
     expected = (2 if sample == "release" else 1) if shared else 0
     require(grants == len(mapped) == len(set(mapped)) == expected, "grant count")
+    if xnu:
+        pages = re.findall(r"guest map token=(\d+) bytes=(\d+)", log)
+        dropped = re.findall(r"guest unmap token=(\d+)", log)
+        rounded = [(token, str((int(size) + 16383) & ~16383)) for token, size in mapped]
+        require(Counter(rounded) == Counter(pages), "guest mapping or rounded size mismatch")
+        require(Counter(dropped) == Counter(t for t, _ in mapped), "guest mapping leak")
+        require(all(int(t) and not int(t) & 0xffffffff for t in dropped), "truncated mapping token")
+        mapped = rounded
     require(Counter(mapped) == Counter(unmapped), "mappings leaked or released twice")
     backing = re.findall(r"backing token=(\d+) kind=([^\n]+)", log)
     require(Counter(t for t, _ in backing) == Counter(t for t, _ in mapped), "missing backing evidence")
@@ -75,6 +94,9 @@ def run_case(out, sample, shared, settle, args, env):
     report = dict(case=name, grants=grants, releases=len(unmapped), hashed=hashed,
                   uploaded=uploaded, returned=returned, backing=[kind for _, kind in backing],
                   placement=metrics, output=data.splitlines())
+    if xnu:
+        report.update(backend="XnuDrm-model", guest_bytes=sum(int(size) for _, size in pages),
+                      guest_unmap=len(dropped))
     if settle:
         elapsed = re.search(r"placement settled=true elapsed_ms=(\d+)", log)
         require(elapsed, "device checks did not settle")
@@ -89,13 +111,18 @@ if __name__ == "__main__":
     p.add_argument("icd", type=Path)
     p.add_argument("--loader", default="libvulkan.so.1")
     p.add_argument("--settled", action="store_true", help="also measure after M2V's capability checks")
+    p.add_argument("--xnu-map", action="store_true", help="run only the v3 XnuDrm model")
     a = p.parse_args()
     icd = str(a.icd.resolve(strict=True))
     env = dict(os.environ, VK_ICD_FILENAMES=icd, VK_DRIVER_FILES=icd)
     with tempfile.TemporaryDirectory(prefix="yudi-shared-") as work:
         def measure(sample, shared=True, settle=False):
-            return run_case(a.out.resolve(), sample, shared, settle, [a.loader, icd, work], env)
+            return run_case(a.out.resolve(), sample, shared, settle, [a.loader, icd, work], env, a.xnu_map)
 
+        if a.xnu_map:
+            measure("surface")
+            measure("release")
+            raise SystemExit(0)
         reference = measure("surface", False)
         candidate = measure("surface")
         if reference["output"] != candidate["output"]:
