@@ -1,15 +1,50 @@
 # yudi 宿主渲染实验
 
-**仅供离线开发。** 这份移植让两个 Linux 进程使用 yudi 的 M2V 接口交付命令。现有 macOS 插件、实机启动配置和共享单拷贝上屏路径保持原样。此目录不参与正式套件打包。
+**实验代码，尚未部署。** v4 给单个测试进程提供独立的 XnuDrm 入口。正式 Metal 插件、桌面启动配置和共享单拷贝上屏路径保持原样。现有桌面还在使用原来的渲染链路。
 
-## 本轮能验证什么
+## v4 直接通信
 
 ```text
-对照进程 ─────────────────────────────────→ yudi M2V → Vulkan
-测试进程 → 批量命令 → 本机 socketpair → 宿主进程 → yudi M2V → Vulkan
+访客测试程序 → M2V 客户端 ⇄ 双向共享环 ⇄ 宿主 M2V → Vulkan 驱动
+                         ↑
+        XnuDrm MAP / UNMAP 管理共享页
 ```
 
-两条路径共用同一份宿主库和 Vulkan 驱动。客户端持有对象编号，宿主进程创建真实的 Vulkan 资源。命令可以累积发送，需要返回值时才等待答复。两端只接受启动程序传入的本地流套接字。没有 TCP 监听器，也不会自动切换到实机驱动。
+命令和回执沿用 M2V 记录格式，直接写入同一块共享内存。控制区 16 KiB，命令和回执各 256 KiB，每个会话共 528 KiB。大消息可以跨越多圈。读写使用 acquire/release 顺序，空闲时逐步延长轮询间隔，最长约 1.28 ms。轮询仍有延迟和 CPU 成本。
+
+访客用 [IOKit](xnu-view.c) 打开一个 XnuDrm 连接。Linux [宿主服务](hostcall.c) 负责 OPEN、MAP、UNMAP 和 CLOSE，不接受 VirtGPU 的 ioctl，也不调用 VirGLRenderer。首次映射成功后，渲染子进程直接读取命令环。每个新缓冲绑定时，宿主通过本地套接字向该子进程交付一次 DMA-BUF 引用。这个套接字不传渲染命令、像素或完成回执。这样即使渲染子进程崩溃，宿主仍持有访客正在访问的页。此保护不涵盖宿主服务自身崩溃。
+
+**仅适用于独立最小用例。** `xm2v-hostcall` 需要独占 `/dev/xnu-hostcall`。不能与 `vgpu_daemon` 同时读取，也不能直接替换桌面启动器里的服务。只支持一个可信测试客户端，每个进程退出后会话结束。宿主控制设备意外失联且仍有活动映射时，服务保留映射等待访客停止。不要在访客仍持有页面时强行结束宿主服务。
+
+### 构建与离线检查
+
+[手动工作流](../../../../.github/workflows/m2v-ring-probes.yml) 分开构建 macOS arm64e 最小程序和 GNU/Linux ARM64 宿主，产物不接入正式套件。Linux 测试模型不进入宿主压缩包。工作流不会刷写设备。两端应使用同一提交。宿主仍需要平台匹配的 Vulkan loader、ICD 和可写缓存目录。
+
+从仓库根目录运行，依赖见下文。Linux 本机测试只用 Mesa 软件 Vulkan。模型用一个本地套接字模拟内核对 OPEN、MAP、UNMAP、CLOSE 的响应，映射使用 memfd。其余部分执行相同的环传输、渲染解码和 M2V 调用。测试不设置 `XM2V_LOCAL_FD`。
+
+```sh
+r=source/xnulinux/gpu/xnu-m2v-remote
+work=$(mktemp -d)
+icd=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+bash "$r/build-host.sh" "$work/host"
+bash "$r/build-ring-host.sh" "$work/ring" "$work/host/target/debug" --model
+python3 "$r/check-abi.py" "$work/ring"
+"$work/ring/check-ring"
+python3 "$r/check-shared.py" "$work/ring" "$icd" --ring
+timeout 60 python3 "$r/check-ring-loss.py" "$work/ring" "$icd"
+```
+
+在原生 ARM64 Linux 上省略 `--model` 即可只构建宿主。交叉编译时，使用下文 `YUDI_HOST_TARGET` 生成的 ARM64 宿主库并设置 `CC=aarch64-linux-gnu-gcc`。在安装了 macOS SDK 的 Mac 上从仓库根目录运行 `bash source/xnulinux/gpu/xnu-m2v-remote/build-ring-guest.sh out/guest`。访客库与 `surface-remote`、`release-remote` 放在同一个目录。两端保留 `LOADER ICD_JSON CACHE_DIR` 三个位置参数，访客最小程序可传 `- - -`，真正的驱动由宿主选择。
+
+### 本轮结果与边界
+
+2026-12-18，WSL x86_64 上的两次独立会话共传送 47 条命令记录（含关闭前的确认请求），BGRA 两帧和提前释放检查通过。3 个数据映射全部归还。两帧仍有两次 M2V 内部纹理回写。主动终止测试渲染进程后，等待者收到错误，访客数据可读，数据映射在 UNMAP 释放，环在 CLOSE 后释放。[验证数据](../../../../manifests/host-m2v-ring-20261218.json)
+
+GNU/Linux ARM64 宿主已交叉链接。尚未运行真实 Apple SDK 构建、IOKit、FKI 页转换、DMA16、Turnip 或 KGSL。以上结果不证明实机画面、帧率、共享单拷贝或桌面稳定性。
+
+## v2 和 v3 对照
+
+v2 用 Linux 本地套接字传命令和文件描述符。v3 保留命令套接字，改用 XnuDrm 映射编号。两者只用于对照。
 
 [上游源码](https://github.com/AFK-surf/xnulinux/tree/1a2a246e2b3532a83367b806c4cf48b8d95aa765/gpu/xnu-m2v-remote) 的命令编解码、对象表、页差分、读回、完成状态和测试源按 GPL-2.0-or-later 移植。保留原文件的 SPDX 标识及 [xnulinux 版权说明](../../LICENSE)。来源和验证范围见[本次清单](../../../../manifests/host-m2v-20261217.json)。
 
@@ -97,7 +132,7 @@ python3 "$r/check-abi.py" "$work/map-arm" --symbols-only
 
 ### 下次继续
 
-从 `codex/host-m2v-port-1217` 接手。先把宿主已有的单一 hostcall 分发器与渲染命令流绑定到同一个可信会话。现有服务尚未接入这个实验。需要保证命令进程退出时，宿主仍持有所有访客尚未撤销的页。避免让整个设备的 hostcall 等待 Vulkan 或第二个读取者。随后验证真正的 DMA16 和 IOKit 端到端映射、实际导入方式、跨进程更新代次及最终读者释放。保留 66f8200 实机对照，确认加载新产物并全程采集首故障后再做组合验收。离线结果不计为实机通过。
+从 `codex/host-m2v-port-1217` 接手。先用真实 arm64e 测试程序与 ARM64 宿主独立验证 v4。核对 OPEN、共享环、普通映射、实际导入方式、两帧像素和两种释放顺序。当前还无法让整个桌面直接使用这条路径。接入 XnuCpuMetal 前要处理多客户端归属、IOSurface 锁与更新代次、最后读者释放和显示桥。保留 66f8200 实机对照，加载新产物并全程采集首故障后，按项目约定执行组合验收。
 
 - `local_context.inc` 对依赖访客地址和回调的接口明确拒绝并释放上下文。当前只接受普通缓冲和显式等待。六个上下文入口的拒绝处理已验证，不能据此宣称支持 IOSurface 导入、异步完成回调或故障后的外部存储保留。
 - 只允许同一构建的可信测试进程使用此协议。上游对象编号会复用，服务端没有完整的对象类型和代次检查。上游对完成时读回的缓冲数也有上限。禁止把它用作对外服务。

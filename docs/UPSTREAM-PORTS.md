@@ -1,5 +1,9 @@
 # yudi 上游移植清单
 
+## 2026-12-18 宿主 M2V 直接通信
+
+[单会话命令环](../source/xnulinux/gpu/xnu-m2v-remote/README.md) 使用 XnuDrm 建立共享映射，渲染命令和回执直接经过共享内存。独立宿主不链接 VirGLRenderer，未替换桌面服务。Linux 模型已验证跨进程像素、回收和渲染进程退出，仍待实机验证。[本轮结果](../manifests/host-m2v-ring-20261218.json)
+
 ## 2026-12-18 宿主 M2V 映射
 
 [方案二映射实验](../source/xnulinux/gpu/xnu-m2v-remote/README.md) 复用 XnuDrm 的 MAP 和 UNMAP 语义。Linux 双进程模型通过普通缓冲的像素与提前释放检查。独立的 DMA16 映射库已在 GNU/Linux x86_64 和 ARM64 链接，仍需实机验证。默认构建和设备保持原样。[验证数据及边界](../manifests/host-m2v-map-20261218.json)

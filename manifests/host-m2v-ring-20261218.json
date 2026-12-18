@@ -1,0 +1,144 @@
+{
+  "date": "2026-12-18",
+  "status": "offline-single-client-prototype",
+  "deployed": false,
+  "base": "66f82009abb83d3e0c6930c307621ad2e8fc5450",
+  "previous": "2f015f7bdc950f178afa7832fd630ed29a57d865",
+  "device_tests": [],
+  "protocol": {
+    "version": "0x59440004",
+    "live_session_limit": 1,
+    "command_ring_bytes": 262144,
+    "answer_ring_bytes": 262144,
+    "control_bytes": 16384,
+    "transfer": "SPSC byte streams using acquire/release",
+    "dispatcher": "XnuDrm OPEN/MAP/UNMAP/CLOSE only, one exclusive FKI reader",
+    "local_file_grants": "one descriptor handoff per bound buffer, no render commands"
+  },
+  "artifacts": {
+    "native": {
+      "xm2v-hostcall": {
+        "needed": [
+          "libxnu_m2v.so",
+          "libc.so.6"
+        ],
+        "sha256": "e50bf23f898f123f63c0b8d9b2cc3ca59359d8276cc83863dc920f6d3c0f3bcf"
+      },
+      "libxnu_m2v.so": {
+        "needed": [
+          "libgcc_s.so.1",
+          "libm.so.6",
+          "libc.so.6",
+          "ld-linux-x86-64.so.2"
+        ],
+        "sha256": "0bc84735bc1768b03a2437f2cccd252b05cdbd407ce63c60da000a56eb298421"
+      }
+    },
+    "arm": {
+      "xm2v-hostcall": {
+        "needed": [
+          "libxnu_m2v.so",
+          "libc.so.6",
+          "ld-linux-aarch64.so.1"
+        ],
+        "sha256": "c80aebe59abd406d560b09f5047afaf202de62ab58e44e04a998e42eec050eae"
+      },
+      "libxnu_m2v.so": {
+        "needed": [
+          "libgcc_s.so.1",
+          "libm.so.6",
+          "libc.so.6"
+        ],
+        "sha256": "6fe96c90fa85a51f88d0732f9201b7bf5af95a2abe0f6124aca276df10808b1b"
+      }
+    }
+  },
+  "offline_checks": {
+    "environment": "WSL x86_64 Linux, llvmpipe, real M2V, model kernel",
+    "simulated": [
+      "Apple IOKit",
+      "FKI hostcall device and page translation",
+      "DMA16 allocation"
+    ],
+    "not_run": [
+      "GitHub workflow",
+      "macOS arm64e SDK build",
+      "real XNU and Linux mapping",
+      "ARM64 runtime",
+      "Turnip / KGSL",
+      "desktop and scanout",
+      "device pressure acceptance"
+    ],
+    "checks": [
+      "179 client exports matched",
+      "command and answer legs each transferred 1081481 bytes with different chunk sizes",
+      "bad token and stop while empty/full",
+      "OPEN version and ownership checks, reject conventional IOCTL and premature MAP",
+      "outputs equal to v3 on both cases",
+      "PASS renderer exit woke query, both slots held, data dropped on UNMAP, ring on CLOSE"
+    ],
+    "measurements": "Command and byte counts include the final drain. Answer count precedes its acknowledgement. No performance inference.",
+    "samples": [
+      {
+        "answers": 9,
+        "backend": "XnuDrm-ring-model",
+        "backing": [
+          "Some(ImportedByPointer)"
+        ],
+        "case": "surface/shared/startup",
+        "command_bytes": 1224,
+        "commands": 24,
+        "grants": 1,
+        "guest_bytes": 16384,
+        "guest_unmap": 1,
+        "hashed": 0,
+        "output": [
+          "frame=0 pixels=2747 bgra=0000ffff pitch=320 padding=ok tail=ok",
+          "frame=1 pixels=2747 bgra=ff0000ff pitch=320 padding=ok tail=ok"
+        ],
+        "placement": {
+          "copies": 2,
+          "in_place": 0,
+          "promoted": 0,
+          "shadows": 1,
+          "texels_back": 5494,
+          "texels_in": 0
+        },
+        "releases": 1,
+        "returned": 0,
+        "ring_bytes": 540672,
+        "uploaded": 0
+      },
+      {
+        "answers": 5,
+        "backend": "XnuDrm-ring-model",
+        "backing": [
+          "Some(ImportedByPointer)",
+          "Some(ImportedByPointer)"
+        ],
+        "case": "release/shared/startup",
+        "command_bytes": 976,
+        "commands": 23,
+        "grants": 2,
+        "guest_bytes": 32768,
+        "guest_unmap": 2,
+        "hashed": 0,
+        "output": [
+          "release-before-wait bytes=4096 ok"
+        ],
+        "placement": {
+          "copies": 0,
+          "in_place": 0,
+          "promoted": 0,
+          "shadows": 0,
+          "texels_back": 0,
+          "texels_in": 0
+        },
+        "releases": 2,
+        "returned": 0,
+        "ring_bytes": 540672,
+        "uploaded": 0
+      }
+    ]
+  }
+}

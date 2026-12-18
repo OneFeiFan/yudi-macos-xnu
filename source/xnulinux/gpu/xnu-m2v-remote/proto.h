@@ -16,7 +16,10 @@ struct xr_ans { uint64_t req; uint64_t len; };
 // Yudi's operation table, render-pass layout and callback protocol differ from upstream.
 // Revision 3 binds a previously mapped XnuDrm token. Never negotiate an
 // SCM_RIGHTS reply on the XnuDrm endpoint or interpret a token as an fd.
-#ifdef XR_XNU_MAP
+#ifdef XR_RING
+#include "ring.h"
+#define XR_VERSION 0x59440004u
+#elif defined(XR_XNU_MAP)
 #include "xnu-map.h"
 #define XR_VERSION 0x59440003u
 #else

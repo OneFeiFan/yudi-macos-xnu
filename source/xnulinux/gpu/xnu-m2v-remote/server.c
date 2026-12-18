@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// One rendering device per inherited, connected local socket. No listener.
+// One rendering device per renderer. No listener.
 // Calls are made in the order they arrive, on one thread; the two that wait for the GPU (wait_until_completed, a shared
 // event's wait) run on a thread of their own, so that what they wait for can still arrive.
 #define _GNU_SOURCE
@@ -15,7 +15,9 @@
 #include <unistd.h>
 #include "xnu_m2v.h"
 #include "proto.h"
+#ifndef XR_RING
 #include "local_fd.h"
+#endif
 #include "shared_fd.h"
 
 // Linux-only diagnostics in the test host library. They are not wire ops.
@@ -25,6 +27,19 @@ extern void yudi_probe_backing(const Xm2vBuffer *, uint64_t);
 struct sbuf { Xm2vBuffer *buf; uint8_t *mem; uint64_t len, opts, *hash; int refs; bool released, shared; };	// what the client has of a buffer
 struct sarg { uint64_t buf_id, base; };	// an argument encoder's argument buffer
 
+#ifdef XR_RING
+static struct xr_ring *command_ring;
+static int grants_fd;
+// This local socket only acquires a single DMA-BUF reference per binding.
+// Commands, payloads and answers are exchanged directly via command_ring.
+static int take_backing(uint64_t token, uint64_t len) {
+    uint64_t request[2] = { token, len };
+    ssize_t n;
+    do n = send(grants_fd, request, sizeof request, MSG_NOSIGNAL); while (n < 0 && errno == EINTR);
+    if (n != sizeof request) _exit(2);
+    return xr_receive_descriptor(grants_fd);
+}
+#else
 #ifdef XR_XNU_MAP
 // This server serves one client. No client IDs come from the M2V stream.
 static struct xr_maps *session_maps;
@@ -33,6 +48,7 @@ extern struct xr_maps *xr_test_start(void);
 #endif
 #endif
 static int fd;
+#endif
 static const char *loader, *icd, *cache = "/tmp/m2v-cache";
 static void **obj; static struct sbuf **sbufs; static struct sarg *sargs; static size_t nobj;
 static pthread_mutex_t wr_mu = PTHREAD_MUTEX_INITIALIZER;	// answers
@@ -40,6 +56,12 @@ static pthread_mutex_t buf_mu = PTHREAD_MUTEX_INITIALIZER;	// buffers' contents 
 static unsigned long st_msgs, st_bytes, st_answers, st_op[OP_COUNT], st_fail, st_changed, st_whole;
 static bool stats;
 
+#ifdef XR_RING
+static void rd(void *p, size_t n) {
+    if (!xr_ring_read(command_ring, false, p, n)) _exit(0);
+    st_bytes += n;
+}
+#else
 static uint8_t rbuf[1 << 20]; static size_t rpos, rlen;
 static void rd(void *p, size_t n) {
     while (n) {
@@ -51,15 +73,22 @@ static void rd(void *p, size_t n) {
         if (n >= sizeof rbuf) { p = (char *)p + r; n -= r; } else { rpos = 0; rlen = r; }
     }
 }
+#endif
 static void answer_parts(uint64_t req, const void *a, uint64_t an, const void *b, uint64_t bn, int backing) {
     struct xr_ans h = { req, backing >= 0 ? XR_FD_REPLY : an + bn };
     struct iovec iov[3] = { { &h, sizeof h }, { (void *)a, an }, { (void *)b, bn } };
     pthread_mutex_lock(&wr_mu);
     for (int i = 0; i < 3; i++) {
         const char *p = iov[i].iov_base; size_t n = iov[i].iov_len;
+#ifdef XR_RING
+        if (backing >= 0 || !xr_ring_write(command_ring, true, p, n)) _exit(2);
+#else
         while (n) { ssize_t r = send(fd, p, n, MSG_NOSIGNAL); if (r < 0 && errno == EINTR) continue; if (r <= 0) _exit(0); p += r; n -= r; }
+#endif
     }
+#ifndef XR_RING
     if (backing >= 0 && xr_send_descriptor(fd, backing)) _exit(2);
+#endif
     st_answers++;
     pthread_mutex_unlock(&wr_mu);
 }
@@ -201,7 +230,13 @@ static void sv_new_shared(uint64_t req, uint64_t id, uint64_t dev, uint64_t len,
     struct sbuf *s = calloc(1, sizeof *s);
 #ifdef XR_XNU_MAP
     void *base = NULL;
-    if (!xr_map_eligible(len, opts) || !s || !(s->buf = xr_maps_bind(session_maps, sv_obj(dev), token, len, &base))) goto refused;
+    if (!xr_map_eligible(len, opts) || !s) goto refused;
+#ifdef XR_RING
+    s->buf = xr_bind_file(take_backing(token, len), sv_obj(dev), token, len, &base);
+#else
+    s->buf = xr_maps_bind(session_maps, sv_obj(dev), token, len, &base);
+#endif
+    if (!s->buf) goto refused;
     s->mem = base;
 #else
     (void)token;
@@ -256,6 +291,15 @@ static void serve(void) {
         st_msgs++; if (h.op < OP_COUNT) st_op[h.op]++;
         if (!ready && (h.op != OP_xm2v_device_open || h.len != 16 || !h.req)) _exit(2);
         switch (h.op) {
+#ifdef XR_RING
+        case XR_DRAIN:
+            if (h.len || !h.req) _exit(2);
+            if (getenv("YUDI_M2V_TRACE"))
+                fprintf(stderr, "ring drain token=%lu ops=%lu bytes=%lu answers=%lu failures=%lu\\n",
+                        (unsigned long)command_ring->token, st_msgs, st_bytes, st_answers, st_fail);
+            sv_answer_u64(h.req, st_fail ? 0 : command_ring->token);
+            break;
+#endif
         case OP_xm2v_device_open: {
             uint64_t nid = sv_u64(&m), ver = sv_u64(&m);
             if (ready || nid != 1) _exit(2);
@@ -547,6 +591,15 @@ static void serve(void) {
     }
 }
 
+#ifdef XR_RING
+void xr_render(struct xr_ring *r, int grant_socket, char **args) {
+    command_ring = r;
+    grants_fd = grant_socket;
+    loader = args[0]; icd = args[1]; cache = args[2];
+    serve();
+    _exit(0);
+}
+#else
 int main(int argc, char **argv) {
     if (argc != 4 || (fd = xr_local_fd()) < 0) {
         fprintf(stderr, "usage: XM2V_LOCAL_FD=... %s LOADER ICD_JSON CACHE_DIR\n", argv[0]);
@@ -560,3 +613,4 @@ int main(int argc, char **argv) {
     serve();
     return 0;
 }
+#endif
