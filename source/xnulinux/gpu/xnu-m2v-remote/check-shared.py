@@ -13,33 +13,36 @@ import subprocess
 import tempfile
 
 
-def run_case(out, sample, shared, settle, args, env, xnu=False):
+def run_case(out, sample, shared, settle, args, env, xnu=False, ring=False):
     settings = dict(env, YUDI_M2V_TRACE="1", YUDI_M2V_SHARED=str(int(shared)))
     settings.pop("YUDI_M2V_SETTLE", None)
     if settle:
         settings["YUDI_M2V_SETTLE"] = "1"
-    left, right = socket.socketpair()
+    left, right = socket.socketpair(type=socket.SOCK_SEQPACKET if ring else socket.SOCK_STREAM)
     children = []
     with left, right, tempfile.TemporaryFile() as diagnostics, ExitStack() as stack:
         model = {}
-        if xnu:
+        if xnu and not ring:
             pair = socket.socketpair(type=socket.SOCK_SEQPACKET)
             model = {ch: stack.enter_context(end) for ch, end in zip((left, right), pair)}
         def start(exe, channel, stdout=None):
             fds = [channel.fileno()]
             config = dict(settings, XM2V_LOCAL_FD=str(channel.fileno()))
-            if xnu:
+            if ring:
+                config.pop("XM2V_LOCAL_FD", None)
+                config["XR_MODEL_FD"] = str(fds[0])
+            elif xnu:
                 fds.append(model[channel].fileno())
                 config["XR_MODEL_FD"] = str(fds[-1])
             child = subprocess.Popen([out / exe, *args], pass_fds=fds, env=config,
                                      stdout=stdout, stderr=diagnostics)
             children.append(child)
-            if xnu:
+            if model:
                 model[channel].close()
             channel.close()
             return child
         try:
-            host = start("xm2v-server", left)
+            host = start("xm2v-model" if ring else "xm2v-server", left)
             client = start(sample + "-remote", right, subprocess.PIPE)
             data = client.communicate(timeout=50)[0].decode()
             code = host.wait(timeout=6)
@@ -74,6 +77,17 @@ def run_case(out, sample, shared, settle, args, env, xnu=False):
         require(Counter(rounded) == Counter(pages), "guest mapping or rounded size mismatch")
         require(Counter(dropped) == Counter(t for t, _ in mapped), "guest mapping leak")
         require(all(int(t) and not int(t) & 0xffffffff for t in dropped), "truncated mapping token")
+        if ring:
+            control = re.findall(r"ring map token=(\d+) bytes=(\d+)", log)
+            closed = re.findall(r"ring unmap token=(\d+)", log)
+            slots = re.findall(r"slot released token=(\d+) len=(\d+)", log)
+            drain = re.findall(r"ring drain token=(\d+) ops=(\d+) bytes=(\d+) answers=(\d+) failures=(\d+)", log)
+            require(len(control) == 1 and int(control[0][1]) == 33 * 16384, "control map")
+            require(Counter(slots) == Counter(pages + control), "slot leak")
+            require(closed == [control[0][0]] and "model CLOSE failed" not in log, "control release")
+            require(len(drain) == 1 and drain[0][0] == closed[0] and int(drain[0][-1]) == 0,
+                    "missing drain or command failure")
+            require(f"ring session bindings={expected} renderer_error=0" in log, "renderer status")
         mapped = rounded
     require(Counter(mapped) == Counter(unmapped), "mappings leaked or released twice")
     backing = re.findall(r"backing token=(\d+) kind=([^\n]+)", log)
@@ -97,6 +111,9 @@ def run_case(out, sample, shared, settle, args, env, xnu=False):
     if xnu:
         report.update(backend="XnuDrm-model", guest_bytes=sum(int(size) for _, size in pages),
                       guest_unmap=len(dropped))
+    if ring:
+        report.update(backend="XnuDrm-ring-model", ring_bytes=int(control[0][1]),
+                      commands=int(drain[0][1]), command_bytes=int(drain[0][2]), answers=int(drain[0][3]))
     if settle:
         elapsed = re.search(r"placement settled=true elapsed_ms=(\d+)", log)
         require(elapsed, "device checks did not settle")
@@ -112,14 +129,15 @@ if __name__ == "__main__":
     p.add_argument("--loader", default="libvulkan.so.1")
     p.add_argument("--settled", action="store_true", help="also measure after M2V's capability checks")
     p.add_argument("--xnu-map", action="store_true", help="run only the v3 XnuDrm model")
+    p.add_argument("--ring", action="store_true", help="v4 shared-memory commands with an emulated kernel")
     a = p.parse_args()
     icd = str(a.icd.resolve(strict=True))
     env = dict(os.environ, VK_ICD_FILENAMES=icd, VK_DRIVER_FILES=icd)
     with tempfile.TemporaryDirectory(prefix="yudi-shared-") as work:
         def measure(sample, shared=True, settle=False):
-            return run_case(a.out.resolve(), sample, shared, settle, [a.loader, icd, work], env, a.xnu_map)
+            return run_case(a.out.resolve(), sample, shared, settle, [a.loader, icd, work], env, a.xnu_map or a.ring, a.ring)
 
-        if a.xnu_map:
+        if a.xnu_map or a.ring:
             measure("surface")
             measure("release")
             raise SystemExit(0)

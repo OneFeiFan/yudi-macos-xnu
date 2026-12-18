@@ -9,6 +9,8 @@
 // A MAP request with a zero GEM handle (refused by the original daemon).
 // There is no address, fd, or caller-chosen owner in the allocation request.
 #define XR_ALLOCATE_MAP UINT64_C(0x594d325600000000)
+#define XR_RING_MAP UINT64_C(0x594d325700000000)
+#define XR_RING_BYTES (33u * 16384u)
 #define XR_MAP_PAGE 16384u
 #define XR_MAP_MAX (64u << 20)  // yudi_dma16 MAX_BUFFER
 static inline size_t xr_map_size(uint64_t bytes) {
@@ -38,4 +40,12 @@ struct Xm2vBuffer *xr_maps_bind(struct xr_maps *, struct Xm2vDevice *, uint64_t 
 struct xr_view { void *base; uint64_t token; };
 bool xr_view_map(uint32_t connection, uint64_t bytes, struct xr_view *);
 bool xr_view_drop(uint32_t connection, struct xr_view *);
+#ifdef XR_RING
+bool xr_guest_open(struct xr_view *ring);
+uint32_t xr_guest_connection(void);
+void xr_guest_close(struct xr_view *ring);
+struct xr_ring *xr_maps_ring(struct xr_maps *);
+int xr_maps_take_fd(struct xr_maps *, uint64_t token, uint64_t bytes);
+struct Xm2vBuffer *xr_bind_file(int fd, struct Xm2vDevice *, uint64_t token, uint64_t bytes, void **base);
+#endif
 #endif

@@ -3,6 +3,9 @@
 // is the regular yudi DMA16 heap. XLATE is a lookup, not a pin operation.
 #define _GNU_SOURCE
 #include "xnu-map.h"
+#ifdef XR_RING
+#include "ring.h"
+#endif
 #include "xnu_m2v.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -10,6 +13,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -26,6 +30,9 @@ struct backing {
     size_t size;
     int fd;
     bool bound;
+#if defined(XR_MAP_TEST) && defined(XR_RING)
+    bool renderer;
+#endif
     atomic_uint refs; // one for the XNU slot, one for M2V until its deallocator
 };
 struct xr_maps {
@@ -33,6 +40,9 @@ struct xr_maps {
     int heap, hc;
     pthread_mutex_t lock;
     struct backing *head;
+#ifdef XR_RING
+    struct backing *control; // retained past UNMAP until the worker exits
+#endif
 };
 #ifdef XR_MAP_TEST
 extern int xr_test_alloc(int heap, size_t size);
@@ -68,7 +78,12 @@ static void put(struct backing *b) {
     munmap(b->va, b->size);
     close(b->fd);
 #ifdef XR_MAP_TEST
-    xr_test_released(b->token, b->size);
+#ifdef XR_RING
+    if (b->renderer)
+        fprintf(stderr, "shared unmap token=%lu len=%zu\\n", (unsigned long)b->token, b->size);
+    else
+#endif
+        xr_test_released(b->token, b->size);
 #endif
     free(b);
 }
@@ -85,6 +100,9 @@ void xr_maps_close(struct xr_maps *s) {
         s->head = b->next;
         put(b);
     }
+#ifdef XR_RING
+    if (s->control) put(s->control);
+#endif
     pthread_mutex_destroy(&s->lock);
     free(s);
 }
@@ -119,7 +137,16 @@ static int ranges_for(struct xr_maps *s, struct backing *b, struct xnudrm_range 
 
 static int new_map(struct xr_maps *s, struct xnudrm_hdr *h, struct xnudrm_range *out, size_t capacity) {
     size_t size = xr_map_size(h->arg1);
-    if (!size || size != h->arg1 || !out || !capacity || h->arg0 != XR_ALLOCATE_MAP) return -EINVAL;
+    if (!size || size != h->arg1 || !out || !capacity) return -EINVAL;
+#ifdef XR_RING
+    bool control = h->arg0 == XR_RING_MAP;
+    if (control) {
+        if (size != XR_RING_BYTES || s->control) return -EINVAL;
+    } else if (h->arg0 != XR_ALLOCATE_MAP || !s->control ||
+               !xr_ring_valid(s->control->va, s->control->token)) return -EINVAL;
+#else
+    if (h->arg0 != XR_ALLOCATE_MAP) return -EINVAL;
+#endif
     struct backing *b = calloc(1, sizeof *b);
     if (!b) return -ENOMEM;
     b->fd = allocate(s->heap, size);
@@ -139,6 +166,14 @@ static int new_map(struct xr_maps *s, struct xnudrm_hdr *h, struct xnudrm_range 
     b->token = h->arg0 = id << 32;
     h->payload_len = n * sizeof(*out);
     pthread_mutex_lock(&s->lock);
+#ifdef XR_RING
+    if (control) {
+        b->bound = true;
+        atomic_fetch_add(&b->refs, 1);
+        xr_ring_init(b->va, b->token);
+        s->control = b;
+    }
+#endif
     b->next = s->head;
     s->head = b;
     pthread_mutex_unlock(&s->lock);
@@ -151,6 +186,9 @@ static int unmap(struct xr_maps *s, uint64_t id) {
     while (*p && (*p)->token != id) p = &(*p)->next;
     struct backing *b = *p;
     if (b) *p = b->next;
+#ifdef XR_RING
+    if (b && b == s->control) xr_ring_stop(b->va);
+#endif
     pthread_mutex_unlock(&s->lock);
     if (!b) return -ENOENT;
     put(b);
@@ -169,6 +207,44 @@ int xr_maps_dispatch(struct xr_maps *s, struct xnudrm_hdr *h, struct xnudrm_rang
     return rc;
 }
 
+static Xm2vBuffer *bind_pages(struct backing *b, Xm2vDevice *dev, uint64_t bytes, void **base);
+#ifdef XR_RING
+struct xr_ring *xr_maps_ring(struct xr_maps *s) {
+    return s && s->control ? s->control->va : NULL;
+}
+
+// Grant a renderer reference without transferring the guest's reference.
+int xr_maps_take_fd(struct xr_maps *s, uint64_t token, uint64_t bytes) {
+    if (!s || !token || !xr_map_size(bytes)) return -1;
+    pthread_mutex_lock(&s->lock);
+    struct backing *b = s->head;
+    while (b && b->token != token) b = b->next;
+    int fd = -1;
+    if (b && !b->bound && b->size == xr_map_size(bytes)) {
+        fd = fcntl(b->fd, F_DUPFD_CLOEXEC, 3);
+        if (fd >= 0) b->bound = true;
+    }
+    pthread_mutex_unlock(&s->lock);
+    return fd;
+}
+
+Xm2vBuffer *xr_bind_file(int fd, Xm2vDevice *dev, uint64_t token, uint64_t bytes, void **base) {
+    size_t size = xr_map_size(bytes);
+    if (fd < 0) return NULL;
+    struct backing *b = (dev && base && token && size) ? calloc(1, sizeof *b) : NULL;
+    if (!b) { close(fd); return NULL; }
+    b->va = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (b->va == MAP_FAILED) { free(b); close(fd); return NULL; }
+    b->fd = fd;
+    b->size = size;
+    b->token = token;
+#ifdef XR_MAP_TEST
+    b->renderer = true;
+#endif
+    atomic_init(&b->refs, 1);
+    return bind_pages(b, dev, bytes, base);
+}
+#else
 Xm2vBuffer *xr_maps_bind(struct xr_maps *s, Xm2vDevice *dev, uint64_t token, uint64_t bytes, void **base) {
     if (!s || !dev || !base || !xr_map_size(bytes)) return NULL;
     pthread_mutex_lock(&s->lock);
@@ -181,6 +257,11 @@ Xm2vBuffer *xr_maps_bind(struct xr_maps *s, Xm2vDevice *dev, uint64_t token, uin
     b->bound = true;
     atomic_fetch_add(&b->refs, 1);
     pthread_mutex_unlock(&s->lock);
+    return bind_pages(b, dev, bytes, base);
+}
+#endif
+
+static Xm2vBuffer *bind_pages(struct backing *b, Xm2vDevice *dev, uint64_t bytes, void **base) {
     // No GPU operation under the table lock or on the hostcall thread.
 #ifdef XR_MAP_TEST
     // Regular files are never advertised as hardware DMA-BUFs.

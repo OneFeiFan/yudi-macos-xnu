@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// yudi's host-rendering experiment. The harness passes a connected socket to
-// each process. There is no network or in-process fallback.
+// The XnuDrm guest writes directly to shared memory. The Linux v2/v3
+// comparison harness keeps its inherited local socket.
 //
 // The client keeps ordinary shared mappings through final use. Other buffers
 // use upstream page deltas. Only handles, never process pointers, go on wire.
@@ -13,12 +13,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#ifndef XR_RING
 #include <sys/socket.h>
 #include <sys/uio.h>
+#endif
 #include <unistd.h>
 #include "xnu_m2v.h"
 #include "proto.h"
+#ifndef XR_RING
 #include "local_fd.h"
+#endif
 #ifndef XR_XNU_MAP
 #include "shared_fd.h"
 #endif
@@ -48,7 +52,17 @@ struct xh {
 };
 
 static pthread_mutex_t xr_mu = PTHREAD_MUTEX_INITIALIZER;	// the stream out, the handles
+#ifdef XR_RING
+static struct xr_view command_view;
+static pthread_t reader_thread, flusher_thread;
+static bool has_reader, has_flusher;
+static bool xr_connected(void) { return command_view.base != NULL; }
+static void xr_disconnect(void) { xr_ring_stop(command_view.base); }
+#else
 static int xr_fd = -1;
+static bool xr_connected(void) { return xr_fd >= 0; }
+static void xr_disconnect(void) { shutdown(xr_fd, SHUT_RDWR); }
+#endif
 static _Atomic bool xr_dead;
 static uint8_t *xr_out; static size_t xr_outn; enum { XR_OUT = 1 << 20, XR_ROOM = 1 << 16 };
 static uint8_t *xr_msg;	// the message being written
@@ -75,6 +89,9 @@ static struct notify *rp_notifies; static uint64_t rp_next_token = 1;
 static void xr_die(const char *what) {
     if (!xr_dead) fprintf(stderr, "xm2v remote: %s: %s; the renderer is gone\n", what, strerror(errno));
     xr_dead = true;
+#ifdef XR_RING
+    xr_disconnect();
+#endif
     pthread_cond_broadcast(&xr_drained);
     pthread_mutex_lock(&rp_mu);
     pthread_cond_signal(&xr_pending);
@@ -82,6 +99,11 @@ static void xr_die(const char *what) {
     pthread_mutex_unlock(&rp_mu);
 }
 static void xr_write(const void *p, size_t n) {
+#ifdef XR_RING
+    if (xr_dead) return;
+    if (!xr_ring_write(command_view.base, false, p, n)) { errno = EPIPE; xr_die("ring write"); }
+    else xm2v_remote_bytes_out += n;
+#else
     while (n && !xr_dead) {
 #ifdef MSG_NOSIGNAL
         ssize_t r = send(xr_fd, p, n, MSG_NOSIGNAL);
@@ -92,6 +114,7 @@ static void xr_write(const void *p, size_t n) {
         if (r <= 0) { xr_die("send"); return; }
         p = (const char *)p + r; n -= r; xm2v_remote_bytes_out += r;
     }
+#endif
 }
 static void xr_flush(void) { if (xr_outn) { xr_write(xr_out, xr_outn); xr_outn = 0; } }
 static void xr_lock(void) { pthread_mutex_lock(&xr_mu); }
@@ -204,7 +227,12 @@ static void xr_took_status_id(uint64_t id, uint64_t serial, uint8_t *d, uint64_t
 static void xr_finish_retire(uint64_t id, uint64_t serial, const uint8_t *d, uint64_t len);
 static void *xr_notify_thread(void *p) { struct notify *n = p; n->fn(n->ctx, n->value); free(n); return 0; }
 static bool xr_read(void *p, size_t n) {
+#ifdef XR_RING
+    if (!xr_ring_read(command_view.base, true, p, n)) { errno = EPIPE; return false; }
+    xm2v_remote_bytes_in += n;
+#else
     while (n) { ssize_t r = recv(xr_fd, p, n, 0); if (r < 0 && errno == EINTR) continue; if (r <= 0) return false; p = (char *)p + r; n -= r; xm2v_remote_bytes_in += r; }
+#endif
     return true;
 }
 static void *xr_reader(void *unused) {
@@ -262,7 +290,7 @@ static void *xr_reader(void *unused) {
         }
         pthread_mutex_unlock(&rp_mu);
     }
-    xr_die("recv");
+    if (!xr_dead) xr_die("recv");
     return 0;
 }
 // What is written and not sent goes within a millisecond, whatever the caller does next.
@@ -395,7 +423,11 @@ static Xm2vBuffer *xr_buffer_new(Xm2vDevice *dev, uint64_t length, uint64_t opts
     xr_lock();
     struct xh *b = xr_new(K_Xm2vBuffer, 0);
     b->len = length; b->opts = opts;
+#ifdef XR_RING
+    const char *mode = "1"; // the standalone probes require mapped, ordinary buffers
+#else
     const char *mode = getenv("YUDI_M2V_SHARED");
+#endif
 #ifdef XR_XNU_MAP
     bool eligible = xr_map_eligible(length, opts);
 #else
@@ -464,7 +496,7 @@ uint64_t xm2v_sampler_gpu_resource_id(const Xm2vSampler *s) { return xr_cached_u
 
 static char xr_err[1024];
 const char *xm2v_last_error(void) {
-    if (xr_fd < 0 || xr_dead) return xr_err[0] ? xr_err : "no renderer";
+    if (!xr_connected() || xr_dead) return xr_err[0] ? xr_err : "no renderer";
     xr_lock();
     uint8_t *m = xr_begin(OP_xm2v_last_error, xr_req()); uint64_t req = xr_cur_req; xr_end(m);
     uint64_t len; uint8_t *d = xr_wait(req, &len);
@@ -473,6 +505,38 @@ const char *xm2v_last_error(void) {
     xr_err[d ? len : 0] = 0; free(d);
     return xr_err;
 }
+#ifdef XR_RING
+// Called without xr_mu. The flusher can still need it to drain a reply.
+static void xr_close_ring(void) {
+    xr_dead = true;
+    xr_disconnect();
+    pthread_mutex_lock(&rp_mu);
+    pthread_cond_signal(&xr_pending);
+    pthread_mutex_unlock(&rp_mu);
+    if (has_reader) pthread_join(reader_thread, NULL);
+    if (has_flusher) pthread_join(flusher_thread, NULL);
+    has_reader = has_flusher = false;
+    xr_guest_close(&command_view);
+}
+static bool xr_connect(void) {
+    if (xr_dead || !xr_guest_open(&command_view) ||
+        !xr_ring_valid(command_view.base, command_view.token)) {
+        snprintf(xr_err, sizeof xr_err, "XnuDrm command mapping unavailable");
+        xr_guest_close(&command_view);
+        return false;
+    }
+    xr_out = malloc(XR_OUT);
+    if (xr_out && !pthread_create(&reader_thread, NULL, xr_reader, NULL)) {
+        has_reader = true;
+        if (!pthread_create(&flusher_thread, NULL, xr_flusher, NULL)) {
+            has_flusher = true;
+            return true;
+        }
+    }
+    xr_close_ring(); // flusher never started
+    return false;
+}
+#else
 static bool xr_start_threads(void) {
     xr_out = malloc(XR_OUT);
     pthread_t t;
@@ -489,20 +553,27 @@ static bool xr_connect(void) {
         return false;
     }
     if (!xr_start_threads()) {
-        shutdown(xr_fd, SHUT_RDWR);
+        xr_disconnect();
         xr_die("start transport workers");
         return false;
     }
     return true;
 }
+#endif
 Xm2vDevice *xm2v_device_open_direct(const char *loader, uintptr_t pfn, const char *icd, const char *cache) {
     (void)loader; (void)pfn; (void)icd; (void)cache;
     xr_lock();
-    if (xr_fd >= 0 || !xr_connect()) { if (xr_fd >= 0) snprintf(xr_err, sizeof xr_err, "one device a process"); xr_unlock(); return 0; }
+    if (xr_connected() || !xr_connect()) { if (xr_connected()) snprintf(xr_err, sizeof xr_err, "one device a process"); xr_unlock(); return 0; }
     struct xh *d = xr_new(K_Xm2vDevice, 0);
     uint8_t *m = xr_begin(OP_xm2v_device_open, xr_req()); uint64_t req = xr_cur_req;
     m = xr_u64(m, d->id); m = xr_u64(m, XR_VERSION); xr_end(m);
-    if (!xr_wait_u64(req)) { snprintf(xr_err, sizeof xr_err, "the renderer could not open its device"); return 0; }
+    if (!xr_wait_u64(req)) {
+#ifdef XR_RING
+        xr_close_ring();
+#endif
+        snprintf(xr_err, sizeof xr_err, "the renderer could not open its device");
+        return 0;
+    }
     return (Xm2vDevice *)d;
 }
 Xm2vDevice *xm2v_device_open(const char *loader, const char *icd, const char *cache) { return xm2v_device_open_direct(loader, 0, icd, cache); }
@@ -517,12 +588,25 @@ void xm2v_device_release(Xm2vDevice *dev) {
     while (xr_retiring && !xr_dead) {
         if (pthread_cond_timedwait(&xr_drained, &xr_mu, &until)) break;
     }
+#ifdef XR_RING
+    // Acknowledge every preceding release before closing the shared queues.
+    if (!xr_dead && !xr_retiring) {
+        uint64_t req = xr_req();
+        xr_end(xr_begin(XR_DRAIN, req));
+        uint64_t confirmed = xr_wait_u64(req);
+        xr_lock();
+        if (confirmed != command_view.token) xr_die("unconfirmed drain");
+    }
+#endif
     xr_flush();
     if (getenv("YUDI_M2V_TRACE"))
         fprintf(stderr, "wire grants=%lu hashed=%lu uploaded=%lu returned=%lu pending=%u dead=%d deferred=%u\n",
                 __atomic_load_n(&xr_shared_grants, __ATOMIC_RELAXED), xm2v_remote_hashed,
                 xm2v_remote_buffer_bytes, xr_page_bytes_in, xr_retiring, (int)xr_dead, xr_deferred);
     xr_unlock();
+#ifdef XR_RING
+    xr_close_ring();
+#endif
 }
 // An answer that is a string, as the functions with (out, size) give it.
 static size_t xr_string(uint8_t *d, uint64_t len, char *out, size_t size) {
@@ -549,7 +633,7 @@ bool xm2v_device_max_threads_per_threadgroup(const Xm2vDevice *dev, uint64_t out
 bool xm2v_pixel_format_is_ycbcr(uint64_t pf) {
     static uint8_t known[1024];	// 0 not asked, 1 no, 2 yes
     if (pf < 1024 && known[pf]) return known[pf] == 2;
-    if (xr_fd < 0) return false;
+    if (!xr_connected()) return false;
     xr_lock();
     uint8_t *m = xr_begin(OP_xm2v_pixel_format_is_ycbcr, xr_req()); uint64_t req = xr_cur_req; m = xr_u64(m, pf); xr_end(m);
     bool r = xr_wait_u64(req) != 0;
@@ -794,7 +878,7 @@ static void xr_finish_retire(uint64_t id, uint64_t serial, const uint8_t *d, uin
     if (!cb || cb->serial != serial || cb->kind != K_Xm2vCommandBuffer || result[0] != 4 || result[1]) {
         // Completion is not established. Discard the connection, never recycle
         // this ID or issue a second submission.
-        shutdown(xr_fd, SHUT_RDWR);
+        xr_disconnect();
         xr_die("unconfirmed retirement");
     } else {
         xr_release_command(cb);

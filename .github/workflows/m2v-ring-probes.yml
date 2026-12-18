@@ -1,0 +1,65 @@
+name: Build direct M2V probes
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  PROBE: source/xnulinux/gpu/xnu-m2v-remote
+jobs:
+  guest:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build standalone arm64e probes with IOKit
+        run: |
+          bash "$PROBE/build-ring-guest.sh" out
+          cd out
+          shasum -a 256 -c SHA256SUMS
+          otool -L libxnu_m2v_remote.dylib
+          git rev-parse HEAD > SOURCE-REVISION
+          tar -czf ../guest-arm64e.tar.gz libxnu_m2v_remote.dylib surface-remote release-remote SHA256SUMS SOURCE-REVISION
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m2v-ring-guest-arm64e
+          path: guest-arm64e.tar.gz
+          if-no-files-found: error
+  host:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 70
+    env:
+      LP_NUM_THREADS: "2"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the host and the separate kernel model
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential binutils libvulkan1 mesa-vulkan-drivers
+          rustup toolchain install nightly-2026-11-24 --profile minimal
+          bash "$PROBE/build-host.sh" "$RUNNER_TEMP/host"
+          bash "$PROBE/build-ring-host.sh" out "$RUNNER_TEMP/host/target/debug" --model
+          python3 "$PROBE/check-abi.py" out
+      - name: Exercise the mapping lifecycle and real M2V over the ring
+        run: |
+          export XDG_RUNTIME_DIR=$(mktemp -d)
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -f "${icds[0]}"
+          out/check-ring
+          python3 "$PROBE/check-shared.py" out "${icds[0]}" --ring > out/model.jsonl
+          timeout 60 python3 "$PROBE/check-ring-loss.py" out "${icds[0]}"
+      - name: Package only the Linux endpoint and M2V library
+        run: |
+          cd out
+          readelf -d xm2v-hostcall libxnu_m2v.so > dependencies.txt
+          if grep -Ei 'NEEDED.*(virgl|virtgpu)' dependencies.txt; then exit 1; fi
+          git rev-parse HEAD > SOURCE-REVISION
+          sha256sum xm2v-hostcall libxnu_m2v.so > SHA256SUMS
+          tar -czf ../host-arm64.tar.gz xm2v-hostcall libxnu_m2v.so SHA256SUMS SOURCE-REVISION
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m2v-ring-linux-arm64
+          path: |
+            host-arm64.tar.gz
+            out/model.jsonl
+            out/dependencies.txt
+          if-no-files-found: error
