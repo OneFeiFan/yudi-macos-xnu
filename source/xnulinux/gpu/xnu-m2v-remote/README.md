@@ -1,6 +1,6 @@
 # yudi 宿主渲染实验
 
-**实验代码，尚未部署。** v4 给单个测试进程提供独立的 XnuDrm 入口。正式 Metal 插件、桌面启动配置和共享单拷贝上屏路径保持原样。现有桌面还在使用原来的渲染链路。
+**实机离屏用例已通过，桌面尚未接入。** v4 给单个测试进程提供独立的 XnuDrm 入口。正式 Metal 插件、桌面启动配置和共享单拷贝上屏路径保持原样。现有桌面还在使用原来的渲染链路。
 
 ## v4 直接通信
 
@@ -34,13 +34,55 @@ python3 "$r/check-shared.py" "$work/ring" "$icd" --ring
 timeout 60 python3 "$r/check-ring-loss.py" "$work/ring" "$icd"
 ```
 
-在原生 ARM64 Linux 上省略 `--model` 即可只构建宿主。交叉编译时，使用下文 `YUDI_HOST_TARGET` 生成的 ARM64 宿主库并设置 `CC=aarch64-linux-gnu-gcc`。在安装了 macOS SDK 的 Mac 上从仓库根目录运行 `bash source/xnulinux/gpu/xnu-m2v-remote/build-ring-guest.sh out/guest`。访客库与 `surface-remote`、`release-remote` 放在同一个目录。两端保留 `LOADER ICD_JSON CACHE_DIR` 三个位置参数，访客最小程序可传 `- - -`，真正的驱动由宿主选择。
+在原生 ARM64 Linux 上省略 `--model` 即可只构建宿主。交叉编译时，使用下文 `YUDI_HOST_TARGET` 生成的 ARM64 宿主库并设置 `CC=aarch64-linux-gnu-gcc`。在安装了 macOS SDK 的 Mac 上从仓库根目录运行 `bash source/xnulinux/gpu/xnu-m2v-remote/build-ring-guest.sh out/guest`。实机使用输出目录下的 `cli/surface-remote` 和 `cli/release-remote`。根目录保留依赖私有动态库的开发版。两端保留 `LOADER ICD_JSON CACHE_DIR` 三个位置参数，访客最小程序可传 `- - -`，真正的驱动由宿主选择。
 
 ### 本轮结果与边界
 
 2026-12-18，WSL x86_64 上的两次独立会话共传送 47 条命令记录（含关闭前的确认请求），BGRA 两帧和提前释放检查通过。3 个数据映射全部归还。两帧仍有两次 M2V 内部纹理回写。主动终止测试渲染进程后，等待者收到错误，访客数据可读，数据映射在 UNMAP 释放，环在 CLOSE 后释放。[验证数据](../../../../manifests/host-m2v-ring-20261218.json)
 
-GNU/Linux ARM64 宿主已交叉链接。尚未运行真实 Apple SDK 构建、IOKit、FKI 页转换、DMA16、Turnip 或 KGSL。以上结果不证明实机画面、帧率、共享单拷贝或桌面稳定性。
+### yudi 实机记录 · 2026-12-18
+
+macOS 单用户访客在 IOKit 连接上申请共享映射。宿主使用已装套件的 GNU/Linux 运行库、Vulkan loader 和 Turnip Adreno 725。命令从测试程序的 M2V 接口开始，没有调用正式 Metal 插件。测试期间没有运行旧 vgpu 服务。详见[实机产物哈希与计数](../../../../manifests/host-m2v-ring-device-20261218.json)。
+
+| 会话 | M2V 记录 / 字节 | KGSL 提交与完成配对数 | 结果 |
+|---|---:|---:|---|
+| 默认 BGRA | 24 / 1,224 | 128 | 两帧正确，产生 1 张中间纹理和 2 次回写 |
+| 提前释放 | 23 / 976 | 34 | 4,096 字节一致，触发 1 次延后释放，结束时无待处理项 |
+| 设备检查完成后的 BGRA | 24 / 1,224 | 714 | 检查耗时 2,998 ms，原地绘制，0 次纹理回写 |
+
+两组 BGRA 都检查了 67 × 41 的红、蓝两帧及每行的填充和缓冲尾部。三次会话共导入 4 个 DMA-BUF。缓冲内容的哈希、上传和回传均为 0 字节，命令和回执仍占用共享环。三次结束后 DMA16 在用量都归零，最后有 560 KiB 留在可复用缓存中。KGSL 数量包含设备能力自检，不能换算成每帧提交量。等待自检仅用于区分首次使用和就绪后的纹理路径。
+
+首个动态链接版本在加载私有库时因 Team ID 不匹配退出，未产生 GPU 请求。独立 CLI 将相同的客户端对象链接进可执行文件，仅依赖系统 IOKit 和 libSystem。签名策略及信任缓存保持原样。实测使用本地 Apple SDK 和 ld-classic，尚未运行新版 Actions。
+
+### 复现实机用例
+
+只在已隔离的单用户测试访客使用。先启用启动期内核日志、池快照和带 KGSL 上下文、提交、完成与故障事件的独立 trace。确认 XnuDrm 已就绪，DMA16 可用，且没有其他进程持有宿主接口。在宿主和访客各自的产物目录先核对 SHA256SUMS。访客使用 cli/ 下的文件。
+
+宿主每次只启动一个会话。下例中 P 指向已验证的套件，H 指向解包后的宿主目录。缓存放在临时目录。
+
+```sh
+mkdir -p "$H/cache"
+export YUDI_M2V_TRACE=1 VK_DRIVER_FILES="$P/share/freedreno_icd.json"
+export HOME="$H/cache" XDG_RUNTIME_DIR="$H/cache" MESA_SHADER_CACHE_DIR="$H/cache"
+"$P/lib/ld-linux-aarch64.so.1" --library-path "$H:$P/lib" \
+    "$H/xm2v-hostcall" "$P/lib/libvulkan.so.1" "$VK_DRIVER_FILES" "$H/cache"
+```
+
+在宿主打印 `M2V single-session endpoint ready` 后标记 trace，访客执行对应的一行。每次都等到访客返回 0、宿主输出 `renderer_error=0` 并退出，再启动下一个会话。前两次保持 `YUDI_M2V_SETTLE` 未设置。第三次仅在宿主增加 `YUDI_M2V_SETTLE=1`。如有异常，保存首故障并停载。
+
+```sh
+YUDI_M2V_TRACE=1 ./surface-remote - - -; echo XR_DONE_surface2=$?
+YUDI_M2V_TRACE=1 ./release-remote - - -; echo XR_DONE_release1=$?
+YUDI_M2V_TRACE=1 ./surface-remote - - -; echo XR_DONE_settled1=$?
+```
+
+[离线检查器](check-ring-device.py) 读取同一采集目录。保留内核输出 `kernel.log`、含 `event=capture_ready` 的启动记录 `capture.status` 和未覆盖的 `final.trace`。用上述回执中的会话名写入 `trace_marker`。每次保存 `<会话名>.host`（宿主标准错误）和 `<会话名>.before`、`<会话名>.after`（会话前后的 DMA16 pool_stats）。检查器按标记和上下文生命周期核对每个 KGSL 时间戳，避免把复用的上下文号算在一起。缺失、重复或丢失的事件会使检查失败。
+
+```sh
+python3 "$r/check-ring-device.py" "$capture" surface2 release1 --settled settled1
+```
+
+**仍待验证**。当前只接受一个测试客户端。要接桌面，先让不同进程独立持有各自的连接和对象，在跨进程 IOSurface 上证明完成通知、新像素、版本和最后释放的顺序。再以完整组合负载验收共享单拷贝上屏、稳定性和帧间隔。
 
 ## v2 和 v3 对照
 
