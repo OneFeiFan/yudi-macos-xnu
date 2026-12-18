@@ -1,0 +1,123 @@
+{
+  "date": "2026-12-18",
+  "status": "offline-prototype",
+  "base": "66f82009abb83d3e0c6930c307621ad2e8fc5450",
+  "previous": "d1a001e21587ee0672b628412993227f6a1f56d3",
+  "upstream_and_build": "host-m2v-20261217.json",
+  "deployed": false,
+  "device_tests": [],
+  "protocol": {
+    "experimental": "0x59440003",
+    "default": "0x59440002",
+    "logical_limit_bytes": 67108864,
+    "guest_page_bytes": 16384,
+    "allocation": "XNUDRM_MAP with XR_ALLOCATE_MAP + OP_BUFFER_SHARED(opaque token)",
+    "release": "XNUDRM_UNMAP and M2V deallocator, independent ownership",
+    "extra_requests_vs_fd_per_shared_buffer": {
+      "map": 1,
+      "unmap": 1
+    }
+  },
+  "offline_checks": {
+    "environment": "GNU/Linux x86_64, Mesa llvmpipe, two processes using the real M2V library and a simulated mapping service",
+    "simulated": [
+      "IOConnectCallScalarMethod",
+      "DMA16 allocation",
+      "FKI page translation"
+    ],
+    "not_exercised": [
+      "Darwin arm64e build",
+      "hardware DMA-BUF import",
+      "hostcall service integration",
+      "Turnip / KGSL",
+      "IOSurface seed publication",
+      "display bridge"
+    ],
+    "checks": [
+      "PASS mappings=10 released=10 owners, sizes, 4K groups, range capacity, stale tokens, both release orders, late callback",
+      "ASan and UBSan on map ownership tests",
+      "v3 host refused v2 and v3 client refused an fd reply before ancillary receive",
+      "Rust yudi_dma16::dma16_chunks passed",
+      "real Linux backend with an invalid heap returned -ENOTTY and no ranges",
+      "179 ABI symbols, both build targets, isolated map backend",
+      "surface output matches the prior v2 shared case"
+    ],
+    "sample_scope": "Page delta bytes only. The Linux model uses ImportedByPointer. No conclusions on device stability or throughput.",
+    "samples": [
+      {
+        "backend": "XnuDrm-model",
+        "backing": [
+          "Some(ImportedByPointer)"
+        ],
+        "case": "surface/shared/startup",
+        "grants": 1,
+        "guest_bytes": 16384,
+        "guest_unmap": 1,
+        "hashed": 0,
+        "output": [
+          "frame=0 pixels=2747 bgra=0000ffff pitch=320 padding=ok tail=ok",
+          "frame=1 pixels=2747 bgra=ff0000ff pitch=320 padding=ok tail=ok"
+        ],
+        "placement": {
+          "copies": 2,
+          "in_place": 0,
+          "promoted": 0,
+          "shadows": 1,
+          "texels_back": 5494,
+          "texels_in": 0
+        },
+        "releases": 1,
+        "returned": 0,
+        "uploaded": 0
+      },
+      {
+        "backend": "XnuDrm-model",
+        "backing": [
+          "Some(ImportedByPointer)",
+          "Some(ImportedByPointer)"
+        ],
+        "case": "release/shared/startup",
+        "grants": 2,
+        "guest_bytes": 32768,
+        "guest_unmap": 2,
+        "hashed": 0,
+        "output": [
+          "release-before-wait bytes=4096 ok"
+        ],
+        "placement": {
+          "copies": 0,
+          "in_place": 0,
+          "promoted": 0,
+          "shadows": 0,
+          "texels_back": 0,
+          "texels_in": 0
+        },
+        "releases": 2,
+        "returned": 0,
+        "uploaded": 0
+      }
+    ]
+  },
+  "linux_gnu_builds": {
+    "native": {
+      "executed": true,
+      "test_only_pair": true,
+      "sha256": {
+        "libxnu_m2v_map.so": "05f667683c8c1dcae3315d230872e6850eeaa6b0101118e01153fbb8bc0a9f99",
+        "libxnu_m2v.so": "0bc84735bc1768b03a2437f2cccd252b05cdbd407ce63c60da000a56eb298421",
+        "xm2v-server": "220000291520a00255ba760aa49dd9b9be8a7d2a3057564e82159a7a64439f4e",
+        "libxnu_m2v_remote.so": "6d47395021b7f60eda4d31596686bdaf9a09fd1f0a2dfa1d4bf6e172ca997f50"
+      }
+    },
+    "arm": {
+      "executed": false,
+      "test_only_pair": true,
+      "sha256": {
+        "libxnu_m2v_map.so": "8510ae1866d6d1a120422f736eea0bcf2a4e0bd94409ef26a34ac4da7a1d23cb",
+        "libxnu_m2v.so": "6fe96c90fa85a51f88d0732f9201b7bf5af95a2abe0f6124aca276df10808b1b",
+        "xm2v-server": "72e0c7eba0e9423f0eb783eb81d4a068c28916759738d0aef0a9e45c36024391",
+        "libxnu_m2v_remote.so": "36f36c49bfd248f720e9fd8cdaf46c3aee0d305d8c116b7785fe56054679a997"
+      }
+    }
+  }
+}

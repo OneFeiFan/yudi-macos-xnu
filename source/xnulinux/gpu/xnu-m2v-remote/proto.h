@@ -14,8 +14,14 @@ struct xr_ans { uint64_t req; uint64_t len; };
 #define XR_CALLBACK (~0ull)
 #define XR_PAGE 4096ull	// the unit a buffer's changes are found and sent in
 // Yudi's operation table, render-pass layout and callback protocol differ from upstream.
-// Use a separate version space ("YD", revision 2) even if the open op still matches.
+// Revision 3 binds a previously mapped XnuDrm token. Never negotiate an
+// SCM_RIGHTS reply on the XnuDrm endpoint or interpret a token as an fd.
+#ifdef XR_XNU_MAP
+#include "xnu-map.h"
+#define XR_VERSION 0x59440003u
+#else
 #define XR_VERSION 0x59440002u
+#endif
 #define XR_FD_REPLY UINT64_MAX  // len tag, one ancillary record follows the header
 #define XR_MAX_MSG ((4ull << 30) + (1 << 20))	// a buffer's first contents are one message, and a buffer is 4 GB at most
 // A page's fingerprint: what changed since it was last sent is found by comparing these.

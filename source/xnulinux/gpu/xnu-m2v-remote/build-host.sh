@@ -25,8 +25,8 @@ cp -R "$src/m2v-vendor-local/." "$job/m2v-vendor-local/"
     done
 )
 cp -R "$src/xnu-m2v-bridge" "$job/"
-cp "$here/host_probe.rs" "$job/xnu-m2v-bridge/src/"
-printf '\ninclude!("host_probe.rs");\n' >> "$job/xnu-m2v-bridge/src/lib.rs"
+cp "$here/host_probe.rs" "$here/host_dma.rs" "$job/xnu-m2v-bridge/src/"
+printf '\ninclude!("host_probe.rs");\ninclude!("host_dma.rs");\n' >> "$job/xnu-m2v-bridge/src/lib.rs"
 export CARGO_TARGET_DIR="$out/target" CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
 flags=()
 libdir="$CARGO_TARGET_DIR/debug"

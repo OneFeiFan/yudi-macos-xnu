@@ -1,5 +1,9 @@
 # yudi 上游移植清单
 
+## 2026-12-18 宿主 M2V 映射
+
+[方案二映射实验](../source/xnulinux/gpu/xnu-m2v-remote/README.md) 复用 XnuDrm 的 MAP 和 UNMAP 语义。Linux 双进程模型通过普通缓冲的像素与提前释放检查。独立的 DMA16 映射库已在 GNU/Linux x86_64 和 ARM64 链接，仍需实机验证。默认构建和设备保持原样。[验证数据及边界](../manifests/host-m2v-map-20261218.json)
+
 ## 2026-12-17 宿主渲染实验
 
 [方案二的离线移植](../source/xnulinux/gpu/xnu-m2v-remote/README.md) 补入此前遗漏的命令传递目录。两个 Linux 进程间已验证普通 BGRA 清屏、共享缓冲和异步释放。Linux ARM64 已交叉链接，尚未实机运行。默认实机套件未变。[来源和范围](../manifests/host-m2v-20261217.json)

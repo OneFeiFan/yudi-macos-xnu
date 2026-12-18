@@ -25,6 +25,14 @@ def check_exports(out):
         symbols = subprocess.check_output(['nm', '-D', '--defined-only', str(host)], text=True)
         actual = set(re.findall(r' T (\w+)$', symbols, flags=re.M))
         missing = (wanted | {'yudi_probe_placement', 'yudi_probe_backing'}) - actual
+        mapping = out / 'libxnu_m2v_map.so'
+        if mapping.exists():
+            missing.update({'yudi_host_buffer_dma16'} - actual)
+            symbols = subprocess.check_output(['nm', '-D', '--defined-only', str(mapping)], text=True)
+            exports = set(re.findall(r' T (\w+)$', symbols, flags=re.M))
+            missing.update({'xr_maps_open', 'xr_maps_dispatch', 'xr_maps_bind', 'xr_maps_close'} - exports)
+            if 'xr_test_' in symbols:
+                raise RuntimeError('Linux mapping backend contains a test stub')
         if missing:
             raise RuntimeError(f'host missing={missing}')
         print(f'host exports cover {len(wanted)} declarations and both offline probes')
