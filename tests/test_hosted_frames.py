@@ -23,7 +23,8 @@ def compile_run(language, code):
         exe = Path(tmp) / 'check'
         subprocess.run(['cc' if language == 'c' else 'c++', '-x', language,
                         '-std=c11' if language == 'c' else '-std=c++20',
-                        '-I', str(HOST), '-', '-o', str(exe)],
+                        '-I', str(HOST), '-I', str(XNU / 'gpu/xnu-m2v-remote'),
+                        '-', '-o', str(exe)],
                        input=code, text=True, check=True)
         subprocess.run([str(exe)], timeout=15, check=True)
 
@@ -269,11 +270,12 @@ int main(void) {
 #include <cstring>
 #include <cstdlib>
 #include "xnudrm_proto.h"
+#include "xr-window-abi.h"
 enum { HOST_PAGE_SIZE=4096, GUEST_PAGE_SIZE=16384, PAGE_SIZE=16384 };
 ''' + section(host, 'static bool append_mapping_range(', 'static int translate_mapping(') + r'''
 using IOOptionBits=unsigned;
 using IOReturn=int;
-enum { kIOReturnSuccess=0, kIOReturnBadArgument=1, kIOReturnNoMemory=2,
+enum { kIOReturnSuccess=0, kIOReturnBadArgument=1, kIOReturnNoMemory=2, kIOReturnNotFound=3,
        kIODirectionInOut=1, kIOMemoryTypePhysical64=2, kIOMemoryMapperNone=4,
        kIOMapAnywhere=8, kIOMapCopybackInnerCache=16 };
 #define IOLog(...) ((void)0)
@@ -290,7 +292,15 @@ alignas(8) unsigned char gIn[512],gOut[512];
 auto *rep=(xnudrm_hdr*)gOut;
 uint64_t pages[]={0x10000,0x52000,0x26000,0x90000};
 long hostcall(size_t){
-    assert(lock && !holds); holds=1;
+    assert(lock && !holds);
+    const auto *req=(const xnudrm_hdr*)gIn;
+    if (req->arg0==XR_SURFACE_MAP) {
+        assert(req->op==XNUDRM_MAP && req->arg1==16384);
+        *rep=*req;
+        rep->arg0=0;
+        return sizeof(*rep);
+    }
+    holds=1;
     return sizeof(*rep)+rep->payload_len;
 }
 uint64_t linux64_alias_map(const uint64_t *f,uint64_t count){
@@ -336,7 +346,12 @@ struct AGXDeviceUserClient{
 ''' + methods + r'''
 int main(){
     AGXDeviceUserClient c;
-    IOExternalMethodArguments a={{7,16384},{}};
+    IOExternalMethodArguments a={{XR_SURFACE_MAP,16384},{}};
+    // An empty lookup acquires no backing and must not consume a slot.
+    assert(c.doMap(&a)==kIOReturnNotFound);
+    assert(!lock && !holds && !refs && !alias && !releases && !c.fNSlots);
+    assert(!a.scalarOutput[0] && !a.scalarOutput[1]);
+    a.scalarInput[0]=7;
     auto *rg=(xnudrm_range*)(rep+1);
     uint32_t nr=0;
     for(int i=0;i<4;i++){

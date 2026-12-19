@@ -38,7 +38,7 @@ jobs:
       - name: Install cross compiler
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu liblz4-1
+          sudo apt-get install -y gcc-aarch64-linux-gnu liblz4-1 libvulkan-dev
       - name: Validate the module from the exported source
         working-directory: ${{ runner.temp }}/yudi-check
         run: python3 -B tools/build.py verify

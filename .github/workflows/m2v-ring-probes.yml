@@ -11,6 +11,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Check plugin bindings and texture row layout with Foundation
+        run: |
+          cd tests
+          python3 -B -m unittest -v test_metal_commit_buffers test_metal_render_slots test_metal_texture_view_pitch
       - name: Build standalone arm64e probes with IOKit
         run: |
           bash "$PROBE/build-ring-guest.sh" out

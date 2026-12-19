@@ -220,7 +220,8 @@
       "tools/gpu-b13/runtime.patch",
       "tools/gpu-b13/timer.py",
       "tools/gpu-b13/verify-inputs.py",
-      "tools/gpu-b13/wire.c"
+      "tools/gpu-b13/wire.c",
+      "tests/test_hosted_frames.py"
     ]
   }
 }
