@@ -5,7 +5,14 @@ on:
   pull_request:
   push:
     paths:
-      - '.github/workflows/ci.yml'
+      - '.github/**'
+      - 'source/**'
+      - 'docs/**'
+      - 'LICENSE'
+      - 'README.md'
+      - 'CONTRIBUTING.md'
+      - '.gitignore'
+      - '.gitattributes'
       - 'tools/**'
       - 'tests/**'
       - 'magisk/**'
@@ -21,16 +28,31 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Check source inputs and create an archive from this commit
+        run: |
+          python3 -B tools/export-source.py "$RUNNER_TEMP/yudi-source"
+          cd "$RUNNER_TEMP/yudi-source"
+          sha256sum -c SHA256SUMS
+          mkdir "$RUNNER_TEMP/yudi-check"
+          tar -xzf yudi-source.tar.gz -C "$RUNNER_TEMP/yudi-check"
       - name: Install cross compiler
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-aarch64-linux-gnu liblz4-1
-      - name: Validate manifest and module
-        run: python3 tools/build.py verify
+      - name: Validate the module from the exported source
+        working-directory: ${{ runner.temp }}/yudi-check
+        run: python3 -B tools/build.py verify
       - name: Test packaging, guest cache and base disk assembly
+        working-directory: ${{ runner.temp }}/yudi-check
         run: python3 -B -m unittest discover -s tests -v
-      - name: Build redistributable components
-        run: python3 tools/build.py components --output out
+      - name: Build redistributable components from the exported source
+        working-directory: ${{ runner.temp }}/yudi-check
+        run: python3 -B tools/build.py components --output "$GITHUB_WORKSPACE/out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yudi-source
+          path: ${{ runner.temp }}/yudi-source
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: yudi-open-components

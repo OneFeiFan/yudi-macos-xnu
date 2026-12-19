@@ -1,0 +1,59 @@
+# 阶段源码归档与恢复
+
+每轮结束时分别留下可公开的源码、与实测对应的组件清单，以及仅供本机恢复的历史。把新设备需要的步骤写进构建和安装说明。已有工作盘上能运行，只能说明该组合在原环境中可用。
+
+## 发布前检查
+
+1. 用 `git status --short -uall` 和 `git status --ignored --short` 盘点新文件。把手工拷贝过的头文件、生成器、补丁、构建参数、安装和验收脚本一并检查。未通过的试验单独保存到仓库外，保留起点提交和校验值。
+2. 在 [关键输入清单](../manifests/source-inputs.json) 中登记新增入口。外部依赖注明来源、许可、版本、校验值和获得方式。不能分发的材料单列，说明缺少它会阻止哪一步。独立维护的 Android 内核由[内核仓库](KERNEL.md)提供。
+3. 记录实际装载的宿主、访客插件、KC 与配套模块版本，保存每项摘要、构建来源、默认安装器的选择及恢复条件。用[实测记录](VALIDATION.md)区分编译成功、实机通过、性能收益和未验范围。若合并后重新构建，先与实测组件核对再标记。
+4. 在本地提交要交付的文件，从干净提交导出。从空目录验证源码构建，再按改动范围验证安装或升级。确认归档不含本机数据，许可证及上游声明齐全，最后才发布。
+
+## 从导出包构建
+
+在仓库根目录用 Linux 或 WSL 运行。需要 Git、Python 3、GNU tar、ARM64 交叉编译器和 liblz4，Ubuntu 的相关包为 `gcc-aarch64-linux-gnu`、`liblz4-1`。
+
+~~~sh
+set -eu
+work=$(mktemp -d)
+python3 -B tools/export-source.py "$work/source"
+(cd "$work/source" && sha256sum -c SHA256SUMS)
+mkdir "$work/check"
+tar -xzf "$work/source/yudi-source.tar.gz" -C "$work/check"
+(
+  cd "$work/check"
+  python3 -B tools/build.py verify
+  python3 -B -m unittest discover -s tests -p 'test_source_snapshot.py' -v
+  python3 -B tools/build.py components --output "$work/out"
+)
+printf '导出和构建目录 %s\n' "$work"
+~~~
+
+[组件工作流](../.github/workflows/ci.yml)从解包的源码执行检查与构建。下载 `yudi-source` 后可从校验步骤开始，`source.json` 记录提交、源码树及每个文件的 SHA-256 和可执行位。`yudi-open-components` 单独提供 Magisk 模块和 Anland 守护进程。
+
+导出器逐项比对 Git 树与归档，拦截遗漏的已登记输入、未提交改动、源码目录中的被忽略文件和部分私有材料。它无法识别登记前已经漏掉的外部依赖，也不能替代发布前的人工审阅。工作区检查要在开发机执行，云端检出看不到本地文件。
+
+## A5 的边界
+
+- [A5 实测清单](../manifests/host-m2v-a5-20261219.json)对应试验工作盘。[直接通信工作流](../.github/workflows/m2v-ring-probes.yml)需单独手动运行，同一提交构建 arm64e Metal 插件和 ARM64 宿主。[访客内核工作流](../.github/workflows/hosted-kernel.yml)另行处理八个驱动和 KC。详见[构建说明](BUILD-RUNTIME.md)。
+- [默认安装套件](../.github/workflows/install-kit.yml)仍选择原来的图形组件。当前源码包不能证明在空白设备上可自动安装 A5。默认安装器接入、采样工具、自动播放程序和完整压力编排仍需补齐。原始磁盘、设备身份、固件、SDK 和测试现场均不随源码分发。
+
+## 私有恢复演练
+
+以下命令只备份 HEAD 与本地分支的已提交历史。未提交文件、其他仓库、stash、测试证据及专用部署包需另存。私有备份不随源码发布。历史不全时应先补齐，随后在空仓库导入，核对树和对象完整性。
+
+~~~sh
+set -eu
+test "$(git rev-parse --is-shallow-repository)" = false
+save=$(mktemp -d)
+git bundle create "$save/history.bundle" HEAD --branches
+git init -q --bare "$save/check.git"
+git -C "$save/check.git" fetch -q "$save/history.bundle" HEAD:refs/heads/checked-head 'refs/heads/*:refs/heads/*'
+git -C "$save/check.git" symbolic-ref HEAD refs/heads/checked-head
+git -C "$save/check.git" fsck --full --no-dangling
+test "$(git rev-parse HEAD)" = "$(git -C "$save/check.git" rev-parse HEAD)"
+test "$(git rev-parse 'HEAD^{tree}')" = "$(git -C "$save/check.git" rev-parse 'HEAD^{tree}')"
+printf '私有备份目录 %s\n' "$save"
+~~~
+
+将验证过的文件保存到独立存储，记录校验值和恢复起点。不要把备份目录整体加入 Git。
