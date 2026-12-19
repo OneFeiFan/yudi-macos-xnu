@@ -27,8 +27,10 @@ static inline bool xr_map_eligible(uint64_t bytes, uint64_t opts) {
 // One dedicated session per XnuDrm user client. The owner is taken from
 // OPEN by the dispatcher, never from the M2V command stream. The dispatcher
 // serializes MAP/UNMAP/CLOSE. Binding and GPU retirement run independently.
+// Pass a borrowed system heap only after OPEN confirmed XNUDRM_OPEN_ALIAS_16K.
+// A negative descriptor preserves the strict DMA16 contract.
 struct xr_maps;
-struct xr_maps *xr_maps_open(uint32_t owner, int dma16, int hostcall);
+struct xr_maps *xr_maps_open(uint32_t owner, int dma16, int system_heap, int hostcall);
 int xr_maps_dispatch(struct xr_maps *, struct xnudrm_hdr *, struct xnudrm_range *, size_t capacity);
 void xr_maps_close(struct xr_maps *); // after guest slot teardown and command worker join
 struct Xm2vDevice;
@@ -45,6 +47,7 @@ bool xr_guest_open(struct xr_view *ring);
 uint32_t xr_guest_connection(void);
 void xr_guest_close(struct xr_view *ring);
 struct xr_ring *xr_maps_ring(struct xr_maps *);
+int xr_maps_ring_fd(struct xr_maps *); // borrowed, valid through xr_maps_close
 int xr_maps_take_fd(struct xr_maps *, uint64_t token, uint64_t bytes);
 struct Xm2vBuffer *xr_bind_file(int fd, struct Xm2vDevice *, uint64_t token, uint64_t bytes, void **base);
 #endif

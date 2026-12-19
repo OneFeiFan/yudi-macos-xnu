@@ -433,6 +433,10 @@ static MTLTextureSwizzle xcmParentSwizzleChannel(MTLTextureSwizzleChannels paren
     BOOL _iosurfaceIsYCbCrBacking;
     XcmBuffer *_buffer;
     XcmBuffer *_seededIOSurfaceBacking;
+#ifdef XR_RING
+    // Not an MTLBuffer view: the backing is private to this texture and its views.
+    XcmBuffer *_ringBacking;
+#endif
     NSUInteger _bufferOffset;
     NSUInteger _bufferBytesPerRow;
 @private
@@ -894,6 +898,10 @@ static void xcmFinishTerminalProbe(const XcmTerminalProbe &probe, bool succeeded
     xcmWallpaperLog("YUDI_TERMINAL_SURFACE_END pid=%d sid=0x%x route=%s", getpid(), probe.sid, probe.route);
 }
 
+@protocol XcmIOSurfaceWriter <NSObject>
+- (void)_waitForIOSurfaceWriteback;
+@end
+
 @implementation XcmTexture
 - (instancetype)initWithHandle:(Xm2vTexture *)h device:(id)dev descriptor:(MTLTextureDescriptor *)desc {
     if ((self = [super init])) {
@@ -947,10 +955,8 @@ static void xcmFlushIOSurfaceWriter(IOSurfaceRef surf) {
         auto it = gIOSurfaceLastWriter.find(sid);
         if (it != gIOSurfaceLastWriter.end()) writer = it->second;
     }
-    if (writer && [writer respondsToSelector:@selector(waitUntilCompleted)] &&
-        [(id<MTLCommandBuffer>)writer status] >= MTLCommandBufferStatusCommitted) {
-        [(id<MTLCommandBuffer>)writer waitUntilCompleted];
-    }
+    // Only successfully committed XcmCommandBuffers enter the writer table.
+    [(id<XcmIOSurfaceWriter>)writer _waitForIOSurfaceWriteback];
 }
 
 static NSUInteger xcmPixelFormatBpp(MTLPixelFormat fmt) {
@@ -1181,10 +1187,49 @@ static IOSurfaceLockOptions xcmSeededAccessOptions(bool write) {
     return write ? static_cast<IOSurfaceLockOptions>(0) : kIOSurfaceLockReadOnly;
 }
 
+#if defined(YUDI_TRACE_SCANOUT_REOPEN)
+// Diagnostic build only. Tokens contain no addresses or retained objects.
+// A slot collision can drop a sample, never pair two surfaces.
+static std::atomic<uint64_t> gXcmScanoutSamples[8]{};
+
+static uint64_t xcmScanoutSampleKey(uint32_t sid, uint32_t seed) {
+    return (uint64_t(sid) << 32) | seed;
+}
+
+static void xcmNoteScanoutWrite(uint32_t sid, uint32_t seed) {
+    if (sid && yudi_scanout_sample_seed(seed))
+        gXcmScanoutSamples[sid % 8].store(xcmScanoutSampleKey(sid, seed), std::memory_order_release);
+}
+
+static void xcmSampleScanoutReopen(IOSurfaceRef surface) {
+    if (!xcmIsWindowServerScanoutPlane(surface)) return;
+    const uint32_t seed = IOSurfaceGetSeed(surface);
+    if (!yudi_scanout_sample_seed(seed)) return;
+    const uint32_t sid = IOSurfaceGetID(surface);
+    if (!sid) return;
+    auto key = xcmScanoutSampleKey(sid, seed);
+    auto &slot = gXcmScanoutSamples[sid % 8];
+    if (slot.load(std::memory_order_acquire) != key) return;
+    const size_t w = IOSurfaceGetWidth(surface), h = IOSurfaceGetHeight(surface);
+    const auto layout = xcmSeededBGRALayout(surface, w, h);
+    if (!layout.base || !slot.compare_exchange_strong(key, 0, std::memory_order_acq_rel)) return;
+    const uint64_t start = mach_absolute_time();
+    const auto fp = yudi_scanout_fp(layout.base, w, h, layout.pitch);
+    const uint32_t after = IOSurfaceGetSeed(surface);
+    os_log(OS_LOG_DEFAULT,
+           "YUDI_COMP_SCANOUT_REOPEN sid=%u seed=%u/%u t=%llu/%llu fp=%08x w=%lu h=%lu pitch=%lu",
+           sid, seed, after, (unsigned long long)start, (unsigned long long)mach_absolute_time(),
+           fp.hash, (unsigned long)w, (unsigned long)h, (unsigned long)layout.pitch);
+}
+#endif
+
 static bool xcmBeginSeededIOSurfaceAccess(void *context, bool write) {
     const auto surface = static_cast<IOSurfaceRef>(context);
     const auto status = IOSurfaceLock(surface, xcmSeededAccessOptions(write), nullptr);
     if (!write && status == kIOReturnSuccess) {
+#if defined(YUDI_TRACE_SCANOUT_REOPEN)
+        xcmSampleScanoutReopen(surface);
+#endif
         const auto witness = xcmCompositionLockedSurface(surface, false);
         xcmCompositionReportSurface(witness, "seeded-read", witness.seed, true);
     }
@@ -1217,6 +1262,10 @@ static bool xcmEndSeededIOSurfaceAccess(void *context, bool write) {
 
     uint32_t seed = 0;
     const auto status = IOSurfaceUnlock(surface, xcmSeededAccessOptions(true), &seed);
+#if defined(YUDI_TRACE_SCANOUT_REOPEN)
+    if (sampleTime && status == kIOReturnSuccess)
+        xcmNoteScanoutWrite(IOSurfaceGetID(surface), seed);
+#endif
     xcmCompositionReportSurface(witness, "seeded-scanout-write", seed, status == kIOReturnSuccess);
     if (sampleTime) {
         const auto published = mach_absolute_time();
@@ -1327,6 +1376,28 @@ static void xcmSeededIOSurfaceRead(IOSurfaceRef surface, MTLRegion region, size_
         IOSurfaceGetPixelFormat(_iosurface) == kXcmPlainBGRAIOSurface &&
         IOSurfaceGetPlaneCount(_iosurface) == 0;
 }
+#ifdef XR_RING
+// Caller holds the IOSurface lock. The GPU uses the DMA16 mapping directly.
+// Never put a whole surface in the command stream or copy row/tail padding.
+- (BOOL)copyRingRows:(void *)base pitch:(size_t)pitch publish:(BOOL)publish {
+    if (!_ringBacking || !_ringBacking->_handle || !base || !_width || !_height ||
+        _width > SIZE_MAX / 4 || pitch != _bufferBytesPerRow || pitch < _width * 4 ||
+        _height > xm2v_buffer_length(_ringBacking->_handle) / pitch) return NO;
+    auto *mapped = static_cast<uint8_t *>(xm2v_buffer_contents(_ringBacking->_handle));
+    if (!mapped) return NO;
+    auto *surface = static_cast<uint8_t *>(base);
+    uint8_t *dst = publish ? surface : mapped;
+    const uint8_t *src = publish ? mapped : surface;
+    if (pitch == _width * 4) {
+        memcpy(dst, src, pitch * _height);
+    } else {
+        for (size_t y = 0; y < _height; ++y)
+            memcpy(dst + y * pitch, src + y * pitch, _width * 4);
+    }
+    if (!publish) xm2v_buffer_did_modify_range(_ringBacking->_handle, 0, pitch * _height);
+    return YES;
+}
+#endif
 - (BOOL)syncFromIOSurfaceIfNeeded {
     if (!_iosurface || (_seededIOSurfaceBacking && !_iosurfaceIsYCbCrBacking)) return YES;
     if (!_handle) return NO;
@@ -1368,7 +1439,12 @@ static void xcmSeededIOSurfaceRead(IOSurfaceRef surface, MTLRegion region, size_
                     const auto region = MTLRegionMake2D(0, 0, _width, _height);
                     wallpaper = xcmStartWallpaperUpload(self, region, 0, 0, base, bpr, 0, "iosurface", &seed);
                     terminal = xcmStartTerminalProbe(self, region, 0, 0, base, bpr, 0, "iosurface", false, &seed);
-                    loaded = xm2v_texture_replace_region(_handle, 0, 0, 0, _width, _height, 1, 0, 0, base, bpr, 0);
+#ifdef XR_RING
+                    if (_ringBacking)
+                        loaded = [self copyRingRows:base pitch:bpr publish:NO];
+                    else
+#endif
+                        loaded = xm2v_texture_replace_region(_handle, 0, 0, 0, _width, _height, 1, 0, 0, base, bpr, 0);
                     if (loaded && (_pixelFormat == MTLPixelFormatBGRA8Unorm ||
                                    _pixelFormat == MTLPixelFormatBGRA8Unorm_sRGB))
                         witness = xcmCompositionLockedSurface(_iosurface, false,
@@ -1405,7 +1481,12 @@ static void xcmSeededIOSurfaceRead(IOSurfaceRef surface, MTLRegion region, size_
             if (xcmIOSurfacePlaneLayout(_iosurface, _iosurfacePlane, _width, _height, _pixelFormat, &base, &bpr)) {
                 const auto region = MTLRegionMake2D(0, 0, _width, _height);
                 terminal = xcmStartTerminalProbe(self, region, 0, 0, base, bpr, 0, "writeback", true, nullptr);
-                written = xm2v_texture_get_bytes(_handle, base, bpr, 0, 0, 0, 0, _width, _height, 1, 0, 0);
+#ifdef XR_RING
+                if (_ringBacking)
+                    written = [self copyRingRows:base pitch:bpr publish:YES];
+                else
+#endif
+                    written = xm2v_texture_get_bytes(_handle, base, bpr, 0, 0, 0, 0, _width, _height, 1, 0, 0);
                 if (terminal) xcmTerminalCopyAfter(*terminal, base);
                 if (written && (_pixelFormat == MTLPixelFormatBGRA8Unorm ||
                                 _pixelFormat == MTLPixelFormatBGRA8Unorm_sRGB))
@@ -1623,6 +1704,9 @@ static void xcmSeededIOSurfaceRead(IOSurfaceRef surface, MTLRegion region, size_
         view->_iosurface = _iosurface;
         view->_iosurfacePlane = _iosurfacePlane;
         view->_seededIOSurfaceBacking = _seededIOSurfaceBacking;
+#ifdef XR_RING
+        view->_ringBacking = _ringBacking;
+#endif
         if (_iosurfaceIsYCbCrBacking)
             [view setIOSurfaceYCbCrBackingGeneration:_iosurfaceBackingGeneration];
         if (!_seededIOSurfaceBacking) {
@@ -2406,7 +2490,13 @@ static void xcmSharedEventNotified(void *context, uint64_t value) {
 
 /* ======================== Forward declaration for CommandBuffer ======================== */
 
-@interface XcmCommandBuffer : XcmObject {
+#ifdef XR_RING
+@protocol XcmRemoteQueue <NSObject>
+- (dispatch_queue_t)remoteNotifications;
+@end
+#endif
+
+@interface XcmCommandBuffer : XcmObject <XcmIOSurfaceWriter> {
 @public
     Xm2vCommandBuffer *_handle;
     id _device;
@@ -2418,7 +2508,12 @@ static void xcmSharedEventNotified(void *context, uint64_t value) {
     dispatch_group_t _handlersGroup;
     pthread_t _handlersThread;
     BOOL _committed;
-    BOOL _handlersFired;
+    BOOL _terminalSeen;
+#ifdef XR_RING
+    std::atomic<bool> _remoteScheduled;
+    BOOL _scheduling;
+    dispatch_group_t _scheduleJoin;
+#endif
     BOOL _iosurfaceFlushed;
     BOOL _writesSeededIOSurface;
     BOOL _retainedReleased;
@@ -2433,6 +2528,7 @@ static void xcmSharedEventNotified(void *context, uint64_t value) {
 - (BOOL)preparePartialIOSurfaceBlitTo:(XcmTexture *)texture origin:(MTLOrigin)origin size:(MTLSize)size;
 - (void)retainResource:(id)obj;
 - (void)_fireScheduledHandlers;
+- (void)_deliverHandlersScheduled:(BOOL)scheduled terminal:(BOOL)terminal;
 @end
 
 /* ======================== Encoders ======================== */
@@ -3465,6 +3561,22 @@ static dispatch_queue_t xcmCommandBufferWaitQueue() {
     return queue;
 }
 
+#ifdef XR_RING
+extern "C" bool xr_commit_notify(Xm2vCommandBuffer *, bool,
+                                 void (*)(void *, uint32_t), void *);
+typedef void (^XcmRemoteUpdate)(uint32_t);
+
+// The transport flusher has to keep consuming replies even while a user
+// block calls waitUntilCompleted. It only enqueues onto dispatch queues.
+static void xcmEnqueueRemote(void *context, uint32_t status) {
+    @autoreleasepool {
+        XcmRemoteUpdate update = (__bridge XcmRemoteUpdate)context;
+        update(status);
+        if (status >= MTLCommandBufferStatusCompleted) CFRelease(context);
+    }
+}
+#endif
+
 static bool xcmIsAbandonedRenderError(const char *error) {
     // The pinned runtime formats its typed EncoderAbandoned refusal this way.
     return error && strcmp(error, "render_command_encoder: Invalid(Invalid { call: "
@@ -3477,6 +3589,9 @@ static bool xcmIsAbandonedRenderError(const char *error) {
         _handle = h;
         _device = dev;
         _queue = q;
+#ifdef XR_RING
+        _remoteScheduled.store(false, std::memory_order_relaxed);
+#endif
         _scheduledHandlers = [NSMutableArray array];
         _completedHandlers = [NSMutableArray array];
         _dirtyIOSurfaceTextures = [NSMutableArray array];
@@ -3556,7 +3671,7 @@ static bool xcmIsAbandonedRenderError(const char *error) {
 - (void)addCompletedHandler:(MTLCommandBufferHandler)block {
     if (!block) return;
     @synchronized(self) {
-        if (!_handlersFired) [_completedHandlers addObject:[block copy]];
+        if (_completedHandlers) [_completedHandlers addObject:[block copy]];
     }
 }
 - (void)_applyIOSurfaceWriteback:(XcmIOSurfaceWriteback)action {
@@ -3585,60 +3700,79 @@ static bool xcmIsAbandonedRenderError(const char *error) {
         status == MTLCommandBufferStatusError);
     if (action == XcmIOSurfaceWriteback::Pending) return;
     [self _applyIOSurfaceWriteback:action];
-    [self _fireCompletedHandlersOnce];
-    [self _releaseRetainedResourcesOnce];
+    BOOL scheduled = status == MTLCommandBufferStatusCompleted;
+#ifdef XR_RING
+    // A public wait may see an error after Scheduled but before dispatch
+    // runs the scheduled block. Preserve that observed transition.
+    scheduled |= _remoteScheduled.load(std::memory_order_acquire);
+#endif
+    [self _deliverHandlersScheduled:scheduled terminal:YES];
 }
 - (void)_fireScheduledHandlers {
-    NSArray<MTLCommandBufferHandler> *handlers = nil;
-    @synchronized(self) {
-        handlers = _scheduledHandlers;
-        _scheduledHandlers = nil;
-    }
-    for (MTLCommandBufferHandler handler in handlers) handler((id<MTLCommandBuffer>)self);
+    [self _deliverHandlersScheduled:YES terminal:NO];
 }
-- (void)_fireCompletedHandlersOnce {
-    NSArray<MTLCommandBufferHandler> *discardedScheduled __attribute__((objc_precise_lifetime)) = nil;
-    NSArray<MTLCommandBufferHandler> *comp = nil;
-    BOOL shouldRun = NO;
+// Successful completion also proves scheduling. Let one thread drain both
+// lists, even if a handler reenters or another observer sees completion first.
+- (void)_deliverHandlersScheduled:(BOOL)scheduled terminal:(BOOL)terminal {
+    NSArray<MTLCommandBufferHandler> *pending __attribute__((objc_precise_lifetime)) = nil;
     @synchronized(self) {
-        if (!_handlersFired) {
-            _handlersFired = YES;
-            // A command buffer can terminate without reaching Scheduled.
-            discardedScheduled = _scheduledHandlers;
-            _scheduledHandlers = nil;
-            comp = [_completedHandlers copy];
-            [_completedHandlers removeAllObjects];
-            if (comp.count) {
-                shouldRun = YES;
-                _handlersThread = pthread_self();
-                dispatch_group_enter(_handlersGroup);
-            }
-        }
+        if (_terminalSeen) return;
+        if (terminal) _terminalSeen = YES;
+        if (_handlersThread != nullptr || (!terminal && !_scheduledHandlers.count)) return;
+        pending = _scheduledHandlers;
+        _scheduledHandlers = nil;
+#ifdef XR_RING
+        _scheduling = scheduled && pending.count;
+#endif
+        _handlersThread = pthread_self();
+        dispatch_group_enter(_handlersGroup);
     }
-    (void)discardedScheduled;
-    if (shouldRun) {
-        for (MTLCommandBufferHandler h in comp) h((id<MTLCommandBuffer>)self);
-        @synchronized(self) {
+    // A failure before submission does not imply scheduling succeeded.
+    if (scheduled) {
+        for (MTLCommandBufferHandler h in pending) h((id<MTLCommandBuffer>)self);
+    }
+    NSArray<MTLCommandBufferHandler> *comp = nil;
+    @synchronized(self) {
+#ifdef XR_RING
+        _scheduling = NO;
+        if (_scheduleJoin) {
+            dispatch_group_leave(_scheduleJoin);
+            _scheduleJoin = nullptr;
+        }
+#endif
+        if (!_terminalSeen) {
             _handlersThread = nullptr;
+            dispatch_group_leave(_handlersGroup);
+            return;
         }
-        dispatch_group_leave(_handlersGroup);
-    } else {
-        BOOL isSameThread = NO;
-        @synchronized(self) {
-            isSameThread = (_handlersThread != nullptr && pthread_equal(_handlersThread, pthread_self()) != 0);
-        }
-        if (!isSameThread) {
-            dispatch_group_wait(_handlersGroup, DISPATCH_TIME_FOREVER);
-        }
+        comp = _completedHandlers;
+        _completedHandlers = nil;
     }
+    for (MTLCommandBufferHandler h in comp) h((id<MTLCommandBuffer>)self);
+    @synchronized(self) {
+        _handlersThread = nullptr;
+        dispatch_group_leave(_handlersGroup);
+    }
+    [self _releaseRetainedResourcesOnce];
+}
+- (void)_waitForIOSurfaceWriteback {
+    // A texture reader needs the pixels, not completion of arbitrary user
+    // blocks. The normal completion path still owns callbacks and resources.
+    if (!_handle) return;
+    const bool done = xm2v_command_buffer_wait_until_completed(_handle, 0);
+    const auto status = [self status];
+    [self _applyIOSurfaceWriteback:xcmIOSurfaceWritebackAction(
+        done, status == MTLCommandBufferStatusCompleted, status == MTLCommandBufferStatusError)];
 }
 - (void)_releaseRetainedResourcesOnce {
     NSArray *toRelease __attribute__((objc_precise_lifetime)) = nil;
     @synchronized(self) {
         if (_retainedReleased) return;
         _retainedReleased = YES;
-        toRelease = [_retainedResources copy];
-        [_retainedResources removeAllObjects];
+        // No more appenders after _retainedReleased. Transfer the array
+        // itself so final releases still happen outside the monitor.
+        toRelease = _retainedResources;
+        _retainedResources = nil;
     }
     if (!toRelease.count || !_handle ||
         (MTLCommandBufferStatus)xm2v_command_buffer_status(_handle) != MTLCommandBufferStatusError) return;
@@ -3659,6 +3793,7 @@ static bool xcmIsAbandonedRenderError(const char *error) {
 }
 - (void)commit {
     BOOL needsWait = NO;
+    bool pushed = false;
     BOOL writesSeededIOSurface = NO;
     BOOL abandonedRender = NO;
     NSUInteger nSched = 0, nComp = 0, nDirty = 0, nRet = 0;
@@ -3705,6 +3840,7 @@ static bool xcmIsAbandonedRenderError(const char *error) {
                               (__bridge void *)self, (unsigned long)nSched,
                               (unsigned long)nComp, (unsigned long)nDirty, (unsigned long)nRet);
     if (_handle) {
+#ifndef XR_RING
         if (nSched) {
             __weak XcmCommandBuffer *buffer = commitOwner;
             dispatch_block_t callback = ^{ [buffer _fireScheduledHandlers]; };
@@ -3715,10 +3851,12 @@ static bool xcmIsAbandonedRenderError(const char *error) {
                              xm2v_last_error() ?: "?");
             }
         }
+#endif
         // A pending IOSurface write must still be published before presentation.
         // For other work let the runtime finish it in queue order. An eager wait
         // would force a grouped submission and occupy a second worker per buffer.
         __block XcmCommandBuffer *owner = nil;
+#ifndef XR_RING
         bool nativeCompletion = false;
         if (needsWait && !nDirty && !writesSeededIOSurface) {
             owner = commitOwner;
@@ -3730,11 +3868,46 @@ static bool xcmIsAbandonedRenderError(const char *error) {
                 _handle, xcmRunCommandCallback, (__bridge_retained void *)completion,
                 xcmReleaseCommandCallback);
         }
-        bool ok = xm2v_command_buffer_commit(_handle);
-        if (ok) {
+#endif
+#ifdef XR_RING
+        if (needsWait) {
+            // Preserve the native FIFO for each command queue. Independent
+            // queues can still satisfy one another's waits.
+            dispatch_queue_t queue = [(id<XcmRemoteQueue>)_queue remoteNotifications];
+            XcmRemoteUpdate update = ^(uint32_t value) {
+                if (value == MTLCommandBufferStatusScheduled)
+                    commitOwner->_remoteScheduled.store(true, std::memory_order_release);
+                dispatch_async(queue, ^{
+                    MTLCommandBufferStatus status = (MTLCommandBufferStatus)value;
+                    if (status == MTLCommandBufferStatusScheduled)
+                        [commitOwner _fireScheduledHandlers];
+                    else
+                        [commitOwner _finishCommandBuffer:(status == MTLCommandBufferStatusCompleted)
+                                                   status:status];
+                });
+            };
+            void *context = (__bridge_retained void *)update;
+            // Neither a fast native callback nor a user block should observe
+            // the wrapper before the writer table has been updated.
+            @synchronized(self) {
+                pushed = xr_commit_notify(_handle, nSched != 0, xcmEnqueueRemote, context);
+                if (pushed) {
+                    for (XcmTexture *texture in dirtySnapshot)
+                        xcmRecordIOSurfaceWriter(texture->_iosurface, self);
+                }
+            }
+            if (!pushed) CFRelease(context); // older renderer, no submit
+        }
+#endif
+        bool ok = pushed || xm2v_command_buffer_commit(_handle);
+        if (ok && !pushed) {
             for (XcmTexture *texture in dirtySnapshot)
                 xcmRecordIOSurfaceWriter(texture->_iosurface, self);
-        } else {
+#ifdef XR_RING
+            if (nSched && xm2v_command_buffer_wait_until_scheduled(_handle))
+                [self _fireScheduledHandlers];
+#endif
+        } else if (!ok) {
             const char *message = xm2v_last_error();
             fprintf(stderr, "XCM commit FAILED cb=%p err=%s\n", (__bridge void *)self, message ?: "?");
             // Preserve the commit error before a status query can replace the last error.
@@ -3752,7 +3925,9 @@ static bool xcmIsAbandonedRenderError(const char *error) {
                 return;
             }
         }
+#ifndef XR_RING
         if (nativeCompletion) return;
+#endif
     }
     /* The display reads IOSurface pixels after commit returns. Complete
      * those writes here so that presentation cannot race the wait queue.
@@ -3769,6 +3944,11 @@ static bool xcmIsAbandonedRenderError(const char *error) {
     const bool surfaceTerminal = surfaceWriteback != XcmIOSurfaceWriteback::Pending;
     if (surfaceTerminal)
         [self _applyIOSurfaceWriteback:surfaceWriteback];
+#ifdef XR_RING
+    // A pushed terminal drives callbacks even if the 500 ms surface
+    // boundary expired. Never fall through to the extra completion wait.
+    if (pushed) return;
+#endif
     if (needsWait) {
         dispatch_async(xcmCommandBufferWaitQueue(), ^{
             bool wok = false;
@@ -3790,12 +3970,32 @@ static bool xcmIsAbandonedRenderError(const char *error) {
 }
 - (void)commitAndWaitUntilSubmitted {
     [self commit];
+#ifdef XR_RING
+    [self waitUntilScheduled];
+#endif
 }
 - (void)waitUntilScheduled {
     @synchronized(self) {
         if (_seededCommitError || _abandonedRenderError) return;
     }
+#ifdef XR_RING
+    if (_handle && xm2v_command_buffer_wait_until_scheduled(_handle))
+        [self _fireScheduledHandlers];
+    // An explicit wait joins any in-progress scheduled handlers. Wait only
+    // for this phase: a completion may itself need the waiting caller.
+    dispatch_group_t join;
+    @synchronized(self) {
+        if (!_scheduling || pthread_equal(_handlersThread, pthread_self())) return;
+        if (!_scheduleJoin) {
+            _scheduleJoin = dispatch_group_create();
+            dispatch_group_enter(_scheduleJoin);
+        }
+        join = _scheduleJoin;
+    }
+    dispatch_group_wait(join, DISPATCH_TIME_FOREVER);
+#else
     if (_handle) xm2v_command_buffer_wait_until_scheduled(_handle);
+#endif
 }
 - (void)waitUntilCompleted {
     BOOL failedBeforeSubmit;
@@ -3803,6 +4003,12 @@ static bool xcmIsAbandonedRenderError(const char *error) {
     const bool completed = !failedBeforeSubmit && _handle &&
         xm2v_command_buffer_wait_until_completed(_handle, 0);
     [self _finishCommandBuffer:completed status:[self status]];
+    // Only the public wait joins callbacks. A nested wait on the draining
+    // thread must let the outer loop finish its batch.
+    @synchronized(self) {
+        if (!_terminalSeen || !_handlersThread || pthread_equal(_handlersThread, pthread_self())) return;
+    }
+    dispatch_group_wait(_handlersGroup, DISPATCH_TIME_FOREVER);
 }
 - (id<MTLComputeCommandEncoder>)computeCommandEncoder {
     if (!_handle) return nil;
@@ -3970,15 +4176,27 @@ static bool xcmIsAbandonedRenderError(const char *error) {
     NSUInteger _bgGpuPriority;
     dispatch_queue_t _submissionQueue;
     dispatch_queue_t _completionQueue;
+#ifdef XR_RING
+    dispatch_queue_t _remoteNotifications;
+#endif
 }
 - (instancetype)initWithHandle:(Xm2vQueue *)h device:(id)dev;
 @end
 
 @implementation XcmQueue
 - (instancetype)initWithHandle:(Xm2vQueue *)h device:(id)dev {
-    if ((self = [super init])) { _handle = h; _device = dev; _gpuPriority = 1; _bgGpuPriority = 2; }
+    if ((self = [super init])) {
+        _handle = h; _device = dev; _gpuPriority = 1; _bgGpuPriority = 2;
+#ifdef XR_RING
+        _remoteNotifications = dispatch_queue_create_with_target(
+            "xcm.cb.notify", DISPATCH_QUEUE_SERIAL, xcmCommandBufferWaitQueue());
+#endif
+    }
     return self;
 }
+#ifdef XR_RING
+- (dispatch_queue_t)remoteNotifications { return _remoteNotifications; }
+#endif
 - (void)dealloc { if (_handle) { xm2v_queue_release(_handle); _handle = nullptr; } }
 - (id<MTLDevice>)device { return _device; }
 - (void)setSubmissionQueue:(dispatch_queue_t)q { _submissionQueue = q; }
@@ -4354,10 +4572,21 @@ static XcmTexture *xcmNewSeededBGRAIOSurfaceTexture(id device, MTLTextureDescrip
     const auto layout = xcmSeededBGRALayout(surface, desc.width, desc.height);
     if (!xcmEndSeededIOSurfaceAccess(surface, false) || !layout.base) return nil;
 
+#ifdef XR_RING
+    // Guest IOSurface ownership stays with the existing mirror logic. Only
+    // pixel rows cross the local IOSurface/DMA16 boundary, under its lock.
+    const size_t bytes = layout.pitch * desc.height;
+    if (!bytes || bytes > (64u << 20)) return nil;
+    auto *mapped = xm2v_buffer_new(gXm2vDevice, bytes, MTLResourceStorageModeShared, nullptr);
+    if (!mapped) return nil;
+    XcmBuffer *backing = [[XcmBuffer alloc] initWithHandle:mapped device:device options:MTLResourceStorageModeShared];
+    if (!backing) { xm2v_buffer_release(mapped); return nil; }
+#else
     const bool retainMapping = IOSurfaceGetPixelFormat(surface) == kXcmPlainBGRAIOSurface &&
                                IOSurfaceGetPlaneCount(surface) == 0;
     XcmBuffer *backing = xcmSeededBackingForSurface(device, surface, layout.base, layout.length, retainMapping);
     if (!backing) return nil;
+#endif
 
     MTLTextureDescriptor *copy = [desc copy];
     copy.storageMode = MTLStorageModeShared;
@@ -4373,6 +4602,14 @@ static XcmTexture *xcmNewSeededBGRAIOSurfaceTexture(id device, MTLTextureDescrip
     }
     CFRetain(surface);
     texture->_iosurface = surface;
+#ifdef XR_RING
+    texture->_ringBacking = backing;
+    texture->_bufferBytesPerRow = layout.pitch;
+    if (xcmTraceOn())
+        fprintf(stderr, "XCM ring IOSurface sid=%u width=%lu height=%lu pitch=%zu\n",
+                IOSurfaceGetID(surface), (unsigned long)desc.width, (unsigned long)desc.height, layout.pitch);
+    return texture;
+#else
     texture->_seededIOSurfaceBacking = backing;
     if (xcmIsWindowServerScanoutPlane(surface)) {
         static std::atomic<unsigned> scanoutsLogged{0};
@@ -4389,6 +4626,7 @@ static XcmTexture *xcmNewSeededBGRAIOSurfaceTexture(id device, MTLTextureDescrip
                getprogname(), (unsigned long)desc.width, (unsigned long)desc.height, layout.pitch);
     }
     return texture;
+#endif
 }
 
 static bool xcmCanShareX420(MTLTextureDescriptor *desc, IOSurfaceRef surface, NSUInteger plane) {
@@ -5419,6 +5657,7 @@ static void fillBaseLimits(id device) {
     }
 }
 
+#ifndef XR_RING
 static uintptr_t xcmLoadDirectDriver(const std::string &dylibPath) {
     if (dylibPath.empty()) return 0;
     void *handle = dlopen(dylibPath.c_str(), RTLD_NOW | RTLD_LOCAL);
@@ -5472,6 +5711,8 @@ static std::string xcmResolveIcdLibraryPath(const std::string &icdJsonPath) {
     return full.fileSystemRepresentation;
 }
 
+#endif
+
 extern "C" id xnu_cpu_metal_open_device_direct(const char *loader, uintptr_t direct_driver_pfn,
                                                const char *icd_json, const char *cache_dir, unsigned port) {
     if (gSingletonDevice) return gSingletonDevice;
@@ -5520,6 +5761,11 @@ extern "C" id xnu_cpu_metal_open_device(const char *loader, const char *icd_json
     dispatch_once(&once, ^{ kept = [NSMutableArray array]; });
     @synchronized(kept) { [kept addObject:self]; }
 
+#ifdef XR_RING
+    // The host owns Vulkan, driver selection and caches. No guest ICD is used.
+    [[NSUserDefaults standardUserDefaults] registerDefaults:@{@"CAEnableIOSurfaceCompression": @NO}];
+    return xnu_cpu_metal_open_device_direct(nullptr, 0, nullptr, nullptr, port);
+#else
     Dl_info info = {};
     std::string contentsDir;
     if (dladdr((const void *)&xnu_cpu_metal_open_device, &info) && info.dli_fname) {
@@ -5664,6 +5910,7 @@ extern "C" id xnu_cpu_metal_open_device(const char *loader, const char *icd_json
         dev = xnu_cpu_metal_open_device_direct(loader.c_str(), lvpPfn, lvpIcd.c_str(), cacheDir, port);
     }
     return dev;
+#endif
 }
 
 @end

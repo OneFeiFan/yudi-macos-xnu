@@ -19,6 +19,11 @@ struct xr_ans { uint64_t req; uint64_t len; };
 #ifdef XR_RING
 #include "ring.h"
 #define XR_VERSION 0x59440004u
+// Optional v4 feature. Legacy peers return / accept a nonzero OPEN result.
+// Only the exact marker permits a commit carrying completion and optional
+// scheduling request IDs. Ordinary v4 commit records remain unchanged.
+#define XR_NOTIFY_OPEN UINT64_C(0x594443424e303031)
+#define XR_COMMIT_NOTIFY UINT32_C(0x59444342)
 #elif defined(XR_XNU_MAP)
 #include "xnu-map.h"
 #define XR_VERSION 0x59440003u

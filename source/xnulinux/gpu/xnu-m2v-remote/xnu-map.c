@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Host side of the experimental XnuDrm MAP. The only allocation source here
-// is the regular yudi DMA16 heap. XLATE is a lookup, not a pin operation.
+// The DMA-BUF owns its pages throughout XNU and GPU use. XLATE only
+// looks up their physical addresses, it does not pin or copy the pages.
 #define _GNU_SOURCE
 #include "xnu-map.h"
 #ifdef XR_RING
@@ -37,7 +37,7 @@ struct backing {
 };
 struct xr_maps {
     uint32_t owner;
-    int heap, hc;
+    int heap, system_heap, hc;
     pthread_mutex_t lock;
     struct backing *head;
 #ifdef XR_RING
@@ -63,12 +63,13 @@ static int translate(int hc, const struct backing *b, uint64_t *frames) {
 }
 #endif
 
-struct xr_maps *xr_maps_open(uint32_t owner, int dma16, int hostcall) {
+struct xr_maps *xr_maps_open(uint32_t owner, int dma16, int system_heap, int hostcall) {
     if (!owner || dma16 < 0 || hostcall < 0) return NULL;
     struct xr_maps *s = calloc(1, sizeof *s);
     if (!s || pthread_mutex_init(&s->lock, NULL)) { free(s); return NULL; }
     s->owner = owner;
     s->heap = dma16;
+    s->system_heap = system_heap;
     s->hc = hostcall;
     return s;
 }
@@ -107,9 +108,11 @@ void xr_maps_close(struct xr_maps *s) {
     free(s);
 }
 
-// DMA16 guarantees four adjacent 4 KiB frames per guest page. Check
-// the complete group before publishing it. Only merge in logical order.
-static int ranges_for(struct xr_maps *s, struct backing *b, struct xnudrm_range *out, size_t capacity) {
+// Return physical runs in buffer order. XnuDrm builds aliases only for
+// runs that cannot be mapped directly as guest pages. Verify the stronger
+// alignment guarantee separately for sessions using DMA16.
+static int ranges_for(struct xr_maps *s, struct backing *b, struct xnudrm_range *out,
+                      size_t capacity, bool system) {
     size_t count = b->size / HOST_PAGE;
     uint64_t *frames = calloc(count, sizeof *frames);
     if (!frames) return -ENOMEM;
@@ -119,16 +122,20 @@ static int ranges_for(struct xr_maps *s, struct backing *b, struct xnudrm_range 
     int status = translate(s->hc, b, frames);
 #endif
     int n = 0;
-    for (size_t i = 0; !status && i < count; i += 4) {
+    for (size_t i = 0; !status && i < count; ++i) {
         uint64_t pa = frames[i];
-        if (!pa || pa >= (UINT64_C(1) << 44) || (pa & (XR_MAP_PAGE - 1)) ||
-            frames[i+1] != pa + HOST_PAGE || frames[i+2] != pa + 2*HOST_PAGE ||
-            frames[i+3] != pa + 3*HOST_PAGE) { status = -EINVAL; break; }
+        if (!pa || pa >= (UINT64_C(1) << 44) || (pa & (HOST_PAGE - 1))) {
+            status = -EINVAL; break;
+        }
+        if (!system && ((i % (XR_MAP_PAGE / HOST_PAGE)) ?
+                         pa != frames[i-1] + HOST_PAGE : (pa & (XR_MAP_PAGE - 1)) != 0)) {
+            status = -EINVAL; break;
+        }
         if (n && out[n-1].pa + out[n-1].len == pa) {
-            out[n-1].len += XR_MAP_PAGE;
+            out[n-1].len += HOST_PAGE;
         } else {
             if ((size_t)n >= capacity) { status = -E2BIG; break; }
-            out[n++] = (struct xnudrm_range){pa, XR_MAP_PAGE};
+            out[n++] = (struct xnudrm_range){pa, HOST_PAGE};
         }
     }
     free(frames);
@@ -149,13 +156,16 @@ static int new_map(struct xr_maps *s, struct xnudrm_hdr *h, struct xnudrm_range 
 #endif
     struct backing *b = calloc(1, sizeof *b);
     if (!b) return -ENOMEM;
-    b->fd = allocate(s->heap, size);
+    // OPEN negotiated 16 KiB aliases before passing a system heap. The
+    // CPU-only control ring uses the same ordered pages as a data slot.
+    bool system = s->system_heap >= 0;
+    b->fd = allocate(system ? s->system_heap : s->heap, size);
     if (b->fd < 0) { int err = b->fd; free(b); return err; }
     b->va = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, b->fd, 0);
     if (b->va == MAP_FAILED) { int err = errno; close(b->fd); free(b); return -err; }
     b->size = size;
     atomic_init(&b->refs, 1);
-    int n = ranges_for(s, b, out, capacity);
+    int n = ranges_for(s, b, out, capacity, system);
     if (n <= 0) { put(b); return n ? n : -EINVAL; }
 
     // Never reuse a token in this process. The low word stays zero, so
@@ -211,6 +221,11 @@ static Xm2vBuffer *bind_pages(struct backing *b, Xm2vDevice *dev, uint64_t bytes
 #ifdef XR_RING
 struct xr_ring *xr_maps_ring(struct xr_maps *s) {
     return s && s->control ? s->control->va : NULL;
+}
+
+// Borrowed by the sole dispatcher only while spawning this ring's worker.
+int xr_maps_ring_fd(struct xr_maps *s) {
+    return s && s->control ? s->control->fd : -1;
 }
 
 // Grant a renderer reference without transferring the guest's reference.

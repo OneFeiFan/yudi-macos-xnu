@@ -11,14 +11,15 @@
 #include <unistd.h>
 #include <stdint.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "check-map:%d: %s\n", __LINE__, #x); exit(1); } } while (0)
-static int allocations, freed, failure;
+static int allocations, freed, failure, attempts, expected_heap = 6;
 static Xm2vDeallocatorFn drop;
 static void *arg, *mem;
 static uint64_t len;
 static Xm2vDevice *dev = (Xm2vDevice *)&allocations;
 
 int xr_test_alloc(int heap, size_t bytes) {
-    CHECK(heap == 6);
+    CHECK(heap == expected_heap);
+    ++attempts;
     if (failure == 1) return -ENOMEM;
     int fd = memfd_create("model-dma", MFD_CLOEXEC);
     CHECK(fd >= 0 && !ftruncate(fd, bytes));
@@ -30,6 +31,14 @@ int xr_test_translate(int hc, int fd, size_t bytes, uint64_t *pages) {
     if (failure == 2) return -EIO;
     for (unsigned i = 0; i < bytes / 4096; ++i)
         pages[i] = 0x10000 + 4096 * i + (i < 8 ? 0 : 0x8000);
+    if (expected_heap == 8) {
+        CHECK(bytes == 16384);
+        pages[0] = 0x19000; pages[1] = 0x11000; pages[2] = 0x1c000; pages[3] = 0x14000;
+        if (failure == 7) pages[1]++;             // unaligned middle frame
+        if (failure == 8) pages[3] = 0;           // invalid last frame
+        if (failure == 9) pages[3] = 1ull << 44;  // outside guest physical space
+        if (failure == 10) pages[2] = 0x12000;    // merge only 1 and 2
+    }
     if (failure == 3) pages[2] += 4096;
     if (failure == 4) pages[0] = 0;
     if (failure == 5) pages[0] = 1ull << 44;
@@ -69,9 +78,45 @@ static uint64_t create(struct xr_maps *s, uint64_t bytes, int cap, int expect) {
     if (bytes > 32768) CHECK(rg[1].pa == 0x20000 && rg[1].len == bytes - 32768);
     return h.arg0;
 }
+static void check_scatter(void) {
+    struct xr_maps *s = xr_maps_open(3,6,8,7);
+    struct xnudrm_range out[4];
+    CHECK(s && allocations == freed);
+    expected_heap = 8;
+    int before = attempts;
+    struct xnudrm_hdr h = req(XNUDRM_MAP, 3, XR_ALLOCATE_MAP, 4096);
+    CHECK(xr_maps_dispatch(s, &h, out, 4) == -EINVAL && !h.payload_len);
+    h = req(XNUDRM_MAP, 4, XR_ALLOCATE_MAP, 16384);
+    CHECK(xr_maps_dispatch(s, &h, out, 4) == -EINVAL && attempts == before);
+    const int errors[] = { 1, 2, 7, 8, 9, 0 };
+    for (unsigned i = 0; i < sizeof errors / sizeof *errors; ++i) {
+        failure = errors[i];
+        h = req(XNUDRM_MAP, 3, XR_ALLOCATE_MAP, 16384);
+        int expected = !failure ? -E2BIG : failure == 1 ? -ENOMEM : failure == 2 ? -EIO : -EINVAL;
+        CHECK(xr_maps_dispatch(s, &h, out, failure ? 4 : 3) == expected);
+        CHECK(!h.payload_len && h.status == expected && allocations == freed);
+        ++before;
+        CHECK(attempts == before); // no retry or fallback to DMA16
+    }
+    h = req(XNUDRM_MAP, 3, XR_ALLOCATE_MAP, 16384);
+    CHECK(!xr_maps_dispatch(s, &h, out, 4) && h.payload_len == 4*sizeof *out);
+    CHECK(out[0].pa == 0x19000 && out[1].pa == 0x11000 && out[2].pa == 0x1c000 && out[3].pa == 0x14000);
+    for (int i = 0; i < 4; ++i) CHECK(out[i].len == 4096);
+    CHECK(release(s, 4, h.arg0) == -EINVAL && allocations == freed+1);
+    CHECK(!release(s, 3, h.arg0) && allocations == freed);
+    failure = 10;
+    h = req(XNUDRM_MAP, 3, XR_ALLOCATE_MAP, 16384);
+    CHECK(!xr_maps_dispatch(s, &h, out, 3) && h.payload_len == 3*sizeof *out);
+    CHECK(out[0].pa == 0x19000 && out[0].len == 4096 && out[1].pa == 0x11000 &&
+          out[1].len == 8192 && out[2].pa == 0x14000 && out[2].len == 4096);
+    xr_maps_close(s); // also reclaim the unbound slot with no UNMAP
+    CHECK(allocations == freed);
+    failure = 0; expected_heap = 6;
+    puts("PASS system heap: four disjoint frames, ordered coalescing, invalid frames, no fallback");
+}
 int main(void) {
-    struct xr_maps *s = xr_maps_open(3,6,7), *other = xr_maps_open(4,6,7);
-    CHECK(s && other && !xr_maps_open(0,6,7));
+    struct xr_maps *s = xr_maps_open(3,6,-1,7), *other = xr_maps_open(4,6,-1,7);
+    CHECK(s && other && !xr_maps_open(0,6,-1,7));
     CHECK(!xr_map_size(0) && !xr_map_size(UINT64_MAX) && !xr_map_size(XR_MAP_MAX+1ull));
     CHECK(xr_map_size(XR_MAP_MAX) == XR_MAP_MAX && xr_map_size(4096) == 16384);
     CHECK(xr_map_eligible(XR_MAP_MAX, 0) && !xr_map_eligible(XR_MAP_MAX+1ull,0));
@@ -119,5 +164,6 @@ int main(void) {
     CHECK(allocations == freed + 1);
     retire();
     CHECK(allocations == freed);
+    check_scatter();
     printf("PASS mappings=%d released=%d owners, sizes, 4K groups, range capacity, stale tokens, both release orders, late callback\n", allocations, freed);
 }

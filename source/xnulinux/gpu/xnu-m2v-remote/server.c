@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // One rendering device per renderer. No listener.
-// Calls are made in the order they arrive, on one thread; the two that wait for the GPU (wait_until_completed, a shared
-// event's wait) run on a thread of their own, so that what they wait for can still arrive.
+// Commands are decoded in order. Scheduling, completion and event waits
+// run off the decoder so the commands that unblock them can still arrive.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <pthread.h>
@@ -30,6 +30,22 @@ struct sarg { uint64_t buf_id, base; };	// an argument encoder's argument buffer
 #ifdef XR_RING
 static struct xr_ring *command_ring;
 static int grants_fd;
+_Static_assert((unsigned)OP_COUNT <= XR_QUERY_SLOTS, "query slots");
+extern bool yudi_host_recovery_mirror(const void *, _Atomic uint64_t *) __attribute__((weak));
+static bool mirror_bound;
+static void publish_device(Xm2vDevice *dev, bool tracing) {
+    struct xr_facts *f = &command_ring->facts;
+    f->max_buffer = xm2v_device_max_buffer_length(dev);
+    f->viewports = xm2v_device_max_viewports(dev);
+    f->has_threads = xm2v_device_max_threads_per_threadgroup(dev, f->threads);
+    size_t n = xm2v_device_name(dev, f->name, sizeof f->name);
+    f->name_len = n < sizeof f->name ? (uint32_t)n : 0;
+    f->trace = tracing;
+    mirror_bound = yudi_host_recovery_mirror && yudi_host_recovery_mirror(dev, &f->generation);
+    f->has_generation = mirror_bound;
+    atomic_store_explicit(&f->tag, XR_FACTS_V1, memory_order_release);
+}
+
 // This local socket only acquires a single DMA-BUF reference per binding.
 // Commands, payloads and answers are exchanged directly via command_ring.
 static int take_backing(uint64_t token, uint64_t len) {
@@ -54,12 +70,85 @@ static void **obj; static struct sbuf **sbufs; static struct sarg *sargs; static
 static pthread_mutex_t wr_mu = PTHREAD_MUTEX_INITIALIZER;	// answers
 static pthread_mutex_t buf_mu = PTHREAD_MUTEX_INITIALIZER;	// buffers' contents and fingerprints
 static unsigned long st_msgs, st_bytes, st_answers, st_op[OP_COUNT], st_fail, st_changed, st_whole;
-static bool stats;
+static bool stats, trace;
+
+// Cumulative per renderer. Distinguish synchronous dispatch time (including
+// writing the reply) from time spent by workers waiting in parallel.
+enum sync_kind { SYNC_CALL, SYNC_SCHEDULED, SYNC_COMPLETED, SYNC_EVENT, SYNC_KINDS };
+struct sync_sample { unsigned long count, us, peak; uint32_t op; };
+static unsigned long now_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (unsigned long)ts.tv_sec * 1000000ul + ts.tv_nsec / 1000;
+}
+static void trace_sync(enum sync_kind kind, uint32_t op, unsigned long start, bool drain) {
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    static struct sync_sample samples[SYNC_KINDS];
+    static unsigned long next;
+    unsigned long now = now_us(), dt = now - start;
+    struct sync_sample snapshot[SYNC_KINDS];
+    pthread_mutex_lock(&mu);
+    struct sync_sample *s = &samples[kind];
+    s->count++; s->us += dt;
+    if (dt > s->peak) { s->peak = dt; s->op = op; }
+    bool report = drain || now >= next;
+    if (report) { next = now + 2000000; memcpy(snapshot, samples, sizeof snapshot); }
+    pthread_mutex_unlock(&mu);
+    if (!report) return;
+    s = snapshot;
+    const char *slow = s->op < OP_COUNT ? op_names[s->op] : "control";
+    fprintf(stderr, "m2v_sync pid=%d mono_us=%lu calls=%lu call_us=%lu call_max_us=%lu op=%s"
+            " scheduled=%lu sched_us=%lu sched_max_us=%lu completed=%lu done_us=%lu done_max_us=%lu"
+            " event=%lu event_us=%lu event_max_us=%lu\n", getpid(), now, s->count, s->us, s->peak, slow,
+            s[SYNC_SCHEDULED].count, s[SYNC_SCHEDULED].us, s[SYNC_SCHEDULED].peak,
+            s[SYNC_COMPLETED].count, s[SYNC_COMPLETED].us, s[SYNC_COMPLETED].peak,
+            s[SYNC_EVENT].count, s[SYNC_EVENT].us, s[SYNC_EVENT].peak);
+}
 
 #ifdef XR_RING
 static void rd(void *p, size_t n) {
     if (!xr_ring_read(command_ring, false, p, n)) _exit(0);
     st_bytes += n;
+}
+
+// A private header is required even on a direct read: dispatch and size
+// checks must refer to one snapshot. A raw tail can leave any alignment.
+static uint64_t pinned_end, direct_rx, direct_calls;
+static bool pinned;
+static void sv_unpin(void) {
+    if (!pinned) return;
+    atomic_store_explicit(&command_ring->lane[0].consumer, pinned_end, memory_order_release);
+    pinned = false;
+}
+
+static uint8_t *sv_front(struct xr_hdr *h) {
+    struct xr_lane *lane = &command_ring->lane[0];
+    uint64_t pos = atomic_load_explicit(&lane->consumer, memory_order_relaxed);
+    size_t available = xr_ring_available(command_ring, lane, pos, false, true);
+    if (!available) _exit(0);
+    size_t off = pos & (XR_CHANNEL - 1);
+    if (available > XR_CHANNEL - off) available = XR_CHANNEL - off;
+    if (available < sizeof *h) {
+        rd(h, sizeof *h);
+        return NULL;
+    }
+    uint8_t *p = command_ring->bytes[0] + off;
+    memcpy(h, p, sizeof *h);
+    atomic_signal_fence(memory_order_acq_rel);
+    st_bytes += sizeof *h;
+    size_t n = xr_fixed_bytes(h->op);
+    if (!n || n != h->len || n > available - sizeof *h) {
+        // Release the header before waiting for the rest. Legacy writers
+        // may have filled the ring with a partial record.
+        atomic_store_explicit(&lane->consumer, pos + sizeof *h, memory_order_release);
+        return NULL;
+    }
+    pinned = true;
+    pinned_end = pos + sizeof *h + n;
+    st_bytes += n;
+    direct_rx += n;
+    direct_calls++;
+    return p + sizeof *h;
 }
 #else
 static uint8_t rbuf[1 << 20]; static size_t rpos, rlen;
@@ -96,7 +185,20 @@ static void answer2(uint64_t req, const void *a, uint64_t an, const void *b, uin
     answer_parts(req, a, an, b, bn, -1);
 }
 static void sv_answer(uint64_t req, const void *p, uint64_t n) { answer2(req, p, n, 0, 0); }
-static void sv_answer_u64(uint64_t req, uint64_t v) { sv_answer(req, &v, 8); }
+static void sv_answer_u64(uint64_t req, uint64_t v) {
+#ifdef XR_RING
+    // Publish the common scalar reply in one ring write. The receiver still
+    // reads the same header and payload, even when the packet wraps.
+    struct { struct xr_ans header; uint64_t value; } packet = {{req, sizeof v}, v};
+    _Static_assert(sizeof packet == 24, "scalar reply ABI");
+    pthread_mutex_lock(&wr_mu);
+    if (!xr_ring_write(command_ring, true, &packet, sizeof packet)) _exit(2);
+    st_answers++;
+    pthread_mutex_unlock(&wr_mu);
+#else
+    sv_answer(req, &v, sizeof v);
+#endif
+}
 // What a message holds is read through these: nothing past its end (sv_end). A message that is too short for what it
 // says sets sv_bad, reads as zeroes, and its call is not made.
 static uint8_t *sv_end; static bool sv_bad;
@@ -107,8 +209,24 @@ static void *sv_blob(uint8_t **m, uint64_t n) {
     if (n > sv_left(*m)) { sv_bad = true; return n <= sizeof sv_zero ? sv_zero : 0; }
     void *p = *m; *m += padded <= sv_left(*m) ? padded : n; return p;
 }
-static uint64_t sv_u64(uint8_t **m) { uint64_t v = 0; if (sv_left(*m) < 8) { sv_bad = true; return 0; } memcpy(&v, *m, 8); *m += 8; return v; }
-static double sv_f64(uint8_t **m) { double v = 0; if (sv_left(*m) < 8) { sv_bad = true; return 0; } memcpy(&v, *m, 8); *m += 8; return v; }
+static uint64_t sv_u64(uint8_t **m) {
+    if (sv_left(*m) < 8) { sv_bad = true; return 0; }
+    uint64_t v;
+    memcpy(&v, *m, sizeof v);
+#ifdef XR_RING
+    // Keep a single private value across validation and use, even if a
+    // peer overwrites the shared slot. No alignment requirement or HW fence.
+    atomic_signal_fence(memory_order_acq_rel);
+#endif
+    *m += 8;
+    return v;
+}
+static double sv_f64(uint8_t **m) {
+    uint64_t bits = sv_u64(m);
+    double v;
+    memcpy(&v, &bits, sizeof v);
+    return v;
+}
 static const char *sv_str(uint8_t **m) {
     uint64_t n = sv_u64(m);
     if (n == ~0ull || sv_bad) return 0;
@@ -166,15 +284,104 @@ static void answer_status(uint64_t req, Xm2vCommandBuffer *cb, uint64_t *ids, st
     answer2(req, head, 16 + ((head[1] + 7) & ~7ull), out, n);
     free(out);
 }
-struct wait_job { uint64_t req, timeout, nb, *ids; struct sbuf **bufs; Xm2vCommandBuffer *cb; const Xm2vSharedEvent *ev; uint64_t value; };
+struct wait_job {
+    uint64_t req, timeout, nb, *ids; struct sbuf **bufs;
+    Xm2vCommandBuffer *cb; const Xm2vSharedEvent *ev; uint64_t value;
+    bool scheduled, release;
+    unsigned long start;
+    struct wait_job *next;
+};
+// Command buffers are boxed by the bridge, without a retain API. Remove
+// the ID immediately on release, but let the last waiter drop the original
+// object. Another object may reuse the ID before a worker finishes.
+static pthread_mutex_t wait_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct wait_job *cb_waits;
+static void put_cb(Xm2vCommandBuffer *cb, struct wait_job *done) {
+    pthread_mutex_lock(&wait_mu);
+    if (done) {
+        struct wait_job **link = &cb_waits;
+        while (*link != done) link = &(*link)->next;
+        *link = done->next;
+    }
+    bool release = !done || done->release;
+    if (release) {
+        for (struct wait_job *j = cb_waits; j; j = j->next) {
+            if (j->cb == cb) { j->release = true; release = false; break; }
+        }
+    }
+    pthread_mutex_unlock(&wait_mu);
+    if (release) xm2v_command_buffer_release(cb);
+}
+// Cache only idle workers. Never queue behind a running wait: a later
+// command or event may be needed for the earlier wait to finish.
+struct wait_worker { pthread_cond_t ready; struct wait_job *job; };
+static struct wait_worker *idle_workers[2];
+static unsigned n_idle, n_active;  // protected by wait_mu
+
+// Only the decoder assigns work. Do not hold wait_mu while logging.
+static void trace_workers(unsigned long now, unsigned active, bool reused) {
+    static unsigned long next, reuse, spawn;
+    static unsigned peak;
+    if (reused) ++reuse; else ++spawn;
+    if (active > peak) peak = active;
+    if (now < next) return;
+    next = now + 2000000;
+    fprintf(stderr, "m2v_workers pid=%d mono_us=%lu reuse=%lu spawn=%lu active=%u peak=%u\n",
+            getpid(), now, reuse, spawn, active, peak);
+}
+
 static void *wait_thread(void *p) {
     struct wait_job *j = p;
-    if (j->cb) { xm2v_command_buffer_wait_until_completed(j->cb, j->timeout); answer_status(j->req, j->cb, j->ids, j->bufs, j->nb); }
-    else sv_answer_u64(j->req, xm2v_shared_event_wait_until(j->ev, j->value, j->timeout));
-    free(j->ids); free(j->bufs); free(j);
-    return 0;
+    struct wait_worker worker = { PTHREAD_COND_INITIALIZER, NULL };
+    for (;;) {
+        if (j->scheduled) sv_answer_u64(j->req, xm2v_command_buffer_wait_until_scheduled(j->cb));
+        else if (j->cb) { xm2v_command_buffer_wait_until_completed(j->cb, j->timeout); answer_status(j->req, j->cb, j->ids, j->bufs, j->nb); }
+        else sv_answer_u64(j->req, xm2v_shared_event_wait_until(j->ev, j->value, j->timeout));
+        if (trace) trace_sync(j->scheduled ? SYNC_SCHEDULED : j->cb ? SYNC_COMPLETED : SYNC_EVENT, 0, j->start, false);
+        if (j->cb) put_cb(j->cb, j);
+        free(j->ids); free(j->bufs); free(j);
+
+        pthread_mutex_lock(&wait_mu);
+        --n_active;
+        if (n_idle == sizeof idle_workers / sizeof *idle_workers) break;
+        worker.job = NULL;
+        idle_workers[n_idle++] = &worker;
+        struct timespec until;
+        clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_sec += 2;
+        while (!worker.job && !pthread_cond_timedwait(&worker.ready, &wait_mu, &until)) {}
+        // A timeout can race a handoff. The assignment under wait_mu wins.
+        if (!worker.job) {
+            unsigned i = 0;
+            while (idle_workers[i] != &worker) ++i;
+            idle_workers[i] = idle_workers[--n_idle];
+            break;
+        }
+        j = worker.job;
+        pthread_mutex_unlock(&wait_mu);
+    }
+    pthread_mutex_unlock(&wait_mu);
+    pthread_cond_destroy(&worker.ready);
+    return NULL;
 }
 static void start_wait(struct wait_job *j) {
+    unsigned long start = trace ? now_us() : 0;
+    j->start = start;
+    pthread_mutex_lock(&wait_mu);
+    if (j->cb) {
+        j->next = cb_waits;
+        cb_waits = j;
+    }
+    unsigned active = ++n_active;
+    bool reused = n_idle != 0;
+    if (reused) {
+        struct wait_worker *worker = idle_workers[--n_idle];
+        worker->job = j;
+        pthread_cond_signal(&worker->ready);
+    }
+    pthread_mutex_unlock(&wait_mu);
+    if (trace) trace_workers(start, active, reused);
+    if (reused) return;
     pthread_t t; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setstacksize(&a, 256 << 10); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
     // Blocking this decoder can deadlock a wait on a command not decoded yet.
     if (pthread_create(&t, &a, wait_thread, j)) {
@@ -183,6 +390,166 @@ static void start_wait(struct wait_job *j) {
     }
     pthread_attr_destroy(&a);
 }
+static void wait_scheduled(uint64_t req, Xm2vCommandBuffer *cb) {
+    struct wait_job *j = calloc(1, sizeof *j);
+    if (!j) {
+        st_fail++;
+        fprintf(stderr, "[%d] cannot allocate scheduled wait\n", getpid());
+        sv_answer_u64(req, 0);
+        return;
+    }
+    j->req = req; j->cb = cb; j->scheduled = true;
+    start_wait(j);
+}
+#ifdef XR_RING
+// Callbacks only append preallocated records. Neither the queue lock nor
+// a runtime callback ever waits for room in the reply ring. One lazy sender
+// per renderer, shared by all queues, does the page readback and writes.
+struct delivery { struct delivery *next; struct push *owner; };
+struct push {
+    struct wait_job job;
+    struct delivery scheduled, terminal;
+    uint64_t schedule_req;
+    bool scheduled_seen, terminal_seen;
+    char *refusal;
+    _Atomic unsigned refs;
+};
+static pthread_mutex_t push_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t push_ready = PTHREAD_COND_INITIALIZER;
+static struct delivery *push_head, **push_tail = &push_head;
+static unsigned long push_submitted, push_scheduled, push_terminal;
+static void push_drop(void *ctx) {
+    struct push *p = ctx;
+    if (atomic_fetch_sub(&p->refs, 1) == 1) free(p);
+}
+static void post_push(struct push *p, bool terminal, char *refusal) {
+    pthread_mutex_lock(&push_mu);
+    if (!p->terminal_seen && (terminal || !p->scheduled_seen)) {
+        struct delivery *d = terminal ? &p->terminal : &p->scheduled;
+        if (terminal) { p->terminal_seen = true; p->refusal = refusal; refusal = NULL; }
+        else p->scheduled_seen = true;
+        d->owner = p;
+        *push_tail = d;
+        push_tail = &d->next;
+        pthread_cond_signal(&push_ready);
+    }
+    pthread_mutex_unlock(&push_mu);
+    free(refusal);
+}
+static void pushed_schedule(void *ctx) { post_push(ctx, false, NULL); }
+static void pushed_terminal(void *ctx) { post_push(ctx, true, NULL); }
+static void dropped_terminal(void *ctx) {
+    // A registered handler may be dropped without invocation. Distinguish
+    // this case from a normal callback followed by its context destructor.
+    struct push *p = ctx;
+    pthread_mutex_lock(&push_mu);
+    bool missing = !p->terminal_seen;
+    pthread_mutex_unlock(&push_mu);
+    if (missing) {
+        char *why = strdup("completion handler was discarded");
+        if (!why) _exit(2);
+        post_push(p, true, why);
+    }
+    push_drop(p);
+}
+static void *send_push(void *unused) {
+    (void)unused;
+    for (;;) {
+        pthread_mutex_lock(&push_mu);
+        while (!push_head) pthread_cond_wait(&push_ready, &push_mu);
+        struct delivery *d = push_head;
+        if (!(push_head = d->next)) push_tail = &push_head;
+        pthread_mutex_unlock(&push_mu);
+        struct push *p = d->owner;
+        if (d == &p->scheduled) {
+            __atomic_add_fetch(&push_scheduled, 1, __ATOMIC_RELAXED);
+            sv_answer_u64(p->schedule_req, 1);
+            continue;
+        }
+        // Failure can skip Scheduled. Resolve its slot too, without
+        // manufacturing a successful transition.
+        if (p->schedule_req && !p->scheduled_seen) sv_answer_u64(p->schedule_req, 0);
+        struct wait_job *j = &p->job;
+        __atomic_add_fetch(&push_terminal, 1, __ATOMIC_RELAXED);
+        if (p->refusal) {
+            pthread_mutex_lock(&buf_mu);
+            for (uint64_t i = 0; i < j->nb; ++i) sbuf_unref(j->bufs[i]);
+            pthread_mutex_unlock(&buf_mu);
+            uint64_t head[2 + 32] = { 5, strnlen(p->refusal, 249) };
+            memcpy(head + 2, p->refusal, head[1]);
+            sv_answer(j->req, head, 16 + ((head[1] + 7) & ~7ull));
+            free(p->refusal);
+        } else answer_status(j->req, j->cb, j->ids, j->bufs, j->nb);
+        free(j->ids); free(j->bufs);
+        if (j->cb) put_cb(j->cb, j);
+        push_drop(p);
+    }
+    return NULL;
+}
+static void commit_notify(uint64_t req, uint8_t *m) {
+    static bool running;
+    uint64_t id = sv_u64(&m), sched = sv_u64(&m), n = sv_count(&m, 8);
+    if (sv_bad || n > 4096 || sv_left(m) != n * 8 || !req || req == sched || req == XR_CALLBACK || sched == XR_CALLBACK) _exit(2);
+    if (!running) {
+        pthread_t thread;
+        if (pthread_create(&thread, NULL, send_push, NULL)) _exit(2);
+        pthread_detach(thread);
+        running = true;
+    }
+    struct push *p = calloc(1, sizeof *p);
+    if (!p) _exit(2);
+    // One submitter, one sender. The bridge also consumes one reference
+    // per registered context, even if it rejects or drops that callback.
+    atomic_init(&p->refs, 2);
+    ++push_submitted;
+    p->schedule_req = sched;
+    struct wait_job *j = &p->job;
+    j->req = req;
+    j->cb = sv_obj(id);
+    if (n) {
+        j->ids = malloc(n * sizeof *j->ids);
+        j->bufs = malloc(n * sizeof *j->bufs);
+        if (!j->ids || !j->bufs) _exit(2);
+        pthread_mutex_lock(&buf_mu);
+        for (uint64_t i = 0; i < n; ++i) {
+            uint64_t b = sv_u64(&m);
+            struct sbuf *s = b < nobj ? sbufs[b] : NULL;
+            if (!s || !s->mem || s->shared || s->released) _exit(2);
+            ++s->refs; j->ids[i] = b; j->bufs[i] = s;
+        }
+        pthread_mutex_unlock(&buf_mu);
+        j->nb = n;
+    }
+    if (!j->cb) goto refused;
+    pthread_mutex_lock(&wait_mu);
+    j->next = cb_waits; cb_waits = j;
+    pthread_mutex_unlock(&wait_mu);
+    if (sched) {
+        atomic_fetch_add(&p->refs, 1);
+        if (!xm2v_command_buffer_add_scheduled_handler(j->cb, pushed_schedule, p, push_drop)) goto refused;
+    }
+    atomic_fetch_add(&p->refs, 1);
+    if (!xm2v_command_buffer_add_completed_handler(j->cb, pushed_terminal, p, dropped_terminal)) goto refused;
+    if (!xm2v_command_buffer_commit(j->cb)) {
+        // Enqueued failures retire in queue order. An early refusal never
+        // invokes the completed handler and cannot be submitted again.
+        if (xm2v_command_buffer_status(j->cb) < 2) goto refused;
+        sv_fail(OP_xm2v_command_buffer_commit);
+    }
+    push_drop(p);
+    return;
+refused:
+    sv_fail(OP_xm2v_command_buffer_commit);
+    // Never hand an unsubmitted command to an explicit scheduled wait.
+    // put_cb() cooperates with the sender even on synchronous refusal.
+    const char *last = xm2v_last_error();
+    char *why = strdup(last && *last ? last : "command rejected before submission");
+    if (!why) _exit(2);
+    if (j->cb) { sv_set(id, NULL); put_cb(j->cb, NULL); }
+    post_push(p, true, why);
+    push_drop(p);
+}
+#endif
 static void notified(void *ctx, uint64_t value) { uint64_t d[2] = { (uint64_t)(uintptr_t)ctx, value }; sv_answer(XR_CALLBACK, d, sizeof d); }
 static Xm2vFunction **fn_list(uint8_t **m, uint32_t *n) {	// the caller's to free
     *n = (uint32_t)sv_count(m, 8);
@@ -277,24 +644,85 @@ refused:
     sv_answer_u64(req, 0);
 }
 
+#ifdef XR_RING
+// Counters are cumulative. Only the decoder reads its own request counts.
+// Worker replies are independent and never have to take a logging lock.
+static void report_queries(uint32_t op, bool drain) {
+    static uint64_t calls[OP_COUNT], last[OP_COUNT], hits[OP_COUNT], next;
+    if (op < OP_COUNT) ++calls[op];
+    uint64_t now = now_us();
+    if (now < next && !drain) return;
+    fprintf(stderr, "m2v_ring pid=%d mono_us=%lu published=%lu tx_direct=%lu consumed=%lu headers=%lu rx_direct=%lu direct_calls=%lu\n",
+            getpid(), (unsigned long)now,
+            (unsigned long)atomic_load_explicit(&command_ring->lane[0].producer, memory_order_acquire),
+            (unsigned long)atomic_load_explicit(&command_ring->direct_tx, memory_order_relaxed),
+            st_bytes, (unsigned long)(st_msgs * sizeof(struct xr_hdr)), (unsigned long)direct_rx, (unsigned long)direct_calls);
+    next = now + 2000000;
+    if (push_submitted)
+        fprintf(stderr, "m2v_push pid=%d mono_us=%lu submitted=%lu scheduled=%lu terminal=%lu\n",
+                getpid(), (unsigned long)now, push_submitted,
+                __atomic_load_n(&push_scheduled, __ATOMIC_RELAXED),
+                __atomic_load_n(&push_terminal, __ATOMIC_RELAXED));
+    for (unsigned i = 1; i < OP_COUNT; ++i) {
+        struct xr_query_stats *q = &command_ring->facts.queries[i];
+        uint64_t h = atomic_load_explicit(&q->local, memory_order_relaxed);
+        if (!drain && last[i] == calls[i] && h == hits[i]) continue;
+        if (calls[i] || h)
+            fprintf(stderr, "m2v_query pid=%d mono_us=%lu op=%s requests=%lu local=%lu wait_us=%lu\n",
+                    getpid(), (unsigned long)now, op_names[i], (unsigned long)calls[i], (unsigned long)h,
+                    (unsigned long)atomic_load_explicit(&q->wait_us, memory_order_relaxed));
+        last[i] = calls[i]; hits[i] = h;
+    }
+}
+#endif
 static void serve(void) {
     bool ready = false;
-    size_t cap = 1 << 20; uint8_t *msg = aligned_alloc(64, cap);
+    trace = getenv("YUDI_M2V_TRACE") != NULL;
+    unsigned long next_placement = 0;
+    size_t cap = 0; uint8_t *msg = NULL;
     if (stats) { pthread_t t; pthread_create(&t, 0, stats_thread, 0); }
     for (;;) {
-        struct xr_hdr h; rd(&h, sizeof h);
+        struct xr_hdr h;
+#ifdef XR_RING
+        uint8_t *m = sv_front(&h);
+#else
+        rd(&h, sizeof h);
+        uint8_t *m = NULL;
+#endif
         if (h.len > XR_MAX_MSG) { fprintf(stderr, "[%d] a message of %llu bytes\n", getpid(), (unsigned long long)h.len); _exit(1); }
-        if (h.len + 16 > cap) { free(msg); cap = (h.len + 4096 + 63) & ~63ull; msg = aligned_alloc(64, cap); if (!msg) { fprintf(stderr, "[%d] a message of %lu bytes\n", getpid(), (unsigned long)h.len); _exit(1); } }
-        rd(msg, h.len); memset(msg + h.len, 0, 8);
-        uint8_t *m = msg, *end = msg + h.len;
+        if (!m) {
+            if (h.len + 16 > cap) {
+                free(msg);
+                cap = (h.len + 4096 + 63) & ~63ull;
+                msg = aligned_alloc(64, cap);
+                if (!msg) { fprintf(stderr, "[%d] a message of %lu bytes\n", getpid(), (unsigned long)h.len); _exit(1); }
+            }
+            rd(msg, h.len); memset(msg + h.len, 0, 8);
+            m = msg;
+        }
+        uint8_t *end = m + h.len;
         sv_end = end; sv_bad = false;
         st_msgs++; if (h.op < OP_COUNT) st_op[h.op]++;
         if (!ready && (h.op != OP_xm2v_device_open || h.len != 16 || !h.req)) _exit(2);
+        bool sync = trace && h.req && h.op != OP_xm2v_command_buffer_wait_until_scheduled &&
+                    h.op != OP_xm2v_command_buffer_wait_until_completed && h.op != OP_xm2v_shared_event_wait_until;
+        unsigned long start = sync ? now_us() : 0;
+        bool drain = false;
         switch (h.op) {
 #ifdef XR_RING
+        case XR_COMMIT_NOTIFY:
+            sync = false; // subscription, not a synchronous query
+            commit_notify(h.req, m);
+            break;
         case XR_DRAIN:
             if (h.len || !h.req) _exit(2);
-            if (getenv("YUDI_M2V_TRACE"))
+            drain = true;
+            if (mirror_bound) {
+                if (!yudi_host_recovery_mirror(sv_obj(1), NULL)) _exit(2);
+                mirror_bound = false;
+            }
+            if (trace) yudi_probe_placement(sv_obj(1), false);
+            if (trace)
                 fprintf(stderr, "ring drain token=%lu ops=%lu bytes=%lu answers=%lu failures=%lu\\n",
                         (unsigned long)command_ring->token, st_msgs, st_bytes, st_answers, st_fail);
             sv_answer_u64(h.req, st_fail ? 0 : command_ring->token);
@@ -308,7 +736,13 @@ static void serve(void) {
             // Test control: compare the first frame against a settled device.
             // Never wait on this probe during ordinary allocation or rendering.
             if (d && getenv("YUDI_M2V_SETTLE") && !yudi_probe_placement(d, true)) _exit(3);
-            sv_set(nid, d); sv_answer_u64(h.req, d != 0);
+#ifdef XR_RING
+            if (d) publish_device(d, trace);
+            uint64_t opened = d ? XR_NOTIFY_OPEN : 0;
+#else
+            uint64_t opened = d != NULL;
+#endif
+            sv_set(nid, d); sv_answer_u64(h.req, opened);
             if (!d) _exit(2);
             ready = true;
             break; }
@@ -350,7 +784,13 @@ static void serve(void) {
         case OP_xm2v_buffer_release: {
             uint64_t id = sv_u64(&m); struct sbuf *s = id < nobj ? sbufs[id] : 0;
             if (!s) break;
-            if (getenv("YUDI_M2V_TRACE")) yudi_probe_placement(sv_obj(1), false);
+            if (trace) {
+                unsigned long now = now_us();
+                if (now >= next_placement) {
+                    yudi_probe_placement(sv_obj(1), false);
+                    next_placement = now + 2000000;
+                }
+            }
             pthread_mutex_lock(&buf_mu); s->released = true; sbuf_unref(s); pthread_mutex_unlock(&buf_mu);
             sbufs[id] = 0; sv_set(id, 0); break; }
         case OP_BUFFER_WRITE: {
@@ -483,7 +923,7 @@ static void serve(void) {
             sv_answer_u64(h.req, r); break; }
 
         case OP_xm2v_command_buffer_new: { uint64_t nid = sv_u64(&m); void *q = sv_obj(sv_u64(&m)); void *o = q && !sv_bad ? xm2v_command_buffer_new(q) : 0; sv_set(nid, o); if (!o) sv_fail(h.op); break; }
-        case OP_xm2v_command_buffer_release: { uint64_t id = sv_u64(&m); void *o = sv_obj(id); if (o) xm2v_command_buffer_release(o); sv_set(id, 0); break; }
+        case OP_xm2v_command_buffer_release: { uint64_t id = sv_u64(&m); void *o = sv_obj(id); sv_set(id, 0); if (o) put_cb(o, NULL); break; }
         case OP_xm2v_command_buffer_commit: { void *o = sv_obj(sv_u64(&m)); if (!o) sv_null(h.op, 0); else if (!xm2v_command_buffer_commit(o)) sv_fail(h.op); break; }
         case OP_xm2v_command_buffer_status: {
             void *o = sv_obj(sv_u64(&m)); uint64_t n = sv_count(&m, 8), nb = 0;
@@ -588,6 +1028,14 @@ static void serve(void) {
             fprintf(stderr, "[%d] message %u is not a call\n", getpid(), h.op);
             if (h.req) sv_answer_u64(h.req, 0);
         }
+#ifdef XR_RING
+        // Invalid handles can break out before the generated unpin.
+        sv_unpin();
+#endif
+        if (sync) trace_sync(SYNC_CALL, h.op, start, drain);
+#ifdef XR_RING
+        if (trace && h.req) report_queries(h.op, drain);
+#endif
     }
 }
 
