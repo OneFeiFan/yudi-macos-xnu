@@ -52,6 +52,13 @@ def inventory(root, rev):
     for group, paths in recipe["groups"].items():
         if not paths or set(paths) - expected.keys():
             raise ValueError(f"Missing tracked input for {group}: {sorted(set(paths)-expected.keys())}")
+    listed = set().union(*recipe["groups"].values())
+    for directory in recipe.get("complete_trees", []):
+        members = {name for name in expected if name.startswith(directory + "/")}
+        if not members:
+            raise ValueError(f"Missing source directory: {directory}")
+        if members - listed:
+            raise ValueError(f"Unlisted source inputs in {directory}: {sorted(members - listed)}")
     return expected
 
 

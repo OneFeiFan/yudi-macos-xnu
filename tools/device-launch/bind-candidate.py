@@ -19,6 +19,28 @@ def digest(path):
 CONSUMERS = ('com.anland.consumer', 'com.anland.consumer.yudisafefence')
 
 
+def paired_files(root, release, revision):
+    common = ['bin/display-bridge', 'lib/ld-linux-aarch64.so.1', 'guest/MANIFEST.json', 'guest/guest-install.sh']
+    marker = root / 'GRAPHICS'
+    profile = release.get('graphics', 'legacy')
+    legacy = ['bin/vgpu-daemon-m2v-fence', 'lib/libvirglrenderer.so.1']
+    direct = ['bin/xm2v-hostcall', 'lib/libxnu_m2v.so']
+    if profile == 'legacy':
+        if marker.exists() or any((root / name).exists() for name in direct):
+            raise ValueError('Direct runtime with legacy guest')
+        return common + legacy
+    if (profile != 'b13' or not marker.is_file() or marker.read_text().strip() != profile
+            or release.get('graphics_source') != revision or any((root / name).exists() for name in legacy)
+            or release.get('rust_runtime_sha256') != '' or release.get('vulkan_loader_sha256') is not None):
+        raise ValueError('Mixed or unversioned B13 graphics components')
+    records = release.get('guest_code_directories', [])
+    if (len(records) != 1 or records[0].get('path') != 'Contents/MacOS/XnuCpuMetal'
+            or records[0].get('sha256') != release['guest_metal_sha256']):
+        raise ValueError('Unexpected B13 guest identity')
+    return common + direct + ['GRAPHICS', 'lib/libdisplay_producer.so', 'lib/libvulkan.so.1',
+                              'lib/libvulkan_freedreno.so', 'share/freedreno_icd.json']
+
+
 def bind(root, inputs, disk_inode, disk_bytes, *, disk, root_uuid, boot_uuid,
          preboot_uuid=None, consumer=CONSUMERS[0]):
     if not re.fullmatch(r'/data/local/tmp/(?:[a-zA-Z0-9_-][a-zA-Z0-9._-]*/)+[a-zA-Z0-9_-][a-zA-Z0-9._-]*[.](?:img|raw)', disk):
@@ -42,8 +64,9 @@ def bind(root, inputs, disk_inode, disk_bytes, *, disk, root_uuid, boot_uuid,
     required = {'firmware/kc.bin': inputs['kc']['kc_sha256'],
                 'firmware/trustcache.bin': cache['trustcache_sha256']}
     required.update({'modules/' + k: v for k, v in inputs['android_module_sha256'].items()})
-    for name in ('bin/display-bridge', 'bin/vgpu-daemon-m2v-fence', 'lib/libvirglrenderer.so.1',
-                 'lib/ld-linux-aarch64.so.1', 'guest/MANIFEST.json', 'guest/guest-install.sh'):
+    release = json.loads((root / 'guest/MANIFEST.json').read_text())
+    direct = release.get('graphics') == 'b13'
+    for name in paired_files(root, release, inputs['graphics_source']):
         required[name] = inputs['paired_runtime_sha256'][name]
     if (root / 'SOURCE-REVISION').read_text().strip() != inputs['graphics_source']:
         raise ValueError('Unexpected graphics revision')
@@ -74,13 +97,17 @@ def bind(root, inputs, disk_inode, disk_bytes, *, disk, root_uuid, boot_uuid,
     if 'hostdisk="$s/yudi-payload.img" hostdisk_rw=0' not in probe:
         raise ValueError('The guest payload must be read-only')
     guest = root / 'guest'
-    release = json.loads((guest / 'MANIFEST.json').read_text())
     if digest(guest / 'yudi-payload.img') != release['hostdisk_payload_sha256']:
         raise ValueError('Mismatched guest payload')
     signed = {b['sha256'] for b in cache['binaries']}
     if not release['guest_code_directories'] or any(b['sha256'] not in signed for b in release['guest_code_directories']):
         raise ValueError('Guest bundle is not paired with this build manifest')
-    for key in ['hostdisk_payload_sha256', 'guest_metal_sha256', 'rust_runtime_sha256']:
+    keys = ['hostdisk_payload_sha256', 'guest_metal_sha256']
+    if not direct:
+        keys.append('rust_runtime_sha256')
+    elif 'M2V_SHA256=\n' not in (guest / 'guest-install.sh').read_text():
+        raise ValueError('B13 needs the single-plugin installer')
+    for key in keys:
         if release[key] not in (guest / 'guest-install.sh').read_text():
             raise ValueError('Wrong guest installer')
     # The pinned early host archive included a network helper tied to a
@@ -92,7 +119,7 @@ def bind(root, inputs, disk_inode, disk_bytes, *, disk, root_uuid, boot_uuid,
     (root / 'boot-probe.sh').write_text(probe)
     # Zip extraction and some archive hosts lose POSIX executable modes.
     for p in [*root.glob('*.sh'), root / 'bin/display-bridge',
-              root / 'bin/vgpu-daemon-m2v-fence', root / 'lib/ld-linux-aarch64.so.1']:
+              root / ('bin/xm2v-hostcall' if direct else 'bin/vgpu-daemon-m2v-fence'), root / 'lib/ld-linux-aarch64.so.1']:
         p.chmod(0o700)
     (root / 'start.sh').rename(root / 'start-main.sh')
     (root / 'WORK-DISK').write_text(disk + '\n')

@@ -375,6 +375,15 @@ await() {
         sleep 1
     done
 
+    # Stop only the workload explicitly bound to this collector and console.
+    if [ "${YUDI_COMBO_RUN:-}" = "$id" ]; then
+        case "$id" in
+            combo-ring-?*)
+                printf '/bin/sh /private/var/tmp/%s/stop-run </dev/null >/dev/console 2>&1 &\n' "$id" |
+                    send_console || echo 'stop dispatch failed' >> "$out/stop-request.log"
+                ;;
+        esac
+    fi
     collect_history "$out/guest-incident-history.log"
 }
 

@@ -60,6 +60,13 @@ def verify(root, files, rev):
     require(json.loads((root/'REVISIONS.json').read_bytes())['installer'] == rev, 'Unexpected installer version')
 
 
+def graphics(root):
+    path = root/'guest/release/MANIFEST.json'
+    profile = json.loads(path.read_bytes()).get('graphics', 'legacy') if path.is_file() else 'legacy'
+    require(profile in ('legacy', 'b13'), 'Unexpected graphics profile')
+    return profile
+
+
 def pack(root, dest):
     files = catalog(root)
     rev = json.loads((root/'REVISIONS.json').read_text())['installer']
@@ -76,7 +83,7 @@ def pack(root, dest):
                 if part == 'all' or group(name) == part:
                     z.writestr(zipfile.ZipInfo(name), (root/name).read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
     shutil.copyfile(root/'components/yudi-macos-magisk.zip', dest/'yudi-macos-magisk.zip')
-    meta = dict(schema=1, device='yudi', build='26B123', revision=rev, files=files,
+    meta = dict(schema=1, device='yudi', build='26B123', revision=rev, graphics=graphics(root), files=files,
                 parts={g:sha(dest/('yudi-'+g+'.zip')) for g in GROUPS})
     (dest/f'yudi-runtime-26B123-{rev}.json').write_text(json.dumps(meta, sort_keys=True)+'\n')
 
@@ -115,6 +122,7 @@ def rebuild(meta, prior, dest, download):
                         shutil.copyfileobj(src, dst)
             print('YUDI_FETCHED',g,path.stat().st_size)
         verify(target, files, rev)
+        require(graphics(target) == meta.get('graphics', 'legacy'), 'Graphics profile mismatch')
         target.rename(dest)
     print('YUDI_UPDATE_READY',rev,dest)
 
@@ -151,6 +159,8 @@ def fetch(tag, dest, prior=KIT):
     with tempfile.TemporaryDirectory() as tmp:
         meta=json.loads(download(match[0],Path(tmp)/'index.json').read_bytes())
     require(match[0]=='yudi-runtime-26B123-'+meta['revision']+'.json', 'Wrong release identity')
+    profile = 'b13' if re.search(r'-b13(?:[.]|$)', tag) else 'legacy'
+    require(meta.get('graphics', 'legacy') == profile, 'Unexpected release graphics profile')
     rebuild(meta,prior,dest,download)
 
 

@@ -30,7 +30,7 @@ class SourceSnapshot(unittest.TestCase):
         (self.root/"source").mkdir()
         (self.root/"manifests").mkdir()
         (self.root/"manifests/source-inputs.json").write_text(json.dumps({
-            "schema": 1, "groups": {"display": ["source/frame.c"]}}))
+            "schema": 1, "complete_trees": ["source"], "groups": {"display": ["source/frame.c"]}}))
         (self.root/"source/frame.c").write_text("/* exported */\n")
         (self.root/"source/frame.c").chmod(0o755)
         (self.root/".gitignore").write_text("private/\n*.inc\n")
@@ -75,6 +75,25 @@ class SourceSnapshot(unittest.TestCase):
         self.git("rm", "-q", "source/frame.c")
         self.git("commit", "-qm", "remove required input")
         with self.assertRaisesRegex(ValueError, "Missing tracked input"):
+            EXPORT(self.root, self.target)
+
+    def test_rejects_unlisted_header_in_complete_tree(self):
+        (self.root/"source/detail").mkdir()
+        (self.root/"source/detail/frame.h").write_text("/* new dependency */")
+        self.git("add", "source/detail/frame.h")
+        self.git("commit", "-qm", "add unlisted input")
+        with self.assertRaisesRegex(ValueError, "Unlisted source inputs.*source/detail/frame.h"):
+            EXPORT(self.root, self.target)
+        self.assertFalse(self.target.exists())
+
+    def test_rejects_missing_complete_tree(self):
+        path = self.root/"manifests/source-inputs.json"
+        data = json.loads(path.read_text())
+        data["complete_trees"].append("source/missing")
+        path.write_text(json.dumps(data))
+        self.git("add", "manifests/source-inputs.json")
+        self.git("commit", "-qm", "list missing directory")
+        with self.assertRaisesRegex(ValueError, "Missing source directory"):
             EXPORT(self.root, self.target)
 
     def test_rejects_committed_runtime_files(self):

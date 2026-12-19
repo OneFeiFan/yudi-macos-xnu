@@ -701,10 +701,17 @@ def status(dev, record, wait=False):
                           f'tail -n 1 {base}.bridge.log 2>/dev/null || true', True).splitlines()
         if len(lines) == 2 and shared(*lines):
             # A stale log from an older launch on the same disk is insufficient.
-            dev.shell(f'test "$(cat /sys/module/firmware_class/parameters/path)" = {target(record)}/firmware; '
+            release = target(record)
+            dev.shell(f'set -eu; test "$(cat /sys/module/firmware_class/parameters/path)" = {release}/firmware; '
                       f'pid=$(cat {base}.insmod.pid); case "$pid" in ""|*[!0-9]*) exit 1;; esac; '
                       f'test "$(cut -d " " -f22 /proc/$pid/stat)" = "$(cat {base}.insmod.starttime)"; '
-                      f'tr "\\000" "\\n" </proc/$pid/cmdline | grep -Fxq {target(record)}/modules/xnu.ko', True)
+                      f'tr "\\000" "\\n" </proc/$pid/cmdline | grep -Fxq {release}/modules/xnu.ko; '
+                      f'if test -f {release}/GRAPHICS; then set -eu; test "$(cat {release}/GRAPHICS)" = b13; '
+                      f'pid=$(cat {base}.host.pid); case "$pid" in ""|*[!0-9]*) exit 1;; esac; '
+                      f'test "$(cut -d " " -f22 /proc/$pid/stat)" = "$(cat {base}.host.starttime)"; '
+                      f'grep -Fxq "M2V multi-session endpoint ready" {base}.host.log; '
+                      f'grep -Fq " {release}/bin/xm2v-hostcall" /proc/$pid/maps; '
+                      f'grep -Fq " {release}/lib/libxnu_m2v.so" /proc/$pid/maps; fi', True)
             print('YUDI_SHARED_FRAME', *lines)
             if record.get('dns'):
                 ready = dev.shell(f'if grep -q YUDI_NET_READY {base}.net.log && '

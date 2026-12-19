@@ -1,6 +1,10 @@
 name: Build yudi device kit
 on:
   workflow_call:
+    inputs:
+      graphics:
+        type: string
+        default: legacy
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,8 +15,12 @@ jobs:
     uses: ./.github/workflows/anland.yml
   host:
     uses: ./.github/workflows/host-display.yml
+    with:
+      graphics: ${{ inputs.graphics || 'legacy' }}
   guest:
     uses: ./.github/workflows/guest-metal.yml
+    with:
+      graphics: ${{ inputs.graphics || 'legacy' }}
   kit:
     needs: [components, anland, host, guest]
     runs-on: ubuntu-24.04

@@ -82,6 +82,14 @@ class CaptureSession(unittest.TestCase):
         ], host='VK_ERROR_DEVICE_LOST\nhostcall ', kernel='YUDI_SCANOUT_REJECT sid=3 old\nYUDI_SCANOUT_')
         self.assertFalse((out / 'incident').exists())
 
+    def test_bridge_error_split_across_two_polls(self):
+        out = self.collect([
+            """printf 'GPU bridge: discarded ' >> "$session.bridge.log" """,
+            """printf 'serial=9\\n' >> "$session.bridge.log" """,
+        ])
+        self.assertIn('bridge_flip_fault', (out / 'incident').read_text())
+        self.assertEqual((out / 'flip-fault.log').read_text(), 'GPU bridge: discarded serial=9\n')
+
     def test_host_split_record_waits_for_lf_and_preserves_text(self):
         line = 'hostcall seq=50594 client=17 op=4 arg0=1 arg1=540672 status=-12 reply=48/48 errno=0'
         out = self.collect([

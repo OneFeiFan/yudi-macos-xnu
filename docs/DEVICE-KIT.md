@@ -5,6 +5,12 @@
 > [!IMPORTANT]
 > 首次使用请先读[安装指南](https://github.com/OneFeiFan/yudi-macos-xnu/blob/main/docs/INSTALL.md)，核对机型、备份和可用空间。解锁会清除用户数据。[实机桌面](https://github.com/OneFeiFan/yudi-macos-xnu/blob/main/docs/CI-20261212.md#独立盘首次启动)使用冷备份、已安装的 Anland 和兼容 FKI。全新 Tart 盘与 `pre.2` 内核尚未完成实机首启。
 
+## 先确认图形套件
+
+默认构建使用 `legacy`。测试直接渲染时，在 **Build yudi installation kit → Run workflow** 选择 `graphics = b13`，下载同一次运行的 **yudi-install-kit**。两种套件共用以下安装命令。在包目录执行 `python3 -c "import json; print(json.load(open('guest/release/MANIFEST.json')).get('graphics','legacy'))"` 查看实际类型。
+
+B13 同时更换 Android 宿主和 macOS Metal 插件。保留旧套件及工作盘备份。请勿拼装不同运行的文件。B13 已做离线装配测试，新包实机首装、升级和回退待验收。
+
 ## 已安装的设备
 
 更新运行组件请读随包的 [UPGRADE.md](UPGRADE.md)。原地升级保留工作盘，无需重传系统镜像。只想启动已选版本，在 KernelSU 或 Magisk 的 **Yudi macOS Launcher** 卡片点击「操作」。

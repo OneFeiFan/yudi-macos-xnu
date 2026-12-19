@@ -3,6 +3,8 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import runpy
+import tarfile
 import subprocess
 import tempfile
 import unittest
@@ -53,6 +55,83 @@ class Binding(unittest.TestCase):
                       boot_uuid='87654321-dddd-eeee-ffff-999988887777')
         params.update(kwargs)
         binder.bind(self.root, self.args, 167, size, **params)
+
+    def direct(self, revision="fixture"):
+        host = self.args["paired_runtime_sha256"]
+        for old in ("bin/vgpu-daemon-m2v-fence", "lib/libvirglrenderer.so.1"):
+            (self.root / old).unlink()
+            host.pop(old)
+        for name in ("GRAPHICS", "bin/xm2v-hostcall", "lib/libxnu_m2v.so", "lib/libdisplay_producer.so",
+                     "lib/libvulkan.so.1", "lib/libvulkan_freedreno.so", "share/freedreno_icd.json"):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("b13\n" if name == "GRAPHICS" else name)
+            host[name] = binder.digest(path)
+        metal = hashlib.sha256(b"metal").hexdigest()
+        meta = self.root / "guest/MANIFEST.json"
+        value = json.loads(meta.read_bytes())
+        members = [dict(path="Contents/MacOS/XnuCpuMetal", sha256=metal)]
+        value.update(graphics="b13", graphics_source=revision, guest_code_directories=members,
+                     guest_metal_sha256=metal, rust_runtime_sha256="", vulkan_loader_sha256=None)
+        meta.write_text(json.dumps(value))
+        host["guest/MANIFEST.json"] = binder.digest(meta)
+        script = self.root / "guest/guest-install.sh"
+        script.write_text(value["hostdisk_payload_sha256"] + " " + metal + "\nM2V_SHA256=\n")
+        host["guest/guest-install.sh"] = binder.digest(script)
+        paired = self.root / "firmware/trustcache-manifest.json"
+        paired.write_text(json.dumps(dict(json.loads(paired.read_bytes()), binaries=members)))
+
+    def test_direct_rejects_legacy_leftover(self):
+        self.direct()
+        (self.root / "lib/libvirglrenderer.so.1").touch()
+        with self.assertRaisesRegex(ValueError, "Mixed"):
+            self.bind()
+
+    def test_direct_rejects_other_revision(self):
+        self.direct("other")
+        with self.assertRaisesRegex(ValueError, "Mixed"):
+            self.bind()
+
+    def test_direct_kit_and_upgrade_controllers(self):
+        self.direct()
+        self.bind()
+        launcher = self.root / "start.sh"
+        subprocess.run(["sh", launcher, "--check"], check=True, capture_output=True)
+        lib = self.root / "lib/libxnu_m2v.so"
+        original = lib.read_bytes()
+        lib.write_bytes(b"changed")
+        self.assertNotEqual(subprocess.run(["sh", launcher, "--check"], capture_output=True).returncode, 0)
+        lib.write_bytes(original)
+        combo = runpy.run_path(str(LAUNCH.parent / "gpu-b13/prepare_combo.py"))
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            (state / "prepared").mkdir()
+            sha = binder.digest(launcher)
+            session = dict(launcher=sha, reuse="/data/local/tmp/repro/new.img", serial="fixture",
+                           app="com.anland.consumer", tag="zero-diag-installer-" + "a"*16)
+            for upgrade in (False, True):
+                name = "full.tar.gz" if upgrade else "kit-" + sha[:16] + ".tar.gz"
+                archive = state / "prepared" / name
+                with tarfile.open(archive, "w:gz") as tar:
+                    tar.add(self.root, arcname=".")
+                session.update(upgrade=upgrade)
+                session["full_sha" if upgrade else "archive"] = binder.digest(archive)
+                (state / "session.json").write_text(json.dumps(session))
+                values = combo["binding"](state)
+                self.assertEqual(values["LIB"], binder.digest(lib))
+                self.assertEqual(values["DISK"], session["reuse"])
+                dest = state / ("update" if upgrade else "first")
+                combo["render"](dict(values, TAG="fixture", UID="501", LOGIN="test",
+                                     FIXTURE="sample", READER="/data/local/tmp/reader"), dest)
+                scripts = list(dest.rglob("*.sh"))
+                self.assertEqual(len(scripts), 28)
+                for path in scripts:
+                    self.assertNotRegex(path.read_text(), r"@[A-Z]+@")
+                with tarfile.open(dest / "abc/diag.tar.gz") as tar:
+                    self.assertEqual(len(tar.getnames()), 20)
+                archive.write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "archive changed"):
+                    combo["binding"](state)
 
     def test_invalid_binding(self):
         for disk in ('/data/local/tmp/xnu/mac2.img', '/data/local/tmp/a/../x.img',

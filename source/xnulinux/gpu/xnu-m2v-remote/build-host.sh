@@ -34,6 +34,9 @@ printf '\ninclude!("host_probe.rs");\ninclude!("host_dma.rs");\nmod host_render;
 export CARGO_TARGET_DIR="$out/target" CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
 flags=()
 target_dir=$CARGO_TARGET_DIR
+# Normalize path-dependency identities in Cargo, before rustc and ThinLTO.
+# Keep independent staging directories and line tables for profiling.
+export CARGO_PROFILE_DEV_TRIM_PATHS=all CARGO_PROFILE_RELEASE_TRIM_PATHS=all
 case "${YUDI_HOST_TARGET:-native}" in
     native) profile=${YUDI_HOST_PROFILE:-dev} ;;
     aarch64-unknown-linux-gnu)

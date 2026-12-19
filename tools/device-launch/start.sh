@@ -4,6 +4,11 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repair=$here
 runtime_dir=$here
+endpoint=vgpu-daemon-m2v-fence
+if [ -f "$here/GRAPHICS" ]; then
+    test "$(cat "$here/GRAPHICS")" = b13
+    endpoint=xm2v-hostcall
+fi
 modules_dir=$here/modules
 s=${YUDI_STATE_DIR:?missing bound state directory}
 test "$s" = "${YUDI_WORK_DISK:?missing bound work disk}.yudi" || exit 2
@@ -70,6 +75,8 @@ launch() {
     record "event=launched role=$role supervisor=$supervisor pid=$(cat "$base.$role.pid")"
 }
 start_host() {
+    ready_line='serving /dev/xnu-hostcall'
+    if [ -f "$here/GRAPHICS" ]; then ready_line='M2V multi-session endpoint ready'; fi
     stage=host
     record "event=host_start order=$1"
     launch host "$base.host.log" sh "$here/host-runtime.sh" "$runtime_dir" host
@@ -77,7 +84,7 @@ start_host() {
     if [ "$1" = before_insmod ]; then early_host=$hp; fi
     for tick in $(seq 1 300); do
         kill -0 "$hp" 2>/dev/null || fail 'host exited before readiness'
-        if grep -Fq 'serving /dev/xnu-hostcall' "$base.host.log"; then
+        if grep -Fq "$ready_line" "$base.host.log"; then
             host_ready=1
             record "event=host_ready pid=$hp"
             return 0
@@ -98,7 +105,7 @@ if [ ! -d /sys/module/yudi_scanout ]; then
 fi
 require 'page-group provider is unavailable' test -r /sys/module/yudi_dma16/parameters/pressure_epoch
 require 'runtime directory is missing' test -d "$runtime_dir"
-require 'runtime host executable is missing' test -x "$runtime_dir/bin/vgpu-daemon-m2v-fence"
+require 'runtime host executable is missing' test -x "$runtime_dir/bin/$endpoint"
 require 'runtime bridge executable is missing' test -x "$runtime_dir/bin/display-bridge"
 require 'runtime host launcher is missing' test -x "$here/host-runtime.sh"
 require 'runtime bridge launcher is missing' test -x "$here/bridge-runtime.sh"
@@ -133,7 +140,9 @@ cut -d ' ' -f1 /proc/uptime > "$base.start"
 cat /proc/sys/kernel/random/boot_id > "$base.boot-id"
 stage=capture
 record event=stage_start
-launch kernel "$base.kernel.log" sh "$repair/capture-startup-kernel.sh" 600
+kernel_seconds=600
+if [ "$endpoint" = xm2v-hostcall ]; then kernel_seconds=3600; fi
+launch kernel "$base.kernel.log" sh "$repair/capture-startup-kernel.sh" "$kernel_seconds"
 launch watch "$base.watch.log" sh "$repair/watch-iosurface-import.sh" "$tag" "$trace" "$mode" 600
 marker="YUDI_STARTUP_CAPTURE_READY $tag"
 printf '<6>%s\n' "$marker" > /dev/kmsg

@@ -34,6 +34,17 @@ class GuestRelay(unittest.TestCase):
     read = ("YUDI_SCANOUT_READ sid=3 seed=1968/1968 serial=3931 t=117/144 "
             "fp=6011ea19 lit=64 w=1280 h=800 pitch=5120")
 
+    def test_window_events_must_come_from_windowserver(self):
+        for suffix in ("root", "sample"):
+            msg = f"window_{suffix} YUDI_WINDOW_{suffix.upper()} count=1 sid=44 seed=0 bytes=2048"
+            rows = self.consume(self.anchor, self.ready,
+                                self.event(9, msg, "com.apple.WebKit.GPU"),
+                                self.event(8, msg.replace("sid=44", "sid=0")),
+                                self.event(7, msg + " trailing"), self.event(1, msg))
+            events = [row for row in rows if "guest_event=window_" in row]
+            self.assertEqual(len(events), 1, rows)
+            self.assertIn("guest_seq=1 ", events[0])
+
     def test_first_changed_sample_wins_in_either_arrival_order(self):
         write = self.event(1, self.write)
         for pair in [(self.read, write), (write, self.read)]:

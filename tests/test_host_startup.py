@@ -25,6 +25,10 @@ s=state
 tag=case
 trace=trace
 mode=$1
+if [ "$mode" = b13 ] || [ "$mode" = mixed ]; then
+    mkdir runtime
+    echo b13 > runtime/GRAPHICS
+fi
 mkdir -p ./sys/class/misc/xnu-hostcall ./sys/class/misc/xnufb ./proc/42
 if [ "$mode" != late ]; then touch ./sys/class/misc/xnu-hostcall/dev; fi
 
@@ -44,7 +48,9 @@ launch() {
     esac
 }
 sleep() {
-    if [ "$mode" != timeout ]; then
+    if [ "$mode" = b13 ]; then
+        echo 'M2V multi-session endpoint ready' >> "$base.host.log"
+    elif [ "$mode" != timeout ]; then
         echo 'vgpu_daemon: serving /dev/xnu-hostcall' >> "$base.host.log"
     fi
 }
@@ -66,6 +72,14 @@ trap finish EXIT
 
 
 class HostStartup(unittest.TestCase):
+    def test_direct_waits_for_its_own_endpoint(self):
+        result, events = simulate("b13")
+        self.assertEqual(result.returncode, 0, (result.stderr, events))
+        self.assertLess(events.index("worker=host"), events.index("worker=insmod"))
+        result, events = simulate("mixed")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("worker=insmod", events)
+
     def test_builtin_fki_waits_for_renderer_before_guest(self):
         result, events = simulate("builtin")
         self.assertEqual(result.returncode, 0, result.stderr)

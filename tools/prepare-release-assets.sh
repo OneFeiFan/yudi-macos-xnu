@@ -34,7 +34,15 @@ trap 'rm -rf "$work"' EXIT
 tar -xzf "$bundle" -C "$work"
 bundle_dir="$work/XnuCpuMetal.bundle"
 xnu_sha=$(sha "$bundle_dir/Contents/MacOS/XnuCpuMetal")
-m2v_sha=$(sha "$bundle_dir/Contents/Frameworks/libxnu_m2v.dylib")
+graphics=${YUDI_GRAPHICS:-legacy}
+case "$graphics" in
+    legacy) m2v_sha=$(sha "$bundle_dir/Contents/Frameworks/libxnu_m2v.dylib");;
+    b13)
+        test ! -e "$bundle_dir/Contents/Frameworks"
+        m2v_sha=
+        ;;
+    *) echo "Unknown graphics profile" >&2; exit 2;;
+esac
 vulkan_sha=""
 if [ -f "$bundle_dir/Contents/Frameworks/libvulkan.1.dylib" ]; then
     vulkan_sha=$(sha "$bundle_dir/Contents/Frameworks/libvulkan.1.dylib")
@@ -57,11 +65,15 @@ chmod +x "$out/guest-install.sh"
 grep -q '@@' "$out/guest-install.sh" && { echo "unrendered placeholder" >&2; exit 1; }
 
 python3 - "$out/MANIFEST.json" "$archive_sha" "$payload_sha" "$payload_blocks" \
-    "$xnu_sha" "$m2v_sha" "$vulkan_sha" "$backup_tag" "$out/guest-metal-trustcache.json" <<'PY'
+    "$xnu_sha" "$m2v_sha" "$vulkan_sha" "$backup_tag" "$out/guest-metal-trustcache.json" "$graphics" "${GITHUB_SHA:-}" <<'PY'
 import json, sys
-path, archive, payload, blocks, xnu, m2v, vulkan, tag, trust_manifest = sys.argv[1:]
+path, archive, payload, blocks, xnu, m2v, vulkan, tag, trust_manifest, graphics, revision = sys.argv[1:]
 trust = json.load(open(trust_manifest))
+if graphics == 'b13' and [b['path'] for b in trust['binaries']] != ['Contents/MacOS/XnuCpuMetal']:
+    raise SystemExit('B13 requires a standalone signed Metal plugin')
 json.dump({
+    "graphics": graphics,
+    "graphics_source": revision,
     "bundle_archive_sha256": archive,
     "hostdisk_payload_sha256": payload,
     "hostdisk_payload_blocks": int(blocks),

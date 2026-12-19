@@ -1,6 +1,11 @@
 name: Build direct M2V probes
 on:
   workflow_dispatch:
+    inputs:
+      verify_host_repro:
+        description: Rebuild the host library in a different directory and compare all bytes
+        type: boolean
+        default: false
 permissions:
   contents: read
 env:
@@ -55,6 +60,13 @@ jobs:
           YUDI_HOST_PROFILE=release bash "$PROBE/build-host.sh" "$RUNNER_TEMP/host"
           bash "$PROBE/build-ring-host.sh" out "$RUNNER_TEMP/host/target/release" --model
           python3 "$PROBE/check-abi.py" out
+      - name: Check path-independent release builds
+        if: inputs.verify_host_repro
+        run: |
+          second=$(mktemp -d "$RUNNER_TEMP/m2v-compare.XXXXXXXX")
+          YUDI_HOST_PROFILE=release bash "$PROBE/build-host.sh" "$second"
+          sha256sum out/libxnu_m2v.so "$second/target/release/libxnu_m2v.so"
+          cmp out/libxnu_m2v.so "$second/target/release/libxnu_m2v.so"
       - name: Exercise the mapping lifecycle and real M2V over the ring
         run: |
           export XDG_RUNTIME_DIR=$(mktemp -d)

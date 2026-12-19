@@ -238,7 +238,10 @@ scan_log() {
             if (seen > end) next
             if (NR == 1 && pos > 0) { pos = seen; next }
             pos = seen
-            if (kind == "ring-fault.log") {
+            if (kind == "flip-fault.log") {
+                if (/GPU bridge: (vkWaitForFences VkResult=|scanout lease still held|failed flip retired|discarded serial=)/)
+                    print >> dest
+            } else if (kind == "ring-fault.log") {
                 if (/(^|[[:space:]])renderer_error=1([[:space:]]|$)|renderer start failed|hostcall lost|device_open [(]client version / ||
                     /hostcall seq=[0-9]+ (.* )?(status=-[1-9][0-9]*|errno=[1-9][0-9]*)([[:space:]]|$)/ ||
                     /(^|[^[:alnum:]_])VK_ERROR_(DEVICE_LOST|OUT_OF_DEVICE_MEMORY)([^[:alnum:]_]|$)/)
@@ -262,6 +265,10 @@ scan_log() {
     ') || { echo "$file short or invalid read" >> "$out/telemetry-loss.log"; return 1; }
 }
 poll_logs() {
+    if scan_log "$session.bridge.log" "$bridge_meta" "$bridge_cursor" flip-fault.log; then
+        bridge_meta=$log_meta
+        bridge_cursor=$log_cursor
+    fi
     if scan_log "$session.host.log" "$host_meta" "$host_cursor" ring-fault.log; then
         host_meta=$log_meta
         host_cursor=$log_cursor
@@ -273,6 +280,8 @@ poll_logs() {
 }
 
 baseline=$(cat "$faultcount")
+bridge_meta=$(log_stat "$session.bridge.log")
+bridge_cursor=${bridge_meta##*:}
 host_meta=$(log_stat "$session.host.log")
 host_cursor=${host_meta##*:}
 kernel_meta=
@@ -373,6 +382,8 @@ while :; do
         reason=ring_host_error
     elif [ -s "$out/scanout-fault.log" ]; then
         reason=scanout_incomplete
+    elif [ -s "$out/flip-fault.log" ]; then
+        reason=bridge_flip_fault
     elif [ -s "$out/telemetry-loss.log" ]; then
         reason=telemetry_lost
     elif [ "$counter_regressed" -eq 1 ]; then

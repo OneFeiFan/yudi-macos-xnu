@@ -1,6 +1,10 @@
 name: Build yudi Metal guest bundle (arm64e)
 on:
   workflow_call:
+    inputs:
+      graphics:
+        type: string
+        default: legacy
   workflow_dispatch:
   push:
     branches: [main]
@@ -19,9 +23,17 @@ jobs:
   guest-metal:
     runs-on: macos-26
     timeout-minutes: 150
+    env:
+      YUDI_GRAPHICS: ${{ inputs.graphics || 'legacy' }}
     steps:
       - uses: actions/checkout@v4
+      - name: Reconstruct the measured B13 source variant
+        if: inputs.graphics == 'b13'
+        run: |
+          python3 -B tools/gpu-b13/verify-inputs.py
+          python3 -B tools/gpu-b13/prepare.py "$RUNNER_TEMP/b13"
       - name: Install compiler dependencies
+        if: inputs.graphics != 'b13'
         run: |
           brew install bison glslang meson ninja cmake pkgconf
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
@@ -30,14 +42,33 @@ jobs:
           echo "$RUNNER_TEMP/meson-python/bin" >> "$GITHUB_PATH"
           rustup toolchain install nightly-2026-11-24 --profile minimal --component rust-src
       - name: Build arm64e Metal frontend, Rust bridge and Vulkan loader
+        if: inputs.graphics != 'b13'
         run: bash tools/build-guest-metal.sh components "$RUNNER_TEMP/guest-dist"
       - uses: actions/upload-artifact@v4
+        if: inputs.graphics != 'b13'
         with:
           name: yudi-metal-components-arm64e
           path: ${{ runner.temp }}/guest-dist/guest-metal-components.tar.gz
           if-no-files-found: error
       - name: Build matching Turnip transport and verify complete bundle
+        if: inputs.graphics != 'b13'
         run: bash tools/build-guest-metal.sh bundle "$RUNNER_TEMP/guest-dist"
+      - name: Build the standalone B13 arm64e bundle and verify the probe
+        if: inputs.graphics == 'b13'
+        run: |
+          bash "$RUNNER_TEMP/b13/source/xnulinux/gpu/xnu-m2v-remote/build-metal-guest.sh" "$RUNNER_TEMP/guest-dist"
+          cd "$RUNNER_TEMP/guest-dist"
+          shasum -a 256 -c SHA256SUMS
+          shasum -a 256 XnuCpuMetal-arm64e.bundle.tar.gz > SHA256SUMS
+      - name: Build the macOS arm64 playback observer and check a native x420 surface
+        if: inputs.graphics == 'b13'
+        run: bash tools/gpu-b13/helpers/build.sh macos "$RUNNER_TEMP/player" "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        if: inputs.graphics == 'b13'
+        with:
+          name: yudi-b13-player
+          path: ${{ runner.temp }}/player/
+          if-no-files-found: error
       - name: Prepare on-device release assets
         run: |
           bash tools/prepare-release-assets.sh \

@@ -69,6 +69,12 @@ def verify(directory):
     return (directory / 'SOURCE-REVISION').read_text().strip()
 
 
+def runtime_files(runtime, meta, revision):
+    import runpy
+    binder = Path(__file__).resolve().parent / 'device-launch/bind-candidate.py'
+    return runpy.run_path(str(binder))['paired_files'](runtime, meta, revision)
+
+
 def inspect_core(root, runtime):
     revision = verify(root)
     with tarfile.open(root / 'host/yudi-host-runtime-linux-arm64.tar.gz') as archive:
@@ -83,7 +89,10 @@ def inspect_core(root, runtime):
                         (root / 'guest/XnuCpuMetal-arm64e.bundle.tar.gz', 'bundle_archive_sha256')]:
         if sha(file) != meta[field]:
             raise ValueError(f'Guest component mismatch: {file.name}')
-    print('Graphics and app kit verified', revision)
+    for name in runtime_files(runtime, meta, revision):
+        if not name.startswith('guest/') and not (runtime / name).is_file():
+            raise ValueError('Missing runtime input: ' + name)
+    print('Graphics and app kit verified', revision, meta.get('graphics', 'legacy'))
     return revision
 
 
@@ -100,6 +109,8 @@ def prepare(args):
         kernel = kit / 'kernel'
         info = json.loads((kernel / 'kernel.json').read_text())
         versions = json.loads((kit / 'REVISIONS.json').read_text())
+        if (runtime/'GRAPHICS').exists() and not all(versions[k] == rev for k in ('installer', 'components', 'modules', 'kernel')):
+            raise ValueError('B13 requires one revision for installer, modules, guest kernel and graphics')
         for part, folder in [('modules', modules), ('kernel', kernel)]:
             if (folder / 'SOURCE-REVISION').read_text().strip() != versions[part]:
                 raise ValueError(f'Unexpected source revision for {part}')
@@ -166,8 +177,7 @@ def prepare(args):
             (network / 'dns').write_text(str(dns) + '\n')
             for name in ('xnu-net', 'ld-linux-aarch64.so.1', 'runtime.sh'):
                 (network / name).chmod(0o700)
-        paired = ['bin/display-bridge', 'bin/vgpu-daemon-m2v-fence', 'lib/libvirglrenderer.so.1',
-                  'lib/ld-linux-aarch64.so.1', 'guest/MANIFEST.json', 'guest/guest-install.sh']
+        paired = runtime_files(runtime, json.loads((runtime/'guest/MANIFEST.json').read_text()), rev)
         manifest = dict(kc=dict(kc_sha256=info['result_sha256']), graphics_source=rev,
                         android_module_sha256={f.name: sha(f) for f in modules.glob('*.ko')},
                         paired_runtime_sha256={f: sha(runtime / f) for f in paired})

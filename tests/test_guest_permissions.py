@@ -11,8 +11,8 @@ MAIN = "Contents/MacOS/XnuCpuMetal"
 RUNTIME = "Contents/Frameworks/libxnu_m2v.dylib"
 
 
-def private_bundle(path, content):
-    for file in [MAIN, RUNTIME, "Contents/Info.plist"]:
+def private_bundle(path, content, direct=False):
+    for file in [MAIN, "Contents/Info.plist"] + ([] if direct else [RUNTIME]):
         (path / file).parent.mkdir(parents=True, exist_ok=True)
         (path / file).write_bytes(content)
     for entry in [path, *path.rglob("*")]:
@@ -36,22 +36,32 @@ BK=$D/.backup
 STAGE=./stage
 P=$STAGE/XnuCpuMetal.bundle
 xh=$1
-mh=$1
+mh=$2
 XNU_MAIN_SHA256=$1
-M2V_SHA256=$1
+M2V_SHA256=$2
 """
-        for prior in [None, b"old", b"current"]:
-            with self.subTest(prior=prior), tempfile.TemporaryDirectory() as tmp:
+        for direct, previous, prior in [
+            (False, False, None), (False, False, b"old"), (False, False, b"current"),
+            (True, False, None), (True, True, b"old"), (True, True, b"current"),
+            (True, False, b"current"), (False, True, b"current"),
+        ]:
+            with self.subTest(prior=prior, direct=direct, previous=previous), tempfile.TemporaryDirectory() as tmp:
                 dest = Path(tmp) / "GPUBundles/XnuCpuMetal.bundle"
                 if prior is not None:
-                    private_bundle(dest, prior)
-                private_bundle(Path(tmp) / "stage/XnuCpuMetal.bundle", b"current")
+                    private_bundle(dest, prior, previous)
+                private_bundle(Path(tmp) / "stage/XnuCpuMetal.bundle", b"current", direct)
                 digest = hashlib.sha256(b"current").hexdigest()
-                run = subprocess.run(["sh", "-s", digest], cwd=tmp, input=harness + script,
+                run = subprocess.run(["sh", "-s", digest, "" if direct else digest], cwd=tmp, input=harness + script,
                                      text=True, capture_output=True, timeout=10)
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-                self.assertEqual("already-current" in run.stdout, prior == b"current")
-                self.assertEqual((dest.parent / ".backup").exists(), prior == b"old")
+                current = prior == b"current" and previous == direct
+                self.assertEqual("already-current" in run.stdout, current)
+                backup = dest.parent / ".backup"
+                self.assertEqual(backup.exists(), prior is not None and not current)
+                if backup.exists():
+                    self.assertEqual((backup / MAIN).read_bytes(), prior)
+                    self.assertEqual((backup / RUNTIME).exists(), not previous)
+                self.assertEqual((dest / RUNTIME).exists(), not direct)
                 self.assertEqual((dest / MAIN).read_bytes(), b"current")
                 for file in [dest, *dest.rglob("*")]:
                     expected = 0o644 if file.name == "Info.plist" else 0o755

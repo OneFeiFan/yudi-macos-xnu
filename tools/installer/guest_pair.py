@@ -119,7 +119,10 @@ def verify_guest(kit):
     kernel = json.loads((kit/'kernel/kernel.json').read_bytes())
     check(kernel['stock_sha256'] == STOCK_KC, 'Stock guest version mismatch')
     records = meta['guest_code_directories']
-    check(len(records) == len(ALLOWED) and {r['path'] for r in records} == ALLOWED,
+    profile = meta.get('graphics', 'legacy')
+    check(profile in ('legacy', 'b13'), 'Unknown graphics profile')
+    allowed = {'Contents/MacOS/XnuCpuMetal'} if profile == 'b13' else ALLOWED
+    check(len(records) == len(allowed) and {r['path'] for r in records} == allowed,
           'Unexpected guest component set')
     check(digest(guest/'yudi-payload.img') == meta['hostdisk_payload_sha256'] and
           digest(guest/'guest-metal.trustcache') == meta['guest_metal_trustcache_sha256'],
@@ -128,7 +131,7 @@ def verify_guest(kit):
 
 
 def generate(kit, base, out):
-    """Use only the four final binaries attested by this installation kit."""
+    """Use only the exact final binaries attested by this installation kit."""
     meta = verify_guest(kit)
     archive = kit/'guest/XnuCpuMetal-arm64e.bundle.tar.gz'
     check(digest(archive) == meta['bundle_archive_sha256'], 'Guest bundle digest mismatch')
@@ -149,7 +152,7 @@ def generate(kit, base, out):
         result = build([root], out/CACHE, out/MANIFEST, base)
     check(result['binaries'] == meta['guest_code_directories'] and
           result['base_sha256'] == STATIC_SHA and result['base_entries'] == 18480 and
-          result['added_entries'] == meta['guest_metal_trustcache_entries'] == 4,
+          result['added_entries'] == meta['guest_metal_trustcache_entries'] == len(meta['guest_code_directories']),
           'Guest signature inventory mismatch')
     return result
 

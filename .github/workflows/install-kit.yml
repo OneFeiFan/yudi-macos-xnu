@@ -1,6 +1,13 @@
 name: Build yudi installation kit
+run-name: Yudi install kit · ${{ inputs.graphics || 'legacy' }}
 on:
   workflow_dispatch:
+    inputs:
+      graphics:
+        description: Graphics stack for both first install and in-place upgrade
+        type: choice
+        options: [legacy, b13]
+        default: legacy
   push:
     branches: [main]
     paths:
@@ -33,6 +40,8 @@ jobs:
   components:
     if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/device-kit.yml
+    with:
+      graphics: ${{ inputs.graphics }}
   modules:
     if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/fki-modules.yml
@@ -93,6 +102,25 @@ jobs:
             echo "$digest  $RUNNER_TEMP/$id.zip" | sha256sum --strict -c -
             unzip -q "$RUNNER_TEMP/$id.zip" -d "inputs/$name"
           done
+      - uses: actions/download-artifact@v4
+        if: inputs.graphics == 'b13'
+        with:
+          name: yudi-b13-player
+          path: ${{ runner.temp }}/player
+      - name: Build the Android display reader and pair the acceptance tools
+        if: inputs.graphics == 'b13'
+        run: |
+          ndk=27.0.12077973
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk"
+          export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/$ndk"
+          bash tools/gpu-b13/helpers/build.sh android "$RUNNER_TEMP/reader" "$GITHUB_SHA"
+          python3 -B tools/gpu-b13/helpers/package.py "$RUNNER_TEMP/reader" "$RUNNER_TEMP/player" "$GITHUB_SHA" "$RUNNER_TEMP/acceptance"
+      - uses: actions/upload-artifact@v4
+        if: inputs.graphics == 'b13'
+        with:
+          name: yudi-b13-helpers
+          path: ${{ runner.temp }}/acceptance/
+          if-no-files-found: error
       - name: Assemble and check the offline installer
         run: bash .github/scripts/install-kit.sh inputs dist
       - name: Test installer and local Anland signing with a disposable CI key
@@ -107,9 +135,11 @@ jobs:
           python3 -B dist/yudi.py sign --state "$RUNNER_TEMP/yudi-private"
           apksigner verify --verbose "$RUNNER_TEMP/yudi-private/anland.apk"
           python3 -B dist/prepare.py --check
+          (cd tests && python3 -B -m unittest test_candidate_binding test_guest_permissions test_b13_delivery)
           python3 -B tests/test_runtime_update.py
           node tests/test_update_channel.js
           python3 -B dist/updates.py pack --kit dist --output release-assets
+          jq -e --arg profile "${{ inputs.graphics || 'legacy' }}" '.graphics==$profile' release-assets/yudi-runtime-*.json
       - uses: actions/upload-artifact@v4
         with:
           name: yudi-release-assets
