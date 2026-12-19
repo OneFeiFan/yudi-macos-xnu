@@ -161,7 +161,7 @@ pub unsafe extern "C" fn yudi_host_render_v1(
             // The op and encoder replace the old encoder word. Subsequent
             // arguments stay at the same offsets relative to that word.
             let op = h.op & !RENDER8;
-            let Some(len) = render_bytes(op) else { break };
+            let Some(len) = (if op == VERTEX_DRAW { Some(40) } else { render_bytes(op) }) else { break };
             if len > left {
                 break;
             }
@@ -180,8 +180,11 @@ pub unsafe extern "C" fn yudi_host_render_v1(
         };
         let bytes = run.bytes + consumed as u64;
         input.next = pos.wrapping_add(bytes);
-        let Some(error) = execute(&mut input, op, len) else {
-            break;
+        let (error, op) = if compact && op == VERTEX_DRAW {
+            vertex_draw(&mut input)
+        } else {
+            let Some(error) = execute(&mut input, op, len) else { break };
+            (error, op)
         };
         if error > 0 {
             input.release();
