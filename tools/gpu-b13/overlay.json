@@ -1,0 +1,62 @@
+{
+  "crates/metal2vulkan-runtime/src/command_buffer/group.rs": [
+    "68e8f50d9621ed02668b80f35f612405efb29aa21b9887b7a7224ef2f9d52ac9",
+    "06a854b4eac22c0ceb12b4286eccf8683421902439cb7b7ef915a24e34a97f8e"
+  ],
+  "crates/metal2vulkan-runtime/src/command_buffer/mod.rs": [
+    "ca426cfda558d61f9bf1923fcd7c7517ec4fceb044671900ae99c0d7f18ff1c7",
+    "27407493b1347ab6cf452dc5a1f7931ed056deedf338eb41f2024217083a9116"
+  ],
+  "crates/metal2vulkan-runtime/src/command_buffer/submit.rs": [
+    "04a82d96bcd450325935cabd3da074576c7ced1c81a7fd5b327d686e23111f75",
+    "6efc434330e691b587bb58eab8fd4a605a0f1f928cdcab57938c6ae5c162790b"
+  ],
+  "crates/metal2vulkan-runtime/src/encoder_times.rs": [
+    "db6efb3e953b0a077f589505a06375646a0a0e5dfb0e08e8e12f537a34125448",
+    "21f9eafd52757937b0613ef61c1ee5b72ab95b8c798e337f68e986063499517d"
+  ],
+  "crates/metal2vulkan-runtime/src/encoder_times/yudi.rs": [
+    null,
+    "ed3d5cda8b007ece46e4cfe205b498656285baad768772a77e45865db729d6a0"
+  ],
+  "crates/metal2vulkan-runtime/src/render.rs": [
+    "3223186910b3a61e30ca3dfc1b5072252e3c2a8407a73fd17abb822257e87afa",
+    "178e587eeea55f8cf13d3244665be5e52bdd7296f91c64e0c35d530267d7ce6d"
+  ],
+  "source/xnulinux/gpu/xnu-cpu-metal/src/xnu-cpu-metal-bundle/XnuCpuMetalPlugin.mm": [
+    "ab0965ae99e4b003133a06df248f3754b19a51651f5d0012c6bd39f7b0dbeeca",
+    "25b43daaddb8965d113b8a5363d67b1bbe7648117c5aeb32028c9c8f9c737fc6"
+  ],
+  "source/xnulinux/gpu/xnu-cpu-metal/src/xnu-m2v-bridge/src/lib.rs": [
+    "b44464be4bed0068e0d4a2fe83f0f68b6573aad288bb8b0e240d16a08b6d1a0c",
+    "a1660f350282f37d82a37933c32c5158eb1590e633edd3fbc1ca9760f6c159c0"
+  ],
+  "source/xnulinux/gpu/xnu-m2v-remote/build-host.sh": [
+    "95a564804c0e499ccae5b883cb18b3dfdc36fb5f9a585581c2de450d02c5bf20",
+    "d9b0fe9b22ed90813be54b3926bcbacedb3e226c4d46dc7e23298b2bc81a25ae"
+  ],
+  "source/xnulinux/gpu/xnu-m2v-remote/client.c": [
+    "5337caa8e5d042456a0f57bdb0f5715b294ba09140e5f4ccb6311cca54c43752",
+    "3934ac4edb8dc11f179f3d2695a03783b82fa5201f13ace7436d230c68875f64"
+  ],
+  "source/xnulinux/gpu/xnu-m2v-remote/gen.py": [
+    "65da733d77f4ea17a456b7a60e3733775e86406a03b9fea6ef7aa6c27db2bfc7",
+    "7366bd0f939ffb84f4f2ea301226cf0c5132dd15d692f39babd862c503a967dd"
+  ],
+  "source/xnulinux/gpu/xnu-m2v-remote/host_render.rs": [
+    "e44bb4c9f9547f3e1beb116a3144a40d9981c953cf8b41d7696e62567cf74482",
+    "0acaacbf411a56716f7ea31010935843010d1fcb0abdaedbfa9ba2f4d6067e43"
+  ],
+  "source/xnulinux/gpu/xnu-m2v-remote/ring.h": [
+    "71ebeda9233695f4931b1555f1f83d3e35d31805aab2af59f5aa3157e7c052ae",
+    "79094f3774e4c4d6908bfb0fc6955ae38d10a38bc5c8c69151f27c197f6768d3"
+  ],
+  "source/xnulinux/gpu/xnu-m2v-remote/server.c": [
+    "5c52294c173a70313f2caf1acc6857b636856f2e5da7d9fdf9bbfbb13c1c5ef2",
+    "b8c9d5d7e21b8fd36ef88177a368c9a458cc4959558ffd25f3d6b8f454ce10ef"
+  ],
+  "source/xnulinux/gpu/xnu-m2v-remote/xr-clock-probe.h": [
+    null,
+    "69f252b85c2d24f8e27e34c3db46b9ee28bb83480f7ac653162a92d35576d90b"
+  ]
+}
