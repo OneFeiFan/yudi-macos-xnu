@@ -32,21 +32,13 @@ frames=$session.frames.csv
 proc_start() { sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | cut -d ' ' -f 20; }
 record_frame() { tail -n 1 "$frames" > "$sample/$1"; }
 
-record_frame before.csv
-if timeout 4 screencap -p "$sample/panel.png.part" && [ -s "$sample/panel.png.part" ]; then
-    mv "$sample/panel.png.part" "$sample/panel.png"
-    printf 'panel=captured\n' >> "$log"
-else
-    printf 'panel=unavailable\n' >> "$log"
-fi
-
 bridge_matches() { [ "$(proc_start "$bridge")" = "$bridge_start" ]; }
 read_buffers() {
     if ! bridge_matches; then
         printf 'buffers=bridge_changed\n' >> "$log"
         return
     fi
-    reader=/data/local/tmp/yudi-native-rollout-20261202/read-display-dmabuf
+    reader=${YUDI_GPU_DIAG_READER:-/data/local/tmp/yudi-native-rollout-20261202/read-display-dmabuf}
     if [ ! -x "$reader" ]; then
         printf 'buffers=reader_unavailable\n' >> "$log"
         return
@@ -68,7 +60,8 @@ read_buffers() {
     printf 'width=%s height=%s bytes=%s\n' "$1" "$2" "$3" >> "$log"
     count=0
     for info in "/proc/$bridge/fdinfo/"*; do
-        [ -r "$info" ] && bridge_matches || break
+        bridge_matches || break
+        [ -r "$info" ] || continue
         if ! awk -v want="$3" '
             $1=="size:" {n=$2}
             $1=="exp_name:" {x=$2}
@@ -88,8 +81,19 @@ read_buffers() {
     done
     printf 'buffers_attempted=%s\n' "$count" >> "$log"
 }
+# PNG compression must not delay the three source reads. Overlap the two
+# captures within the existing collection budget and join before publishing.
+record_frame before.csv
+timeout 10 screencap -p "$sample/panel.png.part" &
+panel_pid=$!
 read_buffers
 record_frame after.csv
+if wait "$panel_pid" && [ -s "$sample/panel.png.part" ]; then
+    mv "$sample/panel.png.part" "$sample/panel.png"
+    printf 'panel=captured\n' >> "$log"
+else
+    printf 'panel=unavailable\n' >> "$log"
+fi
 
 # The bridge can buffer CSV writes. Matching rows alone establish no live slot or serial.
 if [ -s "$sample/before.csv" ] && cmp -s "$sample/before.csv" "$sample/after.csv" && bridge_matches; then

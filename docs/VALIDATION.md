@@ -2,9 +2,29 @@
 
 目标硬件为 yudi Android ARM64 平板，宿主使用相容的 Android FKI、原厂 KGSL、16 KiB 共享页组分配器和 Anland 显示桥。准备可独立启动的 macOS 测试访客、现役配套的测试工具，以及能够正常登录该访客的测试账号。
 
+## 2026 年 12 月 19 日 A5 开发构建
+
+[共享环与显示更新](../source/xnulinux/gpu/xnu-m2v-remote/README.md)记录在 yudi 测试盘上完成的实机组合。[实测清单](../manifests/host-m2v-a5-20261219.json)包含配对产物的摘要、环境、告警与未解决的问题。默认安装套件仍走原有路线。A5 的渲染源码已归并到 `9b89bdc`，此处的可移植采集脚本只做了离线验证。
+
+- [Safari 压力页](../tools/guest-tests/safari/README.md)提供两段负载的静态页面。实测负载为 150，种子为 20261202，时长分别为 240 秒、90 秒。页面帧、WebGL 帧与显示桥实际新帧分别统计。
+- 采集前由本次启动记录确定工作盘、会话标签、控制台及显示桥 PID。把下列变量与后文 `DIAG_DIR` 等变量放在同一个 Android shell 中设置。脚本不能替你启动或停止 Safari、窗口和视频负载。
+- `YUDI_GPU_DIAG_SESSION_DIR` 指向本次 `visible-ab` 目录。未设置时仍使用 `/data/local/tmp/xnu-native-e2e-test/visible-ab`。默认每核追踪区为 4096 KiB，A5 使用 12288 KiB。测试结束查看各核记录是否覆盖。
+
+~~~sh
+export YUDI_GPU_DIAG_SESSION_DIR="$RUNTIME_DIR/visible-ab"
+export YUDI_GPU_DIAG_CONSOLE="$RUNTIME_DIR/console"
+export YUDI_GPU_DIAG_TRACE_KB=12288
+export YUDI_GPU_DIAG_READER="$READER_PATH"
+~~~
+
+`RUNTIME_DIR` 是当前会话挂载的运行目录，`READER_PATH` 是配套的只读显示采样工具。该外部工具及自动视频播放程序尚未纳入本仓库。缺少读端时，像素自检会记录 `reader_unavailable`，此时不能声称验证了共享源像素。采集器按运行时脚本生成压缩日志程序并核对摘要，无需把某一轮的内容和路径写进源码。
+
+确认 `probes.log` 包含上屏监测记录，并查看 `pixel-preflight/status.log` 中的面板和源槽完成标记。缺少会话 kernel.log 的旧版仅提供部分覆盖。监视器要求日志追加写入。换文件、消失、长度回退和短读按采集失效处理。同一个文件在两次轮询间截短并重新增长到原长度以上仍可能漏检。持续无进展只在 active 阶段按满八秒判定。新的上屏拒绝、重取放弃和宿主错误触发首故障。单纯重取成功或锁屏静置不触发。
+
+
 ## 2026 年 12 月 13 日实机结果
 
-[共享显示与完成回调](DEVICE-20261213-COMPLETION.md)记录当前源码的组合负载、权限修正和安装包范围。复现时将 Anland 自定义分辨率设为 1280 × 800。测试只在原工作盘完成。
+[共享显示与完成回调](DEVICE-20261213-COMPLETION.md)记录当时源码的组合负载、权限修正和安装包范围。复现时将 Anland 自定义分辨率设为 1280 × 800。测试只在原工作盘完成。
 
 ## 2026 年 12 月 12 日实机结果
 
@@ -73,7 +93,9 @@ ffprobe -v error -select_streams v:0 \
 
 ## 运行一轮组合负载
 
-[前一轮对照结果](DEVICE-20261213-IB.md)记录了锁屏合成超时。使用当前目录的诊断脚本，WindowServer 首次报告合成等待超时或恢复失败时会触发首故障。负载控制脚本应在发现 `guest-fault`、`incident` 或 `finished` 后停止发出操作。Safari 报告 `finish completed` 后立即将已静止的阶段设为 `idle`，避免把结束页当成停帧。
+[前一轮对照结果](DEVICE-20261213-IB.md)记录了锁屏合成超时。锁屏准备、Core Animation 观察者与围栏、SkyLight 事务与解码超时只记为 `note`，继续组合负载。用 `guest-events.log` 对照 `samples.log`、帧序号和交互回执，按阶段、进程统计告警和恢复情况。单次超时不占用首故障位置，不能单凭超时判失败。
+
+遇到持续无响应、异常黑屏或花屏、实际分配失败、渲染进程退出、GPU 挂起、恢复失败、画面数据损坏或共享单拷贝失效，立即锁存首个严重故障并停载。负载控制脚本应在发现 `guest-fault`、`incident` 或 `finished` 后停止发出操作。Safari 报告 `finish completed` 后立即将已静止的阶段设为 `idle`，避免把结束页当成停帧。
 
 设定本次会话的 `DIAG_DIR`、`RUN_ID` 与 `SESSION_ID`，在 Android 测试设备上运行采集。预检需实际收到访客时钟锚点、统一日志流、KGSL 提交和退休、IRQ、池样本、面板和至少一个共享源。对照面板与原始共享源时，只有同一 serial 的样本才能作为逐帧证据。
 
@@ -87,14 +109,14 @@ sh "$DIAG_DIR/capture-gpu-first-fault.sh" pixels "$RUN_ID" preflight
 2. 启动第一段视频。保留可见叠加截图、递增视频 PTS，以及同时间窗增长的 Safari WebGL 计数。以两项实际计数的时间窗相交确认并发。
 3. 使用系统的锁屏功能。刚进入锁屏时，记录数秒可见的壁纸连续运动，并关联实际共享帧。静置约 30 秒后的停止更新单独标为 `idle`；Android 面板可能继续显示最后一帧。触摸唤醒后标为 `active`，必须再次看到壁纸内容连续运动，然后正常解锁。壁纸运动用连续截图或短录像确认；时钟、光标和呈现计数的变化不足以单独证明壁纸在动。进入锁屏即静止或触摸唤醒后仍不恢复时锁存首故障。解锁后继续观察 Safari 的有效帧，播放第二段视频验证恢复后的解码和呈现。
 4. 记录两个播放器自然退出的时间，在退出后至少 30 秒读取视频池和宿主 GPU 导入占用。将各项与各自基线比较，并记录预算拒绝、16 KiB 页组拒绝、回收及重试的区间增量。
-5. 首次异常立即锁存并留存时间、阶段、前后序号、面板、共享源以及 IOSurface ID 和 seed。待采集落盘后结束负载。健康结束时用 `stop` 收尾。
+5. 首次严重故障立即锁存并停载，保留时间、阶段、前后序号、面板、共享源以及 IOSurface ID 和 seed。采集落盘后再恢复。正常完成或仅有超时告警时用 `stop` 收尾。
 
 ```sh
 sh "$DIAG_DIR/capture-gpu-first-fault.sh" phase "$RUN_ID" lock-idle idle
 sh "$DIAG_DIR/capture-gpu-first-fault.sh" phase "$RUN_ID" wake active
-# 观察到异常后执行以下命令。
+# 仅在观察到严重故障时执行，普通图形超时由脚本自动记录。
 sh "$DIAG_DIR/capture-gpu-first-fault.sh" guest-fault "$RUN_ID" "$OBSERVED_SYMPTOM"
-# 健康结束时执行以下命令。
+# 负载结束且未触发严重故障时执行。
 sh "$DIAG_DIR/capture-gpu-first-fault.sh" stop "$RUN_ID"
 ```
 
