@@ -116,6 +116,7 @@ typedef struct {
     anland_device *dev;
     anland_device_fb_t fbs[ANLAND_DEVICE_MAX_BUFS];
     struct gpu_display *gpu;
+    anland_device_fb_t sources[YUDI_SCANOUT_SLOTS];
     uint32_t drawn_serial[ANLAND_DEVICE_MAX_BUFS];
     bool initialized[ANLAND_DEVICE_MAX_BUFS];
     int n;
@@ -181,7 +182,7 @@ static int bridge_attach(bridge *b)
     return 0;
 }
 
-static bool install_shared_pool(struct gpu_display *gpu, int display_fd, int width, int height)
+static bool install_shared_pool(bridge *b, int display_fd, int width, int height)
 {
     struct yudi_scanout_install request;
     unsigned slots = 0;
@@ -204,7 +205,8 @@ static bool install_shared_pool(struct gpu_display *gpu, int display_fd, int wid
             .format = 0x34325241, /* DRM_FORMAT_ARGB8888: BGRA bytes (little endian). */
         };
         request.fds[slots] = buffer.fd;
-        if (!gpu_display_import_source(gpu, slots++, &buffer)) {
+        b->sources[slots] = buffer;
+        if (!gpu_display_import_source(b->gpu, slots++, &buffer)) {
             fprintf(stderr, "Unable to import shared scanout source\n");
             goto out;
         }
@@ -215,10 +217,43 @@ static bool install_shared_pool(struct gpu_display *gpu, int display_fd, int wid
     else
         perror("install shared scanout pool");
 out:
-    for (unsigned i = 0; i < slots; i++)
-        close(request.fds[i]);
+    /* Keep the three original descriptors for the life of this owner. They
+     * add no pixel allocation. Reinstalling a pool after closing xnufb fails. */
+    if (!installed)
+        for (unsigned i = 0; i < slots; i++)
+            close(request.fds[i]);
     close(heap);
     return installed;
+}
+
+/* Called only with a terminal fence and the same live xnufb owner. Import the
+ * existing memory, not new slots. Only a successful new flip can repopulate
+ * the destination cache. The regular reconnect path handles consumer changes. */
+static void bridge_rebuild(bridge *b)
+{
+    gpu_display_destroy(b->gpu);
+    memset(b->drawn_serial, 0, sizeof(b->drawn_serial));
+    memset(b->initialized, 0, sizeof(b->initialized));
+    for (;;) {
+        b->gpu = gpu_display_create(b->srcw, b->srch);
+        if (b->gpu) {
+            unsigned i;
+            for (i = 0; i < YUDI_SCANOUT_SLOTS; ++i)
+                if (!gpu_display_import_source(b->gpu, i, &b->sources[i]))
+                    break;
+            if (i == YUDI_SCANOUT_SLOTS) {
+                int j;
+                for (j = 0; j < b->n; ++j)
+                    if (!gpu_display_import(b->gpu, j, &b->fbs[j]))
+                        break;
+                if (j == b->n)
+                    return;
+            }
+            gpu_display_destroy(b->gpu);
+        }
+        fprintf(stderr, "GPU bridge: reimport failed, retaining original pool\n");
+        usleep(BRIDGE_HEARTBEAT_MS * 1000);
+    }
 }
 
 int main(int argc, char **argv) {
@@ -283,7 +318,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "FAIL attach framebuffers\n");
         return 1;
     }
-    if (!install_shared_pool(b.gpu, display_fd, srcw, srch))
+    if (!install_shared_pool(&b, display_fd, srcw, srch))
         return 1;
 
     /* A nonzero serial owns a kernel lease until RELEASE or the next ACQUIRE. */
@@ -291,6 +326,7 @@ int main(int argc, char **argv) {
     double shared_retry_at = 0;
     unsigned long valid_fences = 0, rendered = 0, shared_flips = 0;
     unsigned long idle_repeats = 0;
+    bool recovering = false;
     struct bridge_input_payload pending_input = {0};
     double last_commit = 0, last_try = 0, t_render = now_ms();
     last_activity_ms = t_render;
@@ -341,8 +377,6 @@ int main(int argc, char **argv) {
             struct yudi_scanout_frame next;
             /* The kernel can recycle our previous lease on successful acquisition.
              * Even after an error, we can only release it after the last blit. */
-            if (!gpu_display_wait(b.gpu))
-                return 1;
             if (ioctl(display_fd, YUDI_SCANOUT_ACQUIRE, &next) == 0) {
                 if (!next.serial || next.index >= YUDI_SCANOUT_SLOTS) {
                     fprintf(stderr, "GPU bridge: invalid shared slot=%u serial=%u\n",
@@ -395,19 +429,38 @@ int main(int argc, char **argv) {
             fence = gpu_display_present_shared(b.gpu, idx, frame.index);
             if (fence < 0)
                 return 1;
-            if (rendered == 0) {
-                struct sync_file_info info = {0};
-                if (ioctl(fence, SYNC_IOC_FILE_INFO, &info) < 0 || !info.num_fences || info.status < 0) {
-                    perror("GPU bridge: invalid sync file");
-                    close(fence);
-                    return 1;
-                }
-                printf("GPU bridge: valid sync_file name=%s status=%d points=%u\n",
-                       info.name, info.status, info.num_fences);
-            }
-            ++rendered;
         }
-        if (anland_device_pageflip(dev, fence, NULL, NULL) != 0) {
+        /* The consumer owns fence once pageflip runs. Preserve an independent
+         * reference so a lost VkDevice cannot make an unfinished lease reusable.
+         * Handoff stays asynchronous. Never submit another transfer before
+         * retiring this one, even if the consumer disconnected on pageflip. */
+        int proof = fence >= 0 ? fcntl(fence, F_DUPFD_CLOEXEC, 0) : -1;
+        if (fence >= 0 && proof < 0) {
+            perror("GPU bridge: cannot retain sync_file");
+            /* No handoff took place. Drain the original fence before exiting. */
+            gpu_display_finish_flip(b.gpu, fence, true);
+            close(fence);
+            return 1;
+        }
+        const int flip = anland_device_pageflip(dev, fence, NULL, NULL);
+        const uint64_t sent = changed ? scanout_boottime_ns() : 0;
+        if (proof >= 0) {
+            const bool ok = gpu_display_finish_flip(b.gpu, proof, !rendered || recovering);
+            close(proof);
+            if (!ok) {
+                fprintf(stderr, "GPU bridge: discarded serial=%u slot=%u target=%d; rebuilding Vulkan\n",
+                        serial, frame.index, idx);
+                if (frame_trace)
+                    fflush(frame_trace);
+                bridge_rebuild(&b);
+                last_commit = 0;
+                recovering = true;
+                continue;
+            }
+            if (serial && rendered++ == 0)
+                printf("GPU bridge: valid sync_file status=1 (retired)\n");
+        }
+        if (flip != 0) {
             b.drawn_serial[idx] = 0;
             b.initialized[idx] = false;
             last_commit = 0;
@@ -430,8 +483,15 @@ int main(int argc, char **argv) {
             ++source_updates;
             /* Keep the installer CSV schema. No CPU-upload path is linked. */
             if (frame_trace)
-                fprintf(frame_trace, "%llu,%u,shared,%u,0\n", scanout_boottime_ns(),
+                fprintf(frame_trace, "%llu,%u,shared,%u,0\n", (unsigned long long)sent,
                         presented, fence >= 0);
+            if (recovering) {
+                printf("GPU bridge: recovered shared serial=%u slot=%u target=%d\n",
+                       presented, frame.index, idx);
+                if (frame_trace)
+                    fflush(frame_trace);
+                recovering = false;
+            }
         }
         ++frames;
 

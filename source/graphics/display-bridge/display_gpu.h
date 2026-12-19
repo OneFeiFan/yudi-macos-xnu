@@ -12,6 +12,8 @@ bool gpu_display_import(struct gpu_display *gpu, unsigned index,
 bool gpu_display_release(struct gpu_display *gpu);
 bool gpu_display_import_source(struct gpu_display *, unsigned, const anland_device_fb_t *);
 bool gpu_display_wait(struct gpu_display *);
+/* A false return means terminal failure, never an outstanding GPU read. */
+bool gpu_display_finish_flip(struct gpu_display *, int sync_fd, bool verify_sync);
 /* Initializes an imported target to opaque black and gives back its sync-file FD. */
 int gpu_display_clear_target(struct gpu_display *, unsigned);
 int gpu_display_present_shared(struct gpu_display *, unsigned, unsigned);
