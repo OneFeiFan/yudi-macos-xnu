@@ -62,6 +62,16 @@ mod yudi_dma16 {
         })
     }
 
+    /// # Safety
+    /// The host owns a live Device and keeps the ring mapped through a
+    /// matching null-slot detach before releasing that device.
+    #[no_mangle]
+    pub unsafe extern "C" fn yudi_host_recovery_mirror(
+        dev: *const Device, slot: *mut std::sync::atomic::AtomicU64,
+    ) -> bool {
+        guard(false, || Ok(unsafe { get(dev)?.set_recovery_mirror(slot) }))
+    }
+
     #[test]
     fn dma16_chunks() {
         use std::os::fd::AsRawFd;

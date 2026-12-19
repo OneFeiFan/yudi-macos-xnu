@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Native Linux M2V for offline comparisons. The optional Git path can be bare.
+# Linux M2V for the device and offline comparisons. The optional Git path can be bare.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 out=${1:?usage: build-host.sh OUTPUT [STEELBRAIN_METAL2VULKAN_GIT]}
@@ -29,15 +29,26 @@ cp "$here/host_probe.rs" "$here/host_dma.rs" "$job/xnu-m2v-bridge/src/"
 printf '\ninclude!("host_probe.rs");\ninclude!("host_dma.rs");\n' >> "$job/xnu-m2v-bridge/src/lib.rs"
 export CARGO_TARGET_DIR="$out/target" CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
 flags=()
-libdir="$CARGO_TARGET_DIR/debug"
+target_dir=$CARGO_TARGET_DIR
 case "${YUDI_HOST_TARGET:-native}" in
-    native) ;;
+    native) profile=${YUDI_HOST_PROFILE:-dev} ;;
     aarch64-unknown-linux-gnu)
+        profile=release
         export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
         flags=(-Z build-std=std,panic_abort --target "$YUDI_HOST_TARGET")
-        libdir="$CARGO_TARGET_DIR/$YUDI_HOST_TARGET/debug"
+        target_dir="$CARGO_TARGET_DIR/$YUDI_HOST_TARGET"
         ;;
     *) echo "Unsupported target: $YUDI_HOST_TARGET" >&2; exit 2 ;;
+esac
+case "$profile" in
+    dev) libdir="$target_dir/debug" ;;
+    release)
+        # Keep symbols for sampling in both native CI and cross-built device libraries.
+        export CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_PROFILE_RELEASE_STRIP=none
+        flags+=(--release)
+        libdir="$target_dir/release"
+        ;;
+    *) echo "Unsupported host profile: $profile" >&2; exit 2 ;;
 esac
 cargo +nightly-2026-11-24 rustc --manifest-path "$job/xnu-m2v-bridge/Cargo.toml" \
     --locked -j "${CARGO_BUILD_JOBS:-3}" --crate-type cdylib "${flags[@]}"

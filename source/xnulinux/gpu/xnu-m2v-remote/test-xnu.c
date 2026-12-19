@@ -24,9 +24,30 @@ static int channel(void) {
            kind == SOCK_SEQPACKET ? fd : -1;
 }
 
+#ifdef XR_RING
+// Deliberately out of physical order and never contiguous, including between
+// consecutive 16 KiB groups. The model only ever maps a normal memfd.
+static uint64_t model_frame(size_t i) {
+    static const unsigned offset[] = { 9, 1, 12, 4 };
+    return 0x10000 + 0x10000 * (i / 4) + 4096 * offset[i % 4];
+}
+static bool scatter_enabled(void) {
+    const char *mode = getenv("XR_TEST_SCATTER");
+    return mode && !strcmp(mode, "1");
+}
+#endif
+
 #ifdef XR_TEST_HOST
 static int current = -1;
+#ifdef XR_RING
+static bool scattered;
+#endif
 int xr_test_alloc(int heap, size_t size) {
+#ifdef XR_RING
+    // The serial dispatcher allocates and translates one slot at a time.
+    // Its test system heap is 0. DMA16 uses the model channel (fd >= 3).
+    scattered = heap == 0 && scatter_enabled();
+#endif
     int fd = memfd_create("model-xnu", MFD_ALLOW_SEALING | MFD_CLOEXEC);
     if (fd < 0) return -errno;
     if (ftruncate(fd, size) || fcntl(fd, F_ADD_SEALS, XR_SEALS)) {
@@ -35,7 +56,12 @@ int xr_test_alloc(int heap, size_t size) {
     return fd;
 }
 int xr_test_translate(int hc, int fd, size_t size, uint64_t *pages) {
-    for (size_t i = 0; i < size / 4096; i++) pages[i] = 0x10000 + i * 4096;
+    for (size_t i = 0; i < size / 4096; i++) {
+        pages[i] = 0x10000 + i * 4096;
+#ifdef XR_RING
+        if (scattered) pages[i] = model_frame(i);
+#endif
+    }
     current = fd;
     return 0;
 }
@@ -64,7 +90,7 @@ static void *model(void *arg) {
 }
 struct xr_maps *xr_test_start(void) {
     if (channel() < 0) return NULL;
-    struct xr_maps *s = xr_maps_open(TEST_OWNER, 0, 1);
+    struct xr_maps *s = xr_maps_open(TEST_OWNER, 0, -1, 1);
     pthread_t t;
     if (!s || pthread_create(&t, NULL, model, s)) { xr_maps_close(s); return NULL; }
     pthread_detach(t);
@@ -78,28 +104,42 @@ static struct { void *base; uint64_t id, size; bool ring; } slots[16];
 static uint32_t owner;
 static uint64_t sequence;
 
-// Match the FKI envelope, including its sequence word. The synthetic pages
-// above are contiguous, so every successful MAP has exactly one range.
+// Match the FKI envelope, including its sequence word and every MAP range.
+// A valid 16 KiB guest mapping need not have a single physical extent.
 static int model_call(int fd, struct xnudrm_hdr *h) {
     struct frame { uint64_t seq; struct xnudrm_hdr header; };
     _Static_assert(sizeof(struct frame) == 48, "FKI model header");
     struct frame request = { ++sequence, *h };
-    struct { struct frame reply; struct xnudrm_range range; } response;
+    bool scatter = h->op == XNUDRM_MAP && scatter_enabled();
+    size_t ranges = h->op == XNUDRM_MAP ? (scatter ? h->arg1 / 4096 : 1) : 0;
+    if (ranges > XR_MAP_MAX / 4096) return -1;
+    struct reply { struct frame envelope; struct xnudrm_range range[]; };
+    size_t expected = sizeof(struct reply) + ranges * sizeof(struct xnudrm_range);
+    struct reply *response = malloc(expected);
+    if (!response) return -1;
+    int rc = -1;
     ssize_t sent, got;
     do sent = send(fd, &request, sizeof request, MSG_NOSIGNAL); while (sent < 0 && errno == EINTR);
-    if (sent != sizeof request) return -1;
-    do got = recv(fd, &response, sizeof response, MSG_TRUNC); while (got < 0 && errno == EINTR);
-    if (got < (ssize_t)sizeof request || got > (ssize_t)sizeof response) return -1;
-    const struct xnudrm_hdr *r = &response.reply.header;
-    if (response.reply.seq != request.seq || r->magic != XNUDRM_MAGIC || r->op != h->op ||
+    if (sent != sizeof request) goto done;
+    do got = recv(fd, response, expected, MSG_TRUNC); while (got < 0 && errno == EINTR);
+    if (got != (ssize_t)expected) goto done;
+    const struct xnudrm_hdr *r = &response->envelope.header;
+    if (response->envelope.seq != request.seq || r->magic != XNUDRM_MAGIC || r->op != h->op ||
         !r->client || (h->op != XNUDRM_OPEN && r->client != h->client) ||
-        r->payload_len != (size_t)got - sizeof request || r->status || r->pad) return -1;
+        r->payload_len != expected - sizeof request || r->status || r->pad) goto done;
     if (h->op == XNUDRM_MAP) {
-        if (!r->arg0 || r->payload_len != sizeof response.range || !response.range.pa ||
-            response.range.len != h->arg1) return -1;
-    } else if (r->payload_len) return -1;
+        if (!r->arg0 || !ranges || r->arg1 != h->arg1) goto done;
+        for (size_t i = 0; i < ranges; ++i) {
+            const struct xnudrm_range *piece = &response->range[i];
+            if (piece->pa != (scatter ? model_frame(i) : 0x10000) ||
+                piece->len != (scatter ? 4096 : h->arg1)) goto done;
+        }
+    }
     *h = *r;
-    return 0;
+    rc = 0;
+done:
+    free(response);
+    return rc;
 }
 
 uint32_t xr_test_open(void) {

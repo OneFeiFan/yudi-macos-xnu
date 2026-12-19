@@ -42,6 +42,7 @@
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSString.h>
 #include <pexpert/device_tree.h>
+#include "ScanoutUpdate.h"
 
 extern "C" task_t kernel_task;
 extern "C" vm_offset_t ml_io_map(vm_offset_t, vm_size_t);   // machine_routines.h declares it to the kernel's own files only
@@ -93,6 +94,7 @@ uint64_t ioSurfaceHeight(const IOSurface *) __asm("__ZNK9IOSurface9getHeightEv")
 uint64_t ioSurfaceBytesPerRow(const IOSurface *) __asm("__ZNK9IOSurface14getBytesPerRowEv");
 uint64_t ioSurfaceBaseOffset(const IOSurface *) __asm("__ZNK9IOSurface13getBaseOffsetEv");
 uint32_t ioSurfacePixelFormat(const IOSurface *) __asm("__ZNK9IOSurface14getPixelFormatEv");
+uint32_t ioSurfaceLockSeed(const IOSurface *) __asm("__ZNK9IOSurface11getLockSeedEv");
 uint32_t ioSurfaceUnlockSeed(const IOSurface *) __asm("__ZNK9IOSurface13getUnlockSeedEv");
 IOMemoryDescriptor *ioSurfaceMemory(const IOSurface *) __asm("__ZNK9IOSurface19getMemoryDescriptorEv");
 uint32_t ioSurfacePlaneCount(const IOSurface *) __asm("__ZNK9IOSurface13getPlaneCountEv");
@@ -219,6 +221,8 @@ private:
 
     bool clean_queue_gated();
     void program_hardware_gated();
+    void retryShared_gated(bool stopping);
+    void reportRetry(const char *outcome);
     void updateCursor(IOSurface *, int32_t, int32_t);
     IOReturn moveCursor(bool image);
     IOBufferMemoryDescriptor *fCursorPixels;
@@ -299,10 +303,21 @@ private:
     uint32_t fDirectSurface;
     uint32_t fDirectSeed;
     uint64_t fSharedPixelCopies;
+    uint64_t fPublishedBytes[YUDI_SCANOUT_SLOTS];
+    uint64_t fSharedFrames, fSharedWritten, fSharedReused, fSharedPartial;
     uint64_t fBootPixelCopies;
     bool fSharedReported;
     bool fFixedShared;
     uint64_t fFixedSharedDrops;
+    // Only kCurrentSwap owns the IOSurface. Never retain pixels or a DMA
+    // slot across VBLs and never reread a surface after swap_complete.
+    struct {
+        IOMFBSwapIORequest *swap;
+        IOSurface *surface;
+        uint32_t swapID, sid, generation;
+        bool overlap;
+        uint64_t since, conflicts, retries, recovered, abandoned, wasted;
+    } fRetry;
     struct ScanoutReadSample {
         uint32_t sid, seed;
         uint64_t time;
@@ -545,6 +560,8 @@ bool XnuDisplay::start_hardware()
 
 IOReturn XnuDisplay::stop_hardware_gated()
 {
+    if (fRetry.swap)
+        retryShared_gated(true);
     if (fVBL) {
         fVBL->cancelTimeout();
         getWorkLoop()->removeEventSource(fVBL);
@@ -587,6 +604,8 @@ IOReturn XnuDisplay::swap_begin_gated()
         return kIOReturnNotReady;
     fVBL->cancelTimeout();
     uint64_t frames = fFrames;
+    if (fRetry.swap)
+        retryShared_gated(false);
     while (clean_queue_gated()) {
         IOMFBSwapIORequest *swap = at<IOMFBSwapIORequest *>(this, kSwapQueueFirst);
         at<IOMFBSwapIORequest *>(this, kCurrentSwap) = swap;
@@ -828,6 +847,54 @@ void XnuDisplay::updateCursor(IOSurface *surface, int32_t x, int32_t y)
 static constexpr uint32_t kFormatBGRA = 'BGRA', kFormatRGhA = 'RGhA', kFormatB3A8 = 'b3a8', kFormatLosslessBGRA = '&BGA';
 
 // Show the desktop and cursor layers independently, then complete the swap.
+void XnuDisplay::reportRetry(const char *outcome)
+{
+    IOLog("YUDI_SCANOUT_RETRY sid=%u outcome=%s conflicts=%llu retries=%llu recovered=%llu abandoned=%llu wasted=%llu\n",
+          fRetry.sid, outcome, fRetry.conflicts, fRetry.retries, fRetry.recovered, fRetry.abandoned, fRetry.wasted);
+}
+
+// Keep the current swap until a closed writer interval is available. This
+// releases the workloop between attempts and never waits inside the gate.
+// clean_queue_gated will not dequeue a newer swap while this one is current.
+void XnuDisplay::retryShared_gated(bool stopping)
+{
+    auto *swap = at<IOMFBSwapIORequest *>(this, kCurrentSwap);
+    const bool current = swap && swap == fRetry.swap && at<uint32_t>(swap, 980) == fRetry.swapID;
+    IOSurface *surface = nullptr;
+    if (!stopping && current && !(at<uint32_t>(swap, kSwapDropReasons) & ~8u)) {
+        const auto layers = at<uint8_t>(swap, kSwapLayers);
+        for (unsigned i = 0; i < kSwapLayerCount; ++i) {
+            if ((layers & (1u << i)) && at<IOSurface *>(swap, kSwapMainSurface + 8 * i) == fRetry.surface) {
+                surface = fRetry.surface;
+                break;
+            }
+        }
+    }
+    bool published = false;
+    if (surface) {
+        ++fRetry.retries;
+        fRetry.overlap = false;
+        published = copySurface(surface);
+        if (!published && fRetry.overlap) {
+            uint64_t elapsed = 0;
+            absolutetime_to_nanoseconds(mach_absolute_time() - fRetry.since, &elapsed);
+            if (elapsed < 200000000)
+                return;
+        }
+    }
+    if (published) {
+        ++fRetry.recovered;
+    } else {
+        ++fRetry.abandoned;
+        ++fFixedSharedDrops;
+    }
+    reportRetry(published ? "recovered" : "abandoned");
+    fRetry.swap = nullptr;
+    fRetry.surface = nullptr;
+    if (current)
+        swap_complete_gated();
+}
+
 void XnuDisplay::program_hardware_gated()
 {
     IOMFBSwapIORequest *swap = at<IOMFBSwapIORequest *>(this, kCurrentSwap);
@@ -902,8 +969,20 @@ void XnuDisplay::program_hardware_gated()
             /* The family has waited for the producer fence. Copy while this
              * swap still owns the source. READY publishes separate storage,
              * so the compositor may reuse its IOSurface after swap_complete. */
-            if (!copySurface(surface) && (++fFixedSharedDrops == 1 || fFixedSharedDrops % 120 == 0))
-                IOLog("XnuDisplay: fixed shared desktop dropped %llu frames\n", fFixedSharedDrops);
+            fRetry.overlap = false;
+            if (!copySurface(surface)) {
+                if (fRetry.overlap) {
+                    fRetry.swap = swap;
+                    fRetry.surface = surface;
+                    fRetry.swapID = at<uint32_t>(swap, 980);
+                    fRetry.sid = ioSurfaceSurfaceID(surface);
+                    fRetry.since = mach_absolute_time();
+                    reportRetry("pending");
+                    return;
+                }
+                if (++fFixedSharedDrops == 1 || fFixedSharedDrops % 120 == 0)
+                    IOLog("XnuDisplay: fixed shared desktop dropped %llu frames\n", fFixedSharedDrops);
+            }
         } else {
             const bool borrowed = presentBorrowedSurface(surface);
             if (!borrowed)
@@ -1381,6 +1460,7 @@ bool XnuDisplay::copySharedBgra(const uint8_t *pixels, uint64_t stride, uint32_t
     const unsigned generation = __atomic_load_n(&control->publication_generation, __ATOMIC_ACQUIRE);
     if (!__atomic_load_n(&control->enabled, __ATOMIC_ACQUIRE) ||
         control->abi != YUDI_SCANOUT_ABI ||
+        (fRetry.swap && fRetry.generation != generation) ||
         generation != __atomic_load_n(&control->publication_generation, __ATOMIC_ACQUIRE))
         return false;
     uint64_t row = fVideo.v_width * 4, height = fVideo.v_height;
@@ -1425,17 +1505,51 @@ bool XnuDisplay::copySharedBgra(const uint8_t *pixels, uint64_t stride, uint32_t
                 return false;
             }
         }
-        __atomic_store_n(&slot.state, YUDI_SLOT_WRITING, __ATOMIC_RELAXED);
+        unsigned free = YUDI_SLOT_FREE;
+        if (!__atomic_compare_exchange_n(&slot.state, &free, YUDI_SLOT_WRITING, false,
+                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            continue;
+        const bool reuse = fFixedShared && generation && fPublishedBytes[i] == row * height &&
+                           __atomic_load_n(&slot.generation, __ATOMIC_RELAXED) == generation;
         auto *out = reinterpret_cast<uint8_t *>(fSharedMaps[i]->getVirtualAddress());
         // Sample identical RGB coordinates on both sides of the copy. The
         // slot fingerprint below remains the host publication contract.
         const uint64_t width = row / sizeof(uint32_t);
         uint32_t sourceBefore = 0, sourceAfter = 0;
         ScanoutReadSample *sample = nullptr;
-        uint32_t seedBefore = 0, seedAfter = 0;
+        uint32_t seedBefore = 0, seedAfter = 0, lockBefore = 0, lockAfter = 0;
         uint64_t copyBegin = 0, copyEnd = 0;
+        YudiScanoutFingerprint copySample = {};
+        auto overlap = [&](uint64_t wasted) {
+            // Keep an already valid same-generation allocation reusable.
+            // Every modified byte is clean and the next attempt compares
+            // actual bytes again. Never mark a cold slot valid on failure.
+            __atomic_store_n(&slot.state, YUDI_SLOT_FREE, __ATOMIC_RELEASE);
+            fRetry.generation = generation;
+            fRetry.overlap = true;
+            ++fRetry.conflicts;
+            fRetry.wasted += wasted;
+            IOLog("YUDI_SCANOUT_OVERLAP sid=%u lock=%u/%u seed=%u/%u t=%llu/%llu src=%08x/%08x fp=%08x published=0\n",
+                  sourceID, lockBefore, lockAfter, seedBefore, seedAfter, copyBegin, copyEnd,
+                  sourceBefore, sourceAfter, copySample.hash);
+            return false;
+        };
         if (auditSurface) {
+            // IOSurfaceLock(0) increments lockSeed before writing. Unlock
+            // increments unlockSeed only afterwards. Read-only locks do
+            // not exclude a concurrent writer. Require a closed interval
+            // on both sides of *every* copy, independently of log sampling.
+            copyBegin = mach_absolute_time();
             seedBefore = ioSurfaceUnlockSeed(auditSurface);
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            lockBefore = ioSurfaceLockSeed(auditSurface);
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            if (lockBefore != seedBefore) {
+                lockAfter = lockBefore;
+                seedAfter = seedBefore;
+                copyEnd = mach_absolute_time();
+                return overlap(0);
+            }
             if (yudi_scanout_sample_seed(seedBefore)) {
                 auto &first = fScanoutReadSamples[0];
                 auto &second = fScanoutReadSamples[1];
@@ -1448,49 +1562,91 @@ bool XnuDisplay::copySharedBgra(const uint8_t *pixels, uint64_t stride, uint32_t
                 if (sample->sid == sourceID && sample->seed == seedBefore)
                     sample = nullptr;
             }
-            if (sample) {
-                copyBegin = mach_absolute_time();
-                sourceBefore = yudi_scanout_fp(pixels, width, height, stride).hash;
-                __atomic_signal_fence(__ATOMIC_ACQ_REL);
-            }
-        }
-        if (stride == row)
-            memcpy(out, pixels, row * height);
-        else
-            for (uint64_t y = 0; y < height; ++y)
-                memcpy(out + y * row, pixels + y * stride, row);
-        YudiScanoutFingerprint copySample = {};
-        if (sample) {
+            sourceBefore = yudi_scanout_fp(pixels, width, height, stride).hash;
             __atomic_signal_fence(__ATOMIC_ACQ_REL);
-            sourceAfter = yudi_scanout_fp(pixels, width, height, stride).hash;
-            seedAfter = ioSurfaceUnlockSeed(auditSurface);
-            copyEnd = mach_absolute_time();
-            copySample = yudi_scanout_fp(out, width, height, row);
-            *sample = {sourceID, seedBefore, copyBegin};
         }
-        ++fSharedPixelCopies;
-        if (fSharedPixelCopies == 1 || fSharedPixelCopies % 120 == 0) {
-            IOLog("XnuDisplay: CPU pixel copies %llu direct selections %llu\n",
-                  fSharedPixelCopies + fBootPixelCopies, fDirectSelections);
-        }
-        slot.serial = nextDisplaySerial();
-        slot.fingerprint = yudi_scanout_fingerprint(out, row * height);
-        /* Publish the whole DMA-BUF to the point of coherency before the
-         * host verifies the pixels and hands the slot to KGSL. */
         uint64_t ctr;
         asm volatile("mrs %0, ctr_el0" : "=r"(ctr));
         const uintptr_t granule = 4u << ((ctr >> 16) & 15u);
-        const uintptr_t start = reinterpret_cast<uintptr_t>(out);
-        for (uintptr_t line = start & ~(granule - 1); line < start + row * height; line += granule)
-            asm volatile("dc cvac, %0" :: "r"(line) : "memory");
+        ScanoutWitness initial = {};
+        const auto written = updateScanoutBytes(out, pixels, row, stride, height, reuse, initial,
+            [granule](uint8_t *address, uint64_t bytes) {
+                const uintptr_t start = reinterpret_cast<uintptr_t>(address);
+                for (uintptr_t line = start & ~(granule - 1); line < start + bytes; line += granule)
+                    asm volatile("dc cvac, %0" :: "r"(line) : "memory");
+            });
         asm volatile("dsb sy" ::: "memory");
+        auto logRead = [&](uint32_t serial) {
+            IOLog("YUDI_SCANOUT_READ sid=%u seed=%u/%u serial=%llu t=%llu/%llu fp=%08x lit=%u w=%llu h=%llu pitch=%llu src=%08x/%08x\n",
+                  sourceID, seedBefore, seedAfter, static_cast<unsigned long long>(serial),
+                  copyBegin, copyEnd, copySample.hash, copySample.lit, width, height, stride, sourceBefore, sourceAfter);
+        };
+        if (auditSurface) {
+            const bool equal = scanoutBytesEqual(out, pixels, row, stride, height);
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            sourceAfter = yudi_scanout_fp(pixels, width, height, stride).hash;
+            copySample = yudi_scanout_fp(out, width, height, row);
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            seedAfter = ioSurfaceUnlockSeed(auditSurface);
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            lockAfter = ioSurfaceLockSeed(auditSurface);
+            copyEnd = mach_absolute_time();
+            if (!equal || lockAfter != lockBefore || seedAfter != seedBefore ||
+                sourceBefore != sourceAfter || sourceBefore != copySample.hash) {
+                const auto diff = scanoutMismatch(out, pixels, row, stride, height);
+                const bool slotOK = diff.slot.value() == initial.value();
+                const bool moved = diff.source.value() != initial.value() && diff.found;
+                IOLog("YUDI_SCANOUT_BYTES sid=%u x=%llu y=%llu channel=%u src=%08x slot=%08x first=%016llx after=%016llx readback=%016llx found=%u equal=%u published=0\n",
+                      sourceID, diff.x, diff.y, diff.channel, diff.sourcePixel, diff.slotPixel,
+                      initial.value(), diff.source.value(), diff.slot.value(), unsigned(diff.found), unsigned(equal));
+                // A slot that failed to retain its actual first write is a
+                // hard failure even if the source also moved in the meantime.
+                if (slotOK && lockAfter != lockBefore)
+                    return overlap(written);
+                const bool early = equal && !diff.found && sourceBefore != sourceAfter &&
+                                   copySample.hash == sourceAfter;
+                if (slotOK && seedAfter == seedBefore && (moved || early)) {
+                    IOLog("YUDI_SCANOUT_MOVED sid=%u seed=%u/%u lock=%u/%u t=%llu/%llu src=%08x/%08x fp=%08x equal=%u published=0\n",
+                          sourceID, seedBefore, seedAfter, lockBefore, lockAfter, copyBegin, copyEnd,
+                          sourceBefore, sourceAfter, copySample.hash, unsigned(equal));
+                    return overlap(written);
+                }
+                // Never retry or publish unexplained differences. A digest
+                // can explain a conflict but can never authorize READY.
+                fPublishedBytes[i] = 0;
+                __atomic_store_n(&slot.state, YUDI_SLOT_FREE, __ATOMIC_RELEASE);
+                IOLog("YUDI_SCANOUT_REJECT sid=%u lock=%u/%u published=0 equal=%u\n",
+                      sourceID, lockBefore, lockAfter, unsigned(equal));
+                logRead(0);
+                return false;
+            }
+        }
+        if (!__atomic_load_n(&control->enabled, __ATOMIC_ACQUIRE) ||
+            generation != __atomic_load_n(&control->publication_generation, __ATOMIC_ACQUIRE)) {
+            fPublishedBytes[i] = 0;
+            __atomic_store_n(&slot.state, YUDI_SLOT_FREE, __ATOMIC_RELEASE);
+            return false;
+        }
+        slot.serial = nextDisplaySerial();
+        slot.fingerprint = yudi_scanout_fingerprint(out, row * height);
+        fPublishedBytes[i] = row * height;
         if (generation)
             __atomic_store_n(&slot.generation, generation, __ATOMIC_RELAXED);
         __atomic_store_n(&slot.state, YUDI_SLOT_READY, __ATOMIC_RELEASE);
-        if (sample) {
-            IOLog("YUDI_SCANOUT_READ sid=%u seed=%u/%u serial=%llu t=%llu/%llu fp=%08x lit=%u w=%llu h=%llu pitch=%llu src=%08x/%08x\n",
-                  sourceID, seedBefore, seedAfter, static_cast<unsigned long long>(slot.serial),
-                  copyBegin, copyEnd, copySample.hash, copySample.lit, width, height, stride, sourceBefore, sourceAfter);
+        fSharedPixelCopies += written != 0;
+        fSharedWritten += written;
+        fSharedReused += row * height - written;
+        fSharedPartial += written && written < row * height;
+        if (++fSharedFrames == 1 || fSharedFrames % 120 == 0) {
+            IOLog("XnuDisplay: CPU pixel copies %llu direct selections %llu\n",
+                  fSharedPixelCopies + fBootPixelCopies, fDirectSelections);
+            IOLog("YUDI_SCANOUT_DELTA frames=%llu partial=%llu unchanged=%llu written=%llu reused=%llu\n",
+                  fSharedFrames, fSharedPartial, fSharedFrames - fSharedPixelCopies, fSharedWritten, fSharedReused);
+        }
+        if (sample || fRetry.swap) {
+            if (sample)
+                *sample = {sourceID, seedBefore, copyBegin};
+            logRead(slot.serial);
         }
         if (!fSharedReported) {
             fSharedReported = true;
@@ -1522,7 +1678,7 @@ bool XnuDisplay::copySurface(IOSurface *surface, bool refresh)
     // xnulinux: WindowServer's framebuffers are '&BGA' (Apple's lossless-compressed 32-bit BGRA). The CPU Metal device never
     // compresses: the linear backing holds plain BGRA rows (the surface's own row bytes are those of the compressed layout, which
     // is why the surface-level and plane rows can both under-report the stride; the uncompressed rows are width * 4).
-    const IOSurface *auditSurface = fFixedShared && format == kFormatLosslessBGRA ? surface : nullptr;
+    const IOSurface *auditSurface = fFixedShared ? surface : nullptr;
     if (format == kFormatLosslessBGRA) {
         uint32_t planes = ioSurfacePlaneCount(surface);
         uint64_t planeRow = planes >= 1 ? ioSurfacePlaneBytesPerRow(surface, 0) : 0;

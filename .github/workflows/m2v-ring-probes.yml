@@ -22,10 +22,19 @@ jobs:
           tar -czf ../guest-arm64e.tar.gz libxnu_m2v_remote.dylib \
             surface-remote release-remote SHA256SUMS SOURCE-REVISION \
             cli/surface-remote cli/release-remote cli/SHA256SUMS
+      - name: Build the experimental Metal bundle and two-process IOSurface probe
+        run: |
+          bash "$PROBE/build-metal-guest.sh" metal
+          cd metal
+          shasum -a 256 -c SHA256SUMS
+          git rev-parse HEAD > SOURCE-REVISION
+          tar -czf ../metal-arm64e.tar.gz XnuCpuMetal-arm64e.bundle.tar.gz cli/metal-surface SHA256SUMS SOURCE-REVISION
       - uses: actions/upload-artifact@v4
         with:
           name: m2v-ring-guest-arm64e
-          path: guest-arm64e.tar.gz
+          path: |
+            guest-arm64e.tar.gz
+            metal-arm64e.tar.gz
           if-no-files-found: error
   host:
     runs-on: ubuntu-24.04-arm
@@ -39,8 +48,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential binutils libvulkan1 mesa-vulkan-drivers
           rustup toolchain install nightly-2026-11-24 --profile minimal
-          bash "$PROBE/build-host.sh" "$RUNNER_TEMP/host"
-          bash "$PROBE/build-ring-host.sh" out "$RUNNER_TEMP/host/target/debug" --model
+          YUDI_HOST_PROFILE=release bash "$PROBE/build-host.sh" "$RUNNER_TEMP/host"
+          bash "$PROBE/build-ring-host.sh" out "$RUNNER_TEMP/host/target/release" --model
           python3 "$PROBE/check-abi.py" out
       - name: Exercise the mapping lifecycle and real M2V over the ring
         run: |
@@ -48,7 +57,10 @@ jobs:
           icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
           test -f "${icds[0]}"
           out/check-ring
+          timeout 60 python3 "$PROBE/check-map-scatter.py" out
           python3 "$PROBE/check-shared.py" out "${icds[0]}" --ring > out/model.jsonl
+          timeout 60 python3 "$PROBE/check-ring-queries.py" out "${icds[0]}"
+          timeout 90 python3 "$PROBE/check-ring-multi.py" out "${icds[0]}"
           timeout 60 python3 "$PROBE/check-ring-loss.py" out "${icds[0]}"
       - name: Package only the Linux endpoint and M2V library
         run: |

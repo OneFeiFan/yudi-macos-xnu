@@ -126,6 +126,10 @@ pub(crate) struct Lineage {
     /// The generation that serves, or that a recovery makes: a generation handle of an earlier
     /// one goes to the line for its calls ([`Device::current`]).
     current: AtomicU64,
+    // Optional host ring destination. Never read state back from guest memory.
+    // Only registration, loss and unregister need this lock.
+    #[cfg(target_os = "linux")]
+    recovery_mirror: Mutex<usize>,
     /// The line's `VkDevice`s alive (`WorkCounts::vk_devices_live`).
     live: AtomicU64,
     /// The line's `VkDevice`s made, the first among them (`WorkCounts::vk_devices_made`).
@@ -145,6 +149,19 @@ impl Lineage {
     /// its own generation against it is the one load a call pays where nothing was lost.
     pub(crate) fn current(&self) -> u64 {
         self.current.load(Ordering::Relaxed)
+    }
+
+    fn advance(&self, next: u64) {
+        #[cfg(target_os = "linux")]
+        let mirror = lock(&self.recovery_mirror);
+        // Publish before a new generation can be observed or made. Holding
+        // the lock through both stores also serializes initial registration.
+        #[cfg(target_os = "linux")]
+        if *mirror != 0 {
+            // SAFETY: set_recovery_mirror retains the slot until synchronous detach.
+            unsafe { (&*(*mirror as *const AtomicU64)).store(next, Ordering::Release) };
+        }
+        self.current.store(next, Ordering::Release);
     }
 
     /// A `VkDevice` of the line was made: its generation's number.
@@ -334,7 +351,7 @@ impl Line {
         *state = match self.recovers() {
             true => {
                 // Past the lost one: its handles go to the line, which recovers.
-                (self.lineage.current).store(lost.generation + 1, Ordering::Release);
+                self.lineage.advance(lost.generation + 1);
                 State::Lost {
                     lost: serving,
                     claimed: false,
@@ -710,6 +727,33 @@ impl Device {
     /// Reading it does not start recovery or wait for it to complete.
     pub fn recovery_generation(&self) -> u64 {
         self.line().lineage.current()
+    }
+
+    /// Publish the current recovery generation to one shared host ring slot.
+    /// A second registration fails without touching either slot. A null
+    /// pointer detaches synchronously and invalidates the original slot.
+    ///
+    /// # Safety
+    /// A registered slot must remain mapped for atomic accesses until detach
+    /// returns. Its owner must detach before dropping the device or ring.
+    #[cfg(target_os = "linux")]
+    pub unsafe fn set_recovery_mirror(&self, slot: *mut AtomicU64) -> bool {
+        let lineage = &self.line().lineage;
+        let mut mirror = lock(&lineage.recovery_mirror);
+        if slot.is_null() {
+            if *mirror != 0 {
+                // SAFETY: the owner keeps the slot alive through this call.
+                unsafe { (&*(*mirror as *const AtomicU64)).store(u64::MAX, Ordering::Release) };
+            }
+        } else {
+            if *mirror != 0 || !slot.is_aligned() {
+                return false;
+            }
+            // SAFETY: the caller supplied a live, aligned atomic destination.
+            unsafe { (&*slot).store(lineage.current(), Ordering::Release) };
+        }
+        *mirror = slot as usize;
+        true
     }
 
     /// No Metal counterpart: run the device's recovery from the loss of its `VkDevice` with no

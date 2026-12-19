@@ -1,11 +1,29 @@
 # yudi 宿主渲染实验
 
-**实机离屏用例已通过，桌面尚未接入。** v4 给单个测试进程提供独立的 XnuDrm 入口。正式 Metal 插件、桌面启动配置和共享单拷贝上屏路径保持原样。现有桌面还在使用原来的渲染链路。
+**桌面实验版 A5 已完成组合验收。** 常规安装仍走原路径。这里记录的是同一套访客插件、宿主和 XnuDisplay 在 yudi 测试盘上的结果。请配套构建，单独更换一端不能复现本次验收。
+
+## 2026-12-19 · A5 集成版
+
+- 命令在共享环内直接编码，宿主就地读取满足条件的参数。跨界或需要保留地址的内容仍用副本。
+- 宿主经原回执通道主动报告调度和完成。仍保留显式等待。控制环使用已支持的系统堆散页映射，只供两端 CPU 使用。
+- [XnuDisplay](../../kexts/XnuDisplay/XnuDisplay.cpp) 按 64 字节更新有变化的显示槽内容，交付前核对完整可见区域。源在读取中变化时，沿原刷新路径重取同一交换请求。[更新与校验](../../kexts/XnuDisplay/ScanoutUpdate.h)不替代共享上屏所需的一次 GPU 复制。
+
+两个进程通过同一张 IOSurface 观察到新像素和更新版本。[映射检查器](map-check.awk)仅用于这项最小用例的独立宿主日志。显示更新用例可在仓库根目录执行 `python3 -B -m unittest discover -s tests -p test_scanout_delta.py`。
+
+| yudi 实机，负载 150 | Safari 240 秒 | 解锁后 Safari 90 秒 |
+| --- | ---: | ---: |
+| 页面帧 / WebGL 帧 | 1084 / 621 | 490 / 325 |
+| 4K Main10 观测到的 x420 帧 | 439 | 446 |
+| 每秒显示新帧 | 7.217 | 10.367 |
+| P95 帧间隔（毫秒） | 228.0 | 224.6 |
+
+正式记录为 `combo-ring-1219a5d`。前段包括两轮缩放、最小化和恢复。两段各播放一次 22 秒视频，中间经过动态锁屏、静置、唤醒和解锁。采集期间 4251 个新帧均为共享单拷贝。四次普通超时均恢复。与 B1 相比未观察到稳定提速，压力页首次切换多层合成仍有约三秒的长帧。
+
 
 ## v4 直接通信
 
 ```text
-访客测试程序 → M2V 客户端 ⇄ 双向共享环 ⇄ 宿主 M2V → Vulkan 驱动
+Metal → XnuCpuMetal → M2V 客户端 ⇄ 共享环 ⇄ 宿主 M2V → Vulkan / Turnip → KGSL / Adreno
                          ↑
         XnuDrm MAP / UNMAP 管理共享页
 ```
@@ -14,7 +32,14 @@
 
 访客用 [IOKit](xnu-view.c) 打开一个 XnuDrm 连接。Linux [宿主服务](hostcall.c) 负责 OPEN、MAP、UNMAP 和 CLOSE，不接受 VirtGPU 的 ioctl，也不调用 VirGLRenderer。首次映射成功后，渲染子进程直接读取命令环。每个新缓冲绑定时，宿主通过本地套接字向该子进程交付一次 DMA-BUF 引用。这个套接字不传渲染命令、像素或完成回执。这样即使渲染子进程崩溃，宿主仍持有访客正在访问的页。此保护不涵盖宿主服务自身崩溃。
 
-**仅适用于独立最小用例。** `xm2v-hostcall` 需要独占 `/dev/xnu-hostcall`。不能与 `vgpu_daemon` 同时读取，也不能直接替换桌面启动器里的服务。只支持一个可信测试客户端，每个进程退出后会话结束。宿主控制设备意外失联且仍有活动映射时，服务保留映射等待访客停止。不要在访客仍持有页面时强行结束宿主服务。
+**独占设备。** `xm2v-hostcall` 需要独占 `/dev/xnu-hostcall`，不能与 `vgpu_daemon` 同时读取。默认只处理一个会话。桌面使用 `YUDI_M2V_MULTI=1`，每个会话有独立的命令环、对象表和渲染进程。用套件的 GNU/Linux 加载器时，同时设置 `YUDI_M2V_LD` 和 `YUDI_M2V_LIB`，子进程会继承加载器和库目录。宿主控制设备意外失联且仍有活动映射时，服务保留映射等待访客停止。不要在访客仍持有页面时强行结束宿主服务。
+
+### 设备查询与并行等待
+
+- 设备打开成功时，宿主在共享环已有的 16 KiB 控制页中发布名称、缓冲上限、视口数和线程组上限。设备族和纹理采样能力按精确参数记住首次有效答复。
+- 恢复代次可以随时变化。Linux 宿主在代次推进时更新环内原子值，断开后失效。没有相应接口的宿主库继续逐次查询。旧版没有发布控制页标志时沿用原协议。
+- 每个会话独立解码，提交、对象 ID 和资源释放仍有序。调度、完成和共享事件的等待可并行。忙时允许新建线程，空闲时每会话最多保留两个等待线程，超过两秒回收。
+- 开启 `YUDI_M2V_TRACE=1` 后，按 PID 读取 `m2v_query`、`m2v_workers` 的累计差值。`requests` 是需要回执的命令数，`local` 是本地直接回答次数，`wait_us` 是配置采样后由客户端记录的请求到收到回执时间，含排队时间。并发等待可重叠，不能用累计等待量代替帧时间。
 
 ### 构建与离线检查
 
@@ -31,6 +56,8 @@ bash "$r/build-ring-host.sh" "$work/ring" "$work/host/target/debug" --model
 python3 "$r/check-abi.py" "$work/ring"
 "$work/ring/check-ring"
 python3 "$r/check-shared.py" "$work/ring" "$icd" --ring
+python3 "$r/check-ring-multi.py" "$work/ring" "$icd"
+python3 "$r/check-ring-queries.py" "$work/ring" "$icd"
 timeout 60 python3 "$r/check-ring-loss.py" "$work/ring" "$icd"
 ```
 
@@ -82,7 +109,11 @@ YUDI_M2V_TRACE=1 ./surface-remote - - -; echo XR_DONE_settled1=$?
 python3 "$r/check-ring-device.py" "$capture" surface2 release1 --settled settled1
 ```
 
-**仍待验证**。当前只接受一个测试客户端。要接桌面，先让不同进程独立持有各自的连接和对象，在跨进程 IOSurface 上证明完成通知、新像素、版本和最后释放的顺序。再以完整组合负载验收共享单拷贝上屏、稳定性和帧间隔。
+### 桌面实验与跨进程验证
+
+macOS 构建机执行 `bash "$r/build-metal-guest.sh" "$work/metal"`。脚本使用相同的插件和通信对象生成 bundle 与独立 CLI。前者供匹配的测试盘桌面使用，后者用于分开验证跨进程传递。在配套的测试访客和多会话宿主上，执行 `./cli/metal-surface --linked`。CLI 直接链接插件实现，桌面是否加载已安装的 bundle 需另查。
+
+写入进程交替清屏两次。读取进程在收到完成通知后，分别用 CPU 和 GPU 读回 67 × 41 像素，逐行校验 320 字节行距中的填充区。通过条件包括两次版本推进、读回不改变版本、两进程正常结束和映射释放。输出端的共享单拷贝只描述上屏方式。普通 BGRA 在 IOSurface 与共享缓冲间仍需同步有效像素。
 
 ## v2 和 v3 对照
 
@@ -127,12 +158,15 @@ M2V 内部仍可能复制纹理。仅在离线实验中等能力检测完成，�
 
 ### Linux ARM64 构建
 
-在上述环境另安装相同 nightly 的 rust-src、aarch64-linux-gnu-gcc 和交叉 libc 开发文件。
+在上述环境另安装相同 nightly 的 rust-src、aarch64-linux-gnu-gcc 和交叉 libc 开发文件。ARM64 宿主默认使用 Cargo release，保留采样需要的符号和行号。设备部署只从本轮的 release 目录取库，避免混入旧的 debug 产物。
 
 ```sh
 YUDI_HOST_TARGET=aarch64-unknown-linux-gnu bash "$r/build-host.sh" "$work/arm"
-CC=aarch64-linux-gnu-gcc bash "$r/build.sh" "$work/pair-arm" "$work/arm/target/aarch64-unknown-linux-gnu/debug"
+CC=aarch64-linux-gnu-gcc bash "$r/build.sh" "$work/pair-arm" "$work/arm/target/aarch64-unknown-linux-gnu/release"
 python3 "$r/check-abi.py" "$work/pair-arm" --symbols-only
+# 桌面共享环宿主
+CC=aarch64-linux-gnu-gcc bash "$r/build-ring-host.sh" "$work/ring-arm" "$work/arm/target/aarch64-unknown-linux-gnu/release"
+sha256sum "$work/ring-arm/"{libxnu_m2v.so,xm2v-hostcall}
 ```
 
 客户端、宿主库、服务端和用例已交叉链接，179 项接口符号核对通过。该构建使用 GNU/Linux ABI，未在 ARM64 上运行。
@@ -154,14 +188,18 @@ CARGO_TARGET_DIR="$work/host/target" CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL
   --lib yudi_dma16::dma16_chunks
 
 # 使用上文交叉构建的宿主库
-CC=aarch64-linux-gnu-gcc YUDI_TEST_XNU=1 bash "$r/build.sh" "$work/map-arm" "$work/arm/target/aarch64-unknown-linux-gnu/debug"
+CC=aarch64-linux-gnu-gcc YUDI_TEST_XNU=1 bash "$r/build.sh" "$work/map-arm" "$work/arm/target/aarch64-unknown-linux-gnu/release"
 python3 "$r/check-abi.py" "$work/map-arm" --symbols-only
 ```
 
 **映射与回收**
 
-1. 访客 [xnu-view.c](xnu-view.c) 沿用 [XnuDrm](../../kexts/XnuDrm/XnuDrm.cpp) 的选择器 1 和 2。MAP 对普通共享缓冲申请整组 16 KiB 页，低 32 位为零的请求标记会被旧宿主视为无效句柄。超过 64 MiB、指定特殊存储选项或要求专门页对齐的缓冲仍走原路径。MAP 或绑定失败直接返回失败。
-2. Linux 端 [xnu-map.c](xnu-map.c) 从 yudi DMA16 普通堆分配，校验每组四页并按实际顺序合并相邻区间。映射过程不需要 VirGL 导出，也不等待 GPU。每个活动映射只给本会话绑定一次，M2V 命令携带映射编号和逻辑长度。这比 v2 的单次授权多一次 MAP 往返，释放还需要 UNMAP。
+开启 `YUDI_M2V_TRACE` 后，宿主为每笔已回复的 MAP 记录 `m2v_map`。用 `client` 和 `token` 关联绑定、UNMAP 与会话结束。只有 `heap=system alias=1` 才能证明系统堆返回了需要别名的物理段。还需核对后续绑定、实际像素与释放。系统堆占用不在 DMA16 视频池计数中，按 DMA-BUF inode 跨进程去重。
+
+运行 `python3 check-map-scatter.py <模型构建目录>` 验证四个分散页和 27,672,576 字节的最坏布局。模型使用合成物理地址，实机还须核对映射与 GPU 导入记录。
+
+1. 访客 [xnu-view.c](xnu-view.c) 沿用 [XnuDrm](../../kexts/XnuDrm/XnuDrm.cpp) 的选择器 1 和 2。MAP 按 16 KiB 对齐普通共享缓冲的总长度，低 32 位为零的请求标记会被旧宿主视为无效句柄。超过 64 MiB、指定特殊存储选项或要求专门页对齐的缓冲仍走原路径。MAP 或绑定失败直接返回失败。
+2. Linux 端 [xnu-map.c](xnu-map.c) 在 OPEN 确认 `XNUDRM_OPEN_ALIAS_16K` 后，普通缓冲优先从 `/dev/dma_heap/system` 分配，逐个检查 4 KiB 物理页，只合并顺序相邻的区间。XnuDrm 为不能直接按 16 KiB 映射的区间建立别名。控制环也复用上述系统堆映射，供两端 CPU 读写。宿主日志用 role=control 和 role=data 区分用途，控制环不导入 GPU。系统堆无法打开时仍使用 DMA16，单笔分配失败直接报错。映射过程不需要 VirGL 导出，也不等待 GPU。每个活动映射只给本会话绑定一次，M2V 命令携带映射编号和逻辑长度。这比 v2 的单次授权多一次 MAP 往返，释放还需要 UNMAP。
 3. [host_dma.rs](host_dma.rs) 给 M2V 提供同一块内存的 DMA-BUF 来源。M2V 可先尝试按指针导入。文件范围受分配大小限制，独占导入只接受完整文件。实际结果看 `host_backing`，纹理内部复制另看 `placement`。
 4. 访客解除映射与 M2V 最后一次释放分别归还一份引用。两份都归还才释放宿主内存。关闭会话前必须先撤销访客映射并停止该会话的命令处理，迟到的 GPU 回调只操作自己持有的缓冲。
 
@@ -172,10 +210,8 @@ python3 "$r/check-abi.py" "$work/map-arm" --symbols-only
 - 67 × 41 BGRA 两帧共检查 5,494 个像素，行距 320，填充和尾部未变。两次内部纹理回写仍存在。普通缓冲提前释放用例也通过。共 3 次映射，访客和宿主各释放 3 次。传输层的页哈希扫描、差分上传和返回均为 0。两块 4 KiB 缓冲各占用一组 16 KiB，未验证实际内存收益。
 - 另有 10 次模拟分配全部回收，覆盖错误会话、过期编号、页组异常、两种释放顺序、关闭后回调和失败清理。见[本轮数据](../../../../manifests/host-m2v-map-20261218.json)。
 
-### 下次继续
+### 早期离线模型的范围
 
-从 `codex/host-m2v-port-1217` 接手。先用真实 arm64e 测试程序与 ARM64 宿主独立验证 v4。核对 OPEN、共享环、普通映射、实际导入方式、两帧像素和两种释放顺序。当前还无法让整个桌面直接使用这条路径。接入 XnuCpuMetal 前要处理多客户端归属、IOSurface 锁与更新代次、最后读者释放和显示桥。保留 66f8200 实机对照，加载新产物并全程采集首故障后，按项目约定执行组合验收。
+以上离线检查只覆盖模型和独立探针。依赖访客地址、回调和外部存储的接口仍有各自的适用条件。A5 的桌面和跨进程实测范围见文首。
 
-- `local_context.inc` 对依赖访客地址和回调的接口明确拒绝并释放上下文。当前只接受普通缓冲和显式等待。六个上下文入口的拒绝处理已验证，不能据此宣称支持 IOSurface 导入、异步完成回调或故障后的外部存储保留。
 - 只允许同一构建的可信测试进程使用此协议。上游对象编号会复用，服务端没有完整的对象类型和代次检查。上游对完成时读回的缓冲数也有上限。禁止把它用作对外服务。
-- 尚未连接 macOS XnuCpuMetal、Android 宿主、Turnip / KGSL 或显示桥。三项独立的 scanout 导出也不在本轮 179 项接口范围内。没有新的平板性能或稳定性结论。

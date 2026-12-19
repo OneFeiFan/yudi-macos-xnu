@@ -24,6 +24,8 @@ def check(out, icd):
     opened = bind("device_open", ptr, c.c_char_p, c.c_char_p, c.c_char_p)
     allocate = bind("buffer_new", ptr, ptr, c.c_uint64, c.c_uint64, ptr)
     mapped = bind("buffer_contents", ptr, ptr)
+    address = bind("buffer_gpu_address", c.c_uint64, ptr)
+    generation = bind("device_recovery_generation", c.c_uint64, ptr)
     release = bind("buffer_release", None, ptr)
     close = bind("device_release", None, ptr)
     name = bind("device_name", c.c_size_t, ptr, ptr, c.c_size_t)
@@ -62,8 +64,12 @@ def check(out, icd):
                 os.close(fd)
             reply = c.create_string_buffer(512)
             start = time.monotonic()
-            if name(dev, reply, len(reply)) or time.monotonic() - start > 3:
+            # The first address request must cross the ring. Name and
+            # recovery generation normally do not need a host round trip.
+            if address(buf) or time.monotonic() - start > 3:
                 raise RuntimeError("renderer loss did not wake a pending query")
+            if name(dev, reply, len(reply)) or generation(dev) != 2**64 - 1:
+                raise RuntimeError("stale device metadata after peer loss")
             if slots() != 2 or (page[0], page[-1]) != (17, 193):
                 raise RuntimeError("guest pages recycled before unmap")
             release(buf)

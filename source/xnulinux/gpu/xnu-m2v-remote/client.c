@@ -49,13 +49,18 @@ struct xh {
     // a command buffer
     struct xh **ref; uint8_t *refw; uint32_t nref, capref;
     bool committed, final, asked, uses_shared, retired; uint32_t status; char *err;
+#ifdef XR_RING
+    // A private guest subscription. No guest function or address is sent.
+    void (*enqueue)(void *, uint32_t);
+    void *context;
+#endif
 };
 
 static pthread_mutex_t xr_mu = PTHREAD_MUTEX_INITIALIZER;	// the stream out, the handles
 #ifdef XR_RING
 static struct xr_view command_view;
 static pthread_t reader_thread, flusher_thread;
-static bool has_reader, has_flusher;
+static bool has_reader, has_flusher, xr_push_capable;
 static bool xr_connected(void) { return command_view.base != NULL; }
 static void xr_disconnect(void) { xr_ring_stop(command_view.base); }
 #else
@@ -75,7 +80,8 @@ static unsigned xr_retiring, xr_deferred;
 static unsigned long xr_page_bytes_in, xr_shared_grants;
 unsigned long xm2v_remote_answers, xm2v_remote_bytes_out, xm2v_remote_bytes_in, xm2v_remote_buffer_bytes, xm2v_remote_hashed;
 
-struct waiter { int backing; bool expects_fd, retire; uint64_t req; uint8_t *data; uint64_t len; bool done; pthread_cond_t cv; struct waiter *next; uint64_t status_of, status_serial; };	// status_of: nobody waits, the answer is the status of the command buffer with that id and serial
+enum reply_kind { XR_NORMAL, XR_SCHEDULE, XR_TERMINAL };
+struct waiter { enum reply_kind push; uint64_t started; uint32_t sample_op; int backing; bool expects_fd, retire; uint64_t req; uint8_t *data; uint64_t len; bool done; pthread_cond_t cv; struct waiter *next; uint64_t status_of, status_serial; };	// status_of: nobody waits, the answer is the status of the command buffer with that id and serial
 static pthread_mutex_t rp_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct waiter *rp_waiters;
 // Only the existing flusher takes xr_mu for asynchronous replies. The sole
@@ -116,7 +122,73 @@ static void xr_write(const void *p, size_t n) {
     }
 #endif
 }
-static void xr_flush(void) { if (xr_outn) { xr_write(xr_out, xr_outn); xr_outn = 0; } }
+#ifdef XR_RING
+// xr_mu protects the entire unpublished batch. [0, staged) is already in
+// the ring, [staged, xr_outn) is in xr_out at the same logical offsets.
+// Never wait for space here: the reader cannot see this batch until flush.
+static struct {
+    uint64_t pos;
+    size_t room, staged, direct;
+} xr_batch;
+static uint64_t xr_direct_tx;
+
+static void xr_stage_tail(struct xr_ring *r) {
+    size_t n = xr_outn - xr_batch.staged;
+    if (!n) return;
+    size_t off = (xr_batch.pos + xr_batch.staged) & (XR_CHANNEL - 1);
+    size_t first = n < XR_CHANNEL - off ? n : XR_CHANNEL - off;
+    memcpy(r->bytes[0] + off, xr_out + xr_batch.staged, first);
+    if (first != n) memcpy(r->bytes[0], xr_out + xr_batch.staged + first, n - first);
+    xr_batch.staged = xr_outn;
+}
+
+static uint8_t *xr_reserve(uint32_t op) {
+    size_t payload = xr_fixed_bytes(op);
+    if (!payload || xr_dead) return NULL;
+    struct xr_ring *r = command_view.base;
+    size_t n = sizeof(struct xr_hdr) + payload;
+    if (!xr_batch.staged) {
+        xr_batch.pos = atomic_load_explicit(&r->lane[0].producer, memory_order_relaxed);
+        xr_batch.room = xr_ring_available(r, &r->lane[0], xr_batch.pos, true, false);
+    }
+    size_t off = (xr_batch.pos + xr_outn) & (XR_CHANNEL - 1);
+    if (xr_outn + n > xr_batch.room || off + n > XR_CHANNEL) return NULL;
+    // Copy any intervening private records once, without publishing them.
+    xr_stage_tail(r);
+    xr_batch.staged += n;
+    xr_batch.direct += n;
+    return r->bytes[0] + off;
+}
+#endif
+
+static void xr_flush(void) {
+    if (!xr_outn) return;
+    size_t sent = 0;
+#ifdef XR_RING
+    if (xr_batch.staged && !xr_dead) {
+        struct xr_ring *r = command_view.base;
+        struct xr_lane *lane = &r->lane[0];
+        size_t room = xr_ring_available(r, lane, xr_batch.pos, true, false);
+        if (room < xr_batch.staged || atomic_load_explicit(&lane->producer, memory_order_relaxed) != xr_batch.pos) {
+            errno = EPIPE;
+            xr_die("ring publish");
+        } else {
+            if (xr_outn <= room) xr_stage_tail(r);
+            sent = xr_batch.staged;
+            xr_direct_tx += xr_batch.direct;
+            if (atomic_load_explicit(&r->facts.tag, memory_order_acquire) == XR_FACTS_V1 && r->facts.trace)
+                atomic_store_explicit(&r->direct_tx, xr_direct_tx, memory_order_relaxed);
+            atomic_store_explicit(&lane->producer, xr_batch.pos + sent, memory_order_release);
+            xm2v_remote_bytes_out += sent;
+        }
+    }
+    xr_batch.staged = xr_batch.direct = 0;
+#endif
+    // A private suffix may exceed the channel. Publish the prefix before
+    // the first potentially blocking write, even for a completely full ring.
+    if (sent < xr_outn) xr_write(xr_out + sent, xr_outn - sent);
+    xr_outn = 0;
+}
 static void xr_lock(void) { pthread_mutex_lock(&xr_mu); }
 static void xr_unlock(void) { pthread_mutex_unlock(&xr_mu); }
 #define XID(p) ((p) ? ((const struct xh *)(p))->id : 0)
@@ -154,7 +226,51 @@ static void xr_free(struct xh *h) {
 }
 static void xr_retain(struct xh *b) { if (b) ++b->owners; }
 
+#ifdef XR_RING
+_Static_assert((unsigned)OP_COUNT <= XR_QUERY_SLOTS, "query slots");
+// Read the immutable properties published with OPEN. Never infer the active
+// recovery generation from a previous RPC, including after connection loss.
+static struct xr_facts *xr_device_facts(const Xm2vDevice *dev) {
+    struct xr_ring *r = command_view.base;
+    if (!r || !dev || xr_dead || XID(dev) != 1 || !xr_ring_valid(r, command_view.token))
+        return NULL;
+    return atomic_load_explicit(&r->facts.tag, memory_order_acquire) == XR_FACTS_V1 ? &r->facts : NULL;
+}
+static void xr_hit(struct xr_facts *f, uint32_t op) {
+    if (f->trace) atomic_fetch_add_explicit(&f->queries[op].local, 1, memory_order_relaxed);
+}
+static uint64_t xr_clock_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
+// Exact keys, scoped to the single device. Only cache valid boolean replies.
+struct xr_cap { uint32_t op; uint64_t key; bool value; };
+static struct xr_cap xr_caps[32];
+static unsigned xr_cap_count;
+static bool xr_cap_lookup(uint32_t op, uint64_t key, bool *v) {
+    for (unsigned i = 0; i < xr_cap_count; ++i)
+        if (xr_caps[i].op == op && xr_caps[i].key == key) { *v = xr_caps[i].value; return true; }
+    return false;
+}
+static bool xr_cap_reply(uint64_t req, uint32_t op, uint64_t key);
+#endif
+
 static uint8_t *xr_begin(uint32_t op, uint64_t req) {
+#ifdef XR_RING
+    if (req && op < OP_COUNT && command_view.base) {
+        struct xr_facts *f = &((struct xr_ring *)command_view.base)->facts;
+        if (atomic_load_explicit(&f->tag, memory_order_acquire) == XR_FACTS_V1 && f->trace) {
+            // The waiter is registered under xr_mu before the record can be sent.
+            pthread_mutex_lock(&rp_mu);
+            if (rp_waiters && rp_waiters->req == req) {
+                rp_waiters->sample_op = op;
+                rp_waiters->started = xr_clock_us();
+            }
+            pthread_mutex_unlock(&rp_mu);
+        }
+    }
+#endif
     if (xr_outn + XR_ROOM > XR_OUT) xr_flush();
     if (!xr_outn) {
         pthread_mutex_lock(&rp_mu);
@@ -162,7 +278,11 @@ static uint8_t *xr_begin(uint32_t op, uint64_t req) {
         pthread_cond_signal(&xr_pending);
         pthread_mutex_unlock(&rp_mu);
     }
-    xr_msg = xr_out + xr_outn;
+#ifdef XR_RING
+    xr_msg = xr_reserve(op);
+    if (!xr_msg)
+#endif
+        xr_msg = xr_out + xr_outn;
     struct xr_hdr h = { op, 0, 0, req };
     memcpy(xr_msg, &h, sizeof h);
     return xr_msg + sizeof h;
@@ -180,6 +300,14 @@ static uint8_t *xr_str(uint8_t *m, const char *s) {
 static void xr_end_raw(uint8_t *m, const void *raw, uint64_t n) {	// the message ends with n bytes from elsewhere
     uint64_t len = (uint64_t)(m - xr_msg) - sizeof(struct xr_hdr) + n;
     memcpy(xr_msg + 8, &len, 8);
+#ifdef XR_RING
+    if (xr_batch.staged > xr_outn) {
+        // Only generated fixed-width records can reserve the ring.
+        if (n || (size_t)(m - xr_msg) != xr_batch.staged - xr_outn) abort();
+        xr_outn = xr_batch.staged;
+        return;
+    }
+#endif
     xr_outn = m - xr_out;
     if (!n) return;
     if (n <= 4096 && xr_outn + n <= XR_OUT) { memcpy(xr_out + xr_outn, raw, n); xr_outn += n; return; }
@@ -217,6 +345,23 @@ static uint8_t *xr_collect(uint64_t req, uint64_t *len, int *backing) {
 static uint8_t *xr_wait(uint64_t req, uint64_t *len) {
     return xr_collect(req, len, NULL);
 }
+#ifdef XR_RING
+static bool xr_cap_reply(uint64_t req, uint32_t op, uint64_t key) {
+    uint64_t len, result = 0;
+    uint8_t *d = xr_wait(req, &len);
+    if (d && len == sizeof result) {
+        memcpy(&result, d, sizeof result);
+        xr_lock();
+        bool known;
+        if (result <= 1 && !xr_dead && xr_cap_count < sizeof xr_caps / sizeof *xr_caps &&
+            !xr_cap_lookup(op, key, &known))
+            xr_caps[xr_cap_count++] = (struct xr_cap){op, key, result != 0};
+        xr_unlock();
+    }
+    free(d);
+    return result != 0;
+}
+#endif
 static uint64_t xr_wait_u64(uint64_t req) {
     uint64_t len, v = 0; uint8_t *d = xr_wait(req, &len);
     if (d && len >= 8) memcpy(&v, d, 8);
@@ -225,6 +370,9 @@ static uint64_t xr_wait_u64(uint64_t req) {
 
 static void xr_took_status_id(uint64_t id, uint64_t serial, uint8_t *d, uint64_t len);
 static void xr_finish_retire(uint64_t id, uint64_t serial, const uint8_t *d, uint64_t len);
+#ifdef XR_RING
+static void xr_accept_push(struct waiter *);
+#endif
 static void *xr_notify_thread(void *p) { struct notify *n = p; n->fn(n->ctx, n->value); free(n); return 0; }
 static bool xr_read(void *p, size_t n) {
 #ifdef XR_RING
@@ -275,6 +423,13 @@ static void *xr_reader(void *unused) {
         } else {
             struct waiter **pw = &rp_waiters, *w;
             while ((w = *pw) && w->req != a.req) pw = &w->next;
+#ifdef XR_RING
+            if (w && w->started) {
+                struct xr_ring *r = command_view.base;
+                atomic_fetch_add_explicit(&r->facts.queries[w->sample_op].wait_us,
+                                          xr_clock_us() - w->started, memory_order_relaxed);
+            }
+#endif
             if (w && w->status_of) {
                 *pw = w->next;
                 w->data = d;
@@ -299,6 +454,28 @@ static void *xr_flusher(void *unused) {
     for (;;) {
         pthread_mutex_lock(&rp_mu);
         while (!rp_dirty && !rp_ready && !xr_dead) pthread_cond_wait(&xr_pending, &rp_mu);
+        bool stop = xr_dead;
+#ifdef XR_RING
+        if (stop) {
+            // Stop accepting late replies. Keep already received data in
+            // FIFO order, then fail all outstanding subscriptions exactly
+            // once. Synchronous waiters still own their individual slots.
+            struct waiter **link = &rp_waiters, *pending;
+            while ((pending = *link)) {
+                if (!pending->status_of) {
+                    // Local close also sets xr_dead, without going through
+                    // xr_die(). Wake any explicit RPC left at shutdown.
+                    pthread_cond_signal(&pending->cv);
+                    link = &pending->next;
+                    continue;
+                }
+                *link = pending->next;
+                pending->next = NULL;
+                *rp_tail = pending;
+                rp_tail = &pending->next;
+            }
+        }
+#endif
         struct waiter *list = rp_ready;
         rp_ready = NULL;
         rp_tail = &rp_ready;
@@ -308,6 +485,10 @@ static void *xr_flusher(void *unused) {
         while (list) {
             struct waiter *w = list;
             list = w->next;
+#ifdef XR_RING
+            if (w->push) xr_accept_push(w);
+            else
+#endif
             if (w->retire)
                 xr_finish_retire(w->status_of, w->status_serial, w->data, w->len);
             else
@@ -316,7 +497,9 @@ static void *xr_flusher(void *unused) {
             pthread_cond_destroy(&w->cv);
             free(w);
         }
-        if (xr_dead) return NULL;
+        // Loss during a batch can leave more replies or pending slots.
+        // Exit only after the iteration that actually detached them.
+        if (stop) return NULL;
         xr_lock(); xr_flush(); xr_unlock();
     }
 }
@@ -506,8 +689,8 @@ const char *xm2v_last_error(void) {
     return xr_err;
 }
 #ifdef XR_RING
-// Called without xr_mu. The flusher can still need it to drain a reply.
-static void xr_close_ring(void) {
+// Only startup failure (no flusher) may call this under xr_mu.
+static void xr_close_ring(bool locked) {
     xr_dead = true;
     xr_disconnect();
     pthread_mutex_lock(&rp_mu);
@@ -516,7 +699,11 @@ static void xr_close_ring(void) {
     if (has_reader) pthread_join(reader_thread, NULL);
     if (has_flusher) pthread_join(flusher_thread, NULL);
     has_reader = has_flusher = false;
+    // A writer that began before xr_dead may still be encoding into the map.
+    if (!locked) xr_lock();
+    xr_outn = xr_batch.staged = xr_batch.direct = 0;
     xr_guest_close(&command_view);
+    if (!locked) xr_unlock();
 }
 static bool xr_connect(void) {
     if (xr_dead || !xr_guest_open(&command_view) ||
@@ -525,6 +712,7 @@ static bool xr_connect(void) {
         xr_guest_close(&command_view);
         return false;
     }
+    xr_cap_count = 0;
     xr_out = malloc(XR_OUT);
     if (xr_out && !pthread_create(&reader_thread, NULL, xr_reader, NULL)) {
         has_reader = true;
@@ -533,7 +721,7 @@ static bool xr_connect(void) {
             return true;
         }
     }
-    xr_close_ring(); // flusher never started
+    xr_close_ring(true); // flusher never started
     return false;
 }
 #else
@@ -567,9 +755,13 @@ Xm2vDevice *xm2v_device_open_direct(const char *loader, uintptr_t pfn, const cha
     struct xh *d = xr_new(K_Xm2vDevice, 0);
     uint8_t *m = xr_begin(OP_xm2v_device_open, xr_req()); uint64_t req = xr_cur_req;
     m = xr_u64(m, d->id); m = xr_u64(m, XR_VERSION); xr_end(m);
-    if (!xr_wait_u64(req)) {
+    uint64_t opened = xr_wait_u64(req);
 #ifdef XR_RING
-        xr_close_ring();
+    xr_push_capable = opened == XR_NOTIFY_OPEN;
+#endif
+    if (!opened) {
+#ifdef XR_RING
+        xr_close_ring(false);
 #endif
         snprintf(xr_err, sizeof xr_err, "the renderer could not open its device");
         return 0;
@@ -605,7 +797,7 @@ void xm2v_device_release(Xm2vDevice *dev) {
                 xm2v_remote_buffer_bytes, xr_page_bytes_in, xr_retiring, (int)xr_dead, xr_deferred);
     xr_unlock();
 #ifdef XR_RING
-    xr_close_ring();
+    xr_close_ring(false);
 #endif
 }
 // An answer that is a string, as the functions with (out, size) give it.
@@ -620,11 +812,30 @@ static size_t xr_ask_string(uint32_t op, uint64_t a, uint64_t b, char *out, size
     uint64_t len; uint8_t *d = xr_wait(req, &len);
     return xr_string(d, len, out, size);
 }
-size_t xm2v_device_name(const Xm2vDevice *dev, char *out, size_t size) { return xr_ask_string(OP_xm2v_device_name, XID(dev), 0, out, size); }
+size_t xm2v_device_name(const Xm2vDevice *dev, char *out, size_t size) {
+#ifdef XR_RING
+    xr_lock();
+    struct xr_facts *f = xr_device_facts(dev);
+    if (f && f->name_len && f->name_len < sizeof f->name) {
+        size_t len = f->name_len;
+        if (out && size) { size_t n = len < size ? len : size - 1; memcpy(out, f->name, n); out[n] = 0; }
+        xr_hit(f, OP_xm2v_device_name); xr_unlock(); return len;
+    }
+    xr_unlock();
+#endif
+    return xr_ask_string(OP_xm2v_device_name, XID(dev), 0, out, size);
+}
 size_t xm2v_library_function_name_at(const Xm2vLibrary *lib, size_t i, char *out, size_t size) { return xr_ask_string(OP_xm2v_library_function_name_at, XID(lib), i, out, size); }
 size_t xm2v_library_extern_function_name_at(const Xm2vLibrary *lib, size_t i, char *out, size_t size) { return xr_ask_string(OP_xm2v_library_extern_function_name_at, XID(lib), i, out, size); }
 bool xm2v_device_max_threads_per_threadgroup(const Xm2vDevice *dev, uint64_t out[3]) {
     xr_lock();
+#ifdef XR_RING
+    struct xr_facts *f = xr_device_facts(dev);
+    if (f && f->has_threads && out) {
+        memcpy(out, f->threads, sizeof f->threads);
+        xr_hit(f, OP_xm2v_device_max_threads_per_threadgroup); xr_unlock(); return true;
+    }
+#endif
     uint8_t *m = xr_begin(OP_xm2v_device_max_threads_per_threadgroup, xr_req()); uint64_t req = xr_cur_req; m = xr_u64(m, XID(dev)); xr_end(m);
     uint64_t len; uint8_t *d = xr_wait(req, &len); bool ok = d && len >= 32 && d[0];
     if (ok) memcpy(out, d + 8, 24);
@@ -892,6 +1103,7 @@ void xm2v_command_buffer_release(Xm2vCommandBuffer *c) {
     struct xh *cb = (struct xh *)c;
     if (!cb) return;
     xr_lock();
+    if (--cb->owners) { xr_unlock(); return; }
     if (cb->uses_shared && cb->committed && !cb->retired && !xr_dead) {
         // The caller is done, but M2V may still be using the backing. Reuse
         // the existing wait worker and reader. Do not block the caller: a
@@ -917,11 +1129,14 @@ void xm2v_command_buffer_release(Xm2vCommandBuffer *c) {
     }
     xr_unlock();
 }
+static void xr_prepare_buffers(struct xh *cb) {
+    for (uint32_t i = 0; i < cb->nref; i++) if (cb->ref[i]->kind == K_Xm2vBuffer) xr_sync_buffer(cb->ref[i]);
+}
 bool xm2v_command_buffer_commit(Xm2vCommandBuffer *c) {
     struct xh *cb = (struct xh *)c;
     if (!cb) return false;
     xr_lock();
-    for (uint32_t i = 0; i < cb->nref; i++) if (cb->ref[i]->kind == K_Xm2vBuffer) xr_sync_buffer(cb->ref[i]);
+    xr_prepare_buffers(cb);
     uint8_t *m = xr_begin(OP_xm2v_command_buffer_commit, 0); m = xr_u64(m, cb->id); xr_end(m);
     cb->committed = true;
     xr_flush();
@@ -961,12 +1176,161 @@ static uint8_t *xr_written(uint8_t *m, const struct xh *cb) {
     xr_u64(count, n);
     return m;
 }
+#ifdef XR_RING
+// Called under xr_mu and rp_mu. Publish both slots before any part of the
+// commit can be visible. Loss cleanup takes rp_mu before detaching slots.
+static uint64_t xr_push_slot(struct waiter *w, const struct xh *cb, enum reply_kind push) {
+    w->push = push;
+    w->status_of = cb->id;
+    w->status_serial = cb->serial;
+    w->req = xr_next_req++;
+    w->next = rp_waiters;
+    rp_waiters = w;
+    return w->req;
+}
+
+// Private Metal adapter. False means nothing was submitted and the caller
+// still owns context. On success enqueue must only dispatch work. It receives
+// zero or one Scheduled (3), then exactly one terminal (4 or 5) owning context.
+bool xr_commit_notify(Xm2vCommandBuffer *c, bool scheduled,
+                      void (*enqueue)(void *, uint32_t), void *context) {
+    struct xh *cb = (struct xh *)c;
+    if (!cb || !enqueue || !xr_push_capable) return false;
+    struct waiter *terminal = calloc(1, sizeof *terminal);
+    struct waiter *schedule = scheduled ? calloc(1, sizeof *schedule) : NULL;
+    if (!terminal || (scheduled && !schedule)) { free(terminal); free(schedule); return false; }
+    pthread_cond_init(&terminal->cv, NULL);
+    if (schedule) pthread_cond_init(&schedule->cv, NULL);
+
+    xr_lock();
+    pthread_mutex_lock(&rp_mu);
+    if (xr_dead || cb->committed) {
+        pthread_mutex_unlock(&rp_mu);
+        xr_unlock();
+        pthread_cond_destroy(&terminal->cv);
+        if (schedule) pthread_cond_destroy(&schedule->cv);
+        free(terminal); free(schedule);
+        return false;
+    }
+    uint64_t req = xr_push_slot(terminal, cb, XR_TERMINAL);
+    uint64_t sched = schedule ? xr_push_slot(schedule, cb, XR_SCHEDULE) : 0;
+    pthread_mutex_unlock(&rp_mu);
+    xr_retain(cb); // pin IDs and all written buffers until the final delta
+    ++xr_retiring;
+    cb->enqueue = enqueue;
+    cb->context = context;
+    xr_prepare_buffers(cb);
+    uint8_t *m = xr_begin(XR_COMMIT_NOTIFY, req);
+    m = xr_u64(m, cb->id);
+    m = xr_u64(m, sched);
+    xr_end(xr_written(m, cb));
+    cb->committed = true;
+    xr_flush();
+    xr_unlock();
+    return true;
+}
+
+// Reject a truncated delta before changing any buffer or exposing Completed.
+static bool xr_valid_terminal(struct xh *cb, const uint8_t *data, uint64_t len) {
+    uint64_t header[2];
+    if (len < sizeof header) return false;
+    memcpy(header, data, sizeof header);
+    if (header[0] == 5)
+        return header[1] <= 249 && len == 16 + ((header[1] + 7) & ~7ull);
+    if (header[0] != 4 || header[1]) return false;
+    for (uint64_t pos = 16; pos < len;) {
+        uint64_t range[3];
+        if (len - pos < sizeof range) return false;
+        memcpy(range, data + pos, sizeof range);
+        pos += sizeof range;
+        uint64_t id = range[0], off = range[1], n = range[2];
+        struct xh *b = id < xr_ntab ? xr_tab[id] : NULL;
+        if (!b || b->kind != K_Xm2vBuffer || !b->mem || b->shared || !b->hash ||
+            !n || n > len - pos || off > b->len || n > b->len - off ||
+            ((n + 7) & ~7ull) > len - pos) return false;
+        uint32_t i = 0;
+        while (i < cb->nref && cb->ref[i] != b) ++i;
+        if (i == cb->nref || !cb->refw[i]) return false;
+        pos += (n + 7) & ~7ull;
+    }
+    return true;
+}
+
+static void xr_accept_push(struct waiter *w) {
+    xr_lock();
+    struct xh *cb = w->status_of < xr_ntab ? xr_tab[w->status_of] : NULL;
+    if (!cb || cb->serial != w->status_serial || cb->kind != K_Xm2vCommandBuffer || !cb->enqueue) {
+        xr_unlock(); // stale notification cannot name a replacement
+        return;
+    }
+    void (*enqueue)(void *, uint32_t) = cb->enqueue;
+    void *context = cb->context;
+    if (w->push == XR_SCHEDULE) {
+        uint64_t ok = 0;
+        if (w->len == sizeof ok) memcpy(&ok, w->data, sizeof ok);
+        if (!xr_dead && (w->len != sizeof ok || ok > 1)) { errno = EPROTO; xr_die("schedule reply"); }
+        bool scheduled = ok == 1 && !cb->final;
+        if (scheduled) cb->status = 3;
+        xr_unlock();
+        if (scheduled) enqueue(context, 3);
+        return;
+    }
+    bool confirmed = xr_valid_terminal(cb, w->data, w->len);
+    if (!confirmed) {
+        if (!xr_dead) { errno = EPROTO; xr_die("completion reply"); }
+        xr_lost(cb);
+    } else if (!cb->final) {
+        // The subscription pin prevents either the command ID or the
+        // readback buffer IDs from being recycled across this call.
+        xr_unlock();
+        xr_took_status_id(w->status_of, w->status_serial, w->data, w->len);
+        xr_lock();
+    }
+    uint32_t status = cb->status;
+    // A valid terminal is also the last use of the guest mapping on a
+    // failed command. Never issue a second wait on a rejected submission.
+    // The renderer retains its own DMA-BUF reference until its last use.
+    cb->retired = confirmed;
+    cb->enqueue = NULL;
+    cb->context = NULL;
+    xr_unlock();
+    enqueue(context, status);
+    xm2v_command_buffer_release((Xm2vCommandBuffer *)cb);
+    xr_lock();
+    --xr_retiring;
+    pthread_cond_broadcast(&xr_drained);
+    xr_unlock();
+}
+
+// A second status or wait RPC could steal the changed pages and publish
+// Completed before those pages arrive. Wait for the same terminal record.
+static bool xr_wait_push(struct xh *cb, uint64_t timeout_ms) {
+    struct timespec until = {0};
+    if (timeout_ms) {
+        clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_nsec += (long)(timeout_ms % 1000) * 1000000;
+        until.tv_sec += timeout_ms / 1000 + until.tv_nsec / 1000000000;
+        until.tv_nsec %= 1000000000;
+    }
+    while (!cb->final && !xr_dead) {
+        if (timeout_ms ? pthread_cond_timedwait(&xr_drained, &xr_mu, &until)
+                       : pthread_cond_wait(&xr_drained, &xr_mu)) break;
+    }
+    xr_lost(cb);
+    bool ok = cb->status == 4;
+    xr_unlock();
+    return ok;
+}
+#endif
 bool xm2v_command_buffer_wait_until_completed(Xm2vCommandBuffer *c, uint64_t timeout_ms) {
     struct xh *cb = (struct xh *)c;
     if (!cb) return false;
     xr_lock();
     xr_lost(cb);
     if (cb->final || !cb->committed) { bool ok = cb->status == 4; xr_unlock(); return ok; }
+#ifdef XR_RING
+    if (cb->enqueue) return xr_wait_push(cb, timeout_ms);
+#endif
     xr_flush();
     uint8_t *m = xr_begin(OP_xm2v_command_buffer_wait_until_completed, xr_req()); uint64_t req = xr_cur_req, id = cb->id, serial = cb->serial;
     m = xr_u64(m, cb->id); m = xr_u64(m, timeout_ms);
@@ -987,6 +1351,9 @@ uint32_t xm2v_command_buffer_status(const Xm2vCommandBuffer *c) {
     xr_lock();
     xr_lost(cb);
     uint32_t st = cb->committed && cb->status < 2 ? 2 : cb->status;
+#ifdef XR_RING
+    if (cb->enqueue) { xr_unlock(); return st; }
+#endif
     if (!cb->final && cb->committed && !cb->asked) {
         cb->asked = true;
         uint8_t *m = xr_begin(OP_xm2v_command_buffer_status, xr_req());
@@ -1002,6 +1369,9 @@ uint32_t xm2v_command_buffer_status(const Xm2vCommandBuffer *c) {
 static void xr_status_now(struct xh *cb) {
     xr_lock();
     xr_lost(cb);
+#ifdef XR_RING
+    if (cb->enqueue) { xr_unlock(); return; }
+#endif
     if (cb->final || !cb->committed) { xr_unlock(); return; }
     uint8_t *m = xr_begin(OP_xm2v_command_buffer_status, xr_req()); uint64_t req = xr_cur_req, id = cb->id, serial = cb->serial;
     m = xr_u64(m, cb->id); xr_end(xr_written(m, cb));
@@ -1013,7 +1383,7 @@ static void xr_status_now(struct xh *cb) {
 size_t xm2v_command_buffer_error(const Xm2vCommandBuffer *c, char *out, size_t size) {
     struct xh *cb = (struct xh *)c;
     if (!cb) return 0;
-    if (!cb->final) xr_status_now(cb);
+    xr_status_now(cb);
     xr_lock();
     size_t n = cb->err ? strlen(cb->err) : 0;
     if (out && size) { size_t k = n < size - 1 ? n : size - 1; if (k) memcpy(out, cb->err, k); out[k] = 0; }

@@ -68,6 +68,7 @@ missing = (MANUAL | SYNC_NEW | SYNC_BOOL | FAILURE.keys()) - set(declared)
 if missing:
     sys.exit('missing yudi bridge declarations: ' + ', '.join(sorted(missing)))
 ops, cl, sv, manual, names = [], [], [], [], []
+fixed = []
 def parse_param(p):
     p = ' '.join(p.split())
     # Only a hand-written
@@ -104,6 +105,17 @@ for ret, name, params in protos:
     c = [f'{ret} {name}({sig}) {{']
     first = kinds[0] if kinds and kinds[0][0] == 'h' else None
     c.append('    xr_lock();')
+    fact = {'xm2v_device_recovery_generation': ('has_generation', 'atomic_load_explicit(&f->generation, memory_order_acquire)'),
+            'xm2v_device_max_buffer_length': ('max_buffer', 'f->max_buffer'),
+            'xm2v_device_max_viewports': ('viewports', 'f->viewports')}.get(name)
+    cap = {'xm2v_device_supports_family': 'family', 'xm2v_device_supports_texture_sample_count': 'count'}.get(name)
+    if fact or cap:
+        c += ['#ifdef XR_RING', '    struct xr_facts *f = xr_device_facts(dev);']
+        if fact:
+            c += [f'    if (f && f->{fact[0]}) {{', f'        {ret} v = {fact[1]};']
+        else:
+            c += ['    bool v;', f'    if (f && xr_cap_lookup(OP_{name}, (uint64_t){cap}, &v)) {{']
+        c += [f'        xr_hit(f, OP_{name}); xr_unlock(); return v;', '    }', '#endif']
     if isnew: c.append(f'    struct xh *nh = xr_new(K_{rbase}, {"(struct xh *)" + first[2] if first else "0"});')
     c.append(f'    uint8_t *m = xr_begin(OP_{name}, {"xr_req()" if sync else "0"});')
     if sync: c.append('    uint64_t req = xr_cur_req;')
@@ -134,6 +146,8 @@ for ret, name, params in protos:
         if first and first[1] == 'Xm2vTexture': c.append(f'    nh->buf = ((struct xh *){first[2]})->buf; if (nh->buf) xr_retain(nh->buf);')
     if release or end: c.append(f'    xr_free((struct xh *){first[2]});')
     if sync:
+        if cap:
+            c += ['#ifdef XR_RING', f'    if (f) return xr_cap_reply(req, OP_{name}, (uint64_t){cap});', '#endif']
         if name in FAILURE:
             c.append(f'    uint64_t len, r = {FAILURE[name]}; uint8_t *data = xr_wait(req, &len);')
             c.append('    if (data && len == sizeof r) memcpy(&r, data, sizeof r);')
@@ -149,6 +163,10 @@ for ret, name, params in protos:
         elif ret == 'bool': c.append('    return true;')
     c.append('}')
     cl.append('\n'.join(c))
+    # These are the only records that never lend a wire address to the runtime.
+    direct = kinds and all(k in ('h', 's') for k, _, _ in kinds)
+    if direct:
+        fixed.append((name, (len(kinds) + int(isnew)) * 8))
     s = [f'case OP_{name}: {{']
     args = []
     failure = FAILURE.get(name, '0')
@@ -162,11 +180,15 @@ for ret, name, params in protos:
         elif k == 'z': s.append(f'    const char *a{i} = sv_str(&m);'); args.append(f'a{i}')
         elif base in ('float', 'double'): s.append(f'    double a{i} = sv_f64(&m);'); args.append(f'({base})a{i}')
         else: s.append(f'    uint64_t a{i} = sv_u64(&m);'); args.append(f'({base})a{i}')
+    if direct: s += ['#ifdef XR_RING', '    sv_unpin();', '#endif']
     call = f'{name}({", ".join(args)})'
     s.append(f'    if (sv_bad) {{ sv_short(h.op); {rejected}break; }}')
     if isnew:
         s.append(f'    void *o = {call}; sv_set(nid, o); if (!o) sv_fail(h.op);')
         if sync: s.append('    sv_answer_u64(h.req, o != 0);')
+    # Keep the ordinary request and validation. Only the host reply is deferred.
+    elif name == 'xm2v_command_buffer_wait_until_scheduled':
+        s.append('    wait_scheduled(h.req, a0);')
     elif sync: s.append(f'    sv_answer_u64(h.req, (uint64_t){call});')
     elif ret == 'bool': s.append(f'    if (!{call}) sv_fail(h.op);')
     else: s.append(f'    {call};')
@@ -176,6 +198,12 @@ for ret, name, params in protos:
 open('gen_ops.h', 'w').write('enum {\n    OP_NONE,\n' + ''.join(f'    OP_{n},\n' for n in ops) + '    OP_BUFFER_WRITE, OP_BUFFER_READ, OP_GET_BYTES_CHANGED, OP_BUFFER_SHARED, OP_COUNT\n};\n' +
     'static const char *const op_names[] = { "none", ' + ', '.join(f'"{n[5:]}"' for n in ops) + ', "buffer_write", "buffer_read", "get_bytes_changed", "buffer_shared" };\n' +
     'enum { K_NONE, ' + ', '.join('K_' + h for h in HANDLES) + ' };\n')
+with open('gen_ops.h', 'a') as out:
+    out.write('#ifdef XR_RING\nstatic inline unsigned xr_fixed_bytes(unsigned op) {\n')
+    out.write('    static const unsigned short size[OP_COUNT] = {\n')
+    for name, size in fixed:
+        out.write(f'        [OP_{name}] = {size},\n')
+    out.write('    };\n    return op < OP_COUNT ? size[op] : 0;\n}\n#endif\n')
 open('gen_client.inc', 'w').write('\n'.join(cl) + '\n')
 open('gen_server.inc', 'w').write('\n'.join(sv) + '\n')
 print(len(ops), 'functions,', len(cl), 'generated,', len(manual), 'by hand:', ' '.join(m[5:] for m in manual))
