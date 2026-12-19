@@ -23,6 +23,7 @@ cp -R "$src/m2v-vendor-local/." "$job/m2v-vendor-local/"
     for patch in "$src/../patches/metal2vulkan"/000[678]-*.patch; do
         git apply --whitespace=error "$patch"
     done
+    git apply --whitespace=error "$here/turnip-fragment-loops.patch"
 )
 cp -R "$src/xnu-m2v-bridge" "$job/"
 bridge="$job/xnu-m2v-bridge"

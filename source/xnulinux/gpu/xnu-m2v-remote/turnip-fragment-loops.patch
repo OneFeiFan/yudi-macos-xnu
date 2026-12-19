@@ -1,0 +1,291 @@
+--- a/crates/metal2vulkan/src/device/profile.rs
++++ b/crates/metal2vulkan/src/device/profile.rs
+@@ -1557,6 +1557,9 @@
+     /// otherwise (`Needs::DriverDefect`), never handed to the driver. The bound rises when a larger
+     /// compile is measured within host-sized memory.
+     CompilerMemoryGrowsWithStageSize,
++    /// On Turnip, unrolling large arithmetic loops can inflate the fragment
++    /// program. Keep the body shared where the source left unrolling unspecified.
++    RepeatedFragmentLoops,
+ }
+ 
+ #[cfg(test)]
+--- a/crates/metal2vulkan/src/device/derive.rs
++++ b/crates/metal2vulkan/src/device/derive.rs
+@@ -399,6 +399,7 @@
+ /// The workarounds of [`workarounds`] keyed on the driver's identity alone.
+ fn by_identity(desc: &DeviceDescription) -> Vec<DriverWorkaround> {
+     match desc.underlying_driver_id() {
++        Some(vk::DriverId::MESA_TURNIP) => vec![DriverWorkaround::RepeatedFragmentLoops],
+         Some(vk::DriverId::GOOGLE_SWIFTSHADER) => vec![DriverWorkaround::BufferAtomicsUncontained],
+         Some(vk::DriverId::MOLTENVK) if desc.vendor_id == APPLE_VENDOR_ID => vec![
+             DriverWorkaround::EarlyTestsDropMultisampledImageWrites,
+--- a/crates/metal2vulkan/src/spirv/serialize/mod.rs
++++ b/crates/metal2vulkan/src/spirv/serialize/mod.rs
+@@ -161,6 +161,10 @@
+         Options {
+             forwarding: Forwarding::of(p),
+             dont_inline: states_dont_inline(p),
++            compact_loops: p
++                .fields()
++                .workarounds
++                .contains(&DriverWorkaround::RepeatedFragmentLoops),
+             keeps_calls: p
+                 .fields()
+                 .workarounds
+@@ -175,6 +179,8 @@
+     /// The encodings for a driver whose shader converter forwards values where the module reads
+     /// them otherwise.
+     forwarding: Forwarding,
++    /// Keep expensive, repeated fragment loops compact on Turnip.
++    compact_loops: bool,
+     /// Each routine is declared `DontInline`.
+     dont_inline: bool,
+     /// Each sampling routine is declared `DontInline`.
+@@ -244,6 +250,9 @@
+         ids: &ids,
+         dont_inline: options.dont_inline,
+         keeps_calls: options.keeps_calls,
++        compact_loops: options.compact_loops
++            && m.entry.model == ExecModel::Fragment
++            && m.loops.len() >= 8,
+         controls,
+     };
+     s.preamble(&mut w)?;
+@@ -1345,9 +1354,49 @@
+     /// The headers of the loops whose `OpLoopMerge` asks something of the driver's unrolling,
+     /// with what they ask, sorted ([`crate::spirv::ir::LoopMeta::unrolling`]).
+     controls: Vec<(BlockId, Unrolling)>,
++    compact_loops: bool,
+ }
+ 
+ impl Ser<'_> {
++    // NIR decides whether to unroll one loop at a time. A large fragment module can
++    // contain many copies of the same arithmetic loop after inlining. Ask it to keep
++    // one body per site. Explicit source controls always win in the caller.
++    fn loop_hint(&self, header: &Block) -> Unrolling {
++        if self.compact_loops {
++            if let Terminator::Branch(id) = header.term {
++                if let Some(body) = self.m.blocks.get(id.index()) {
++                    if body.insts.len() >= 64 && matches!(body.term, Terminator::CondBranch { .. })
++                    {
++                        let costly = body.insts.iter().filter(|n| {
++                            matches!(
++                                n.inst,
++                                Inst::Glsl {
++                                    op: GlslOp::Sin
++                                        | GlslOp::Cos
++                                        | GlslOp::Tan
++                                        | GlslOp::Asin
++                                        | GlslOp::Acos
++                                        | GlslOp::Atan
++                                        | GlslOp::Atan2
++                                        | GlslOp::Pow
++                                        | GlslOp::Exp
++                                        | GlslOp::Exp2
++                                        | GlslOp::Log
++                                        | GlslOp::Log2,
++                                    ..
++                                }
++                            )
++                        });
++                        if costly.take(4).count() == 4 {
++                            return Unrolling::DontUnroll;
++                        }
++                    }
++                }
++            }
++        }
++        Unrolling::Driver
++    }
++
+     fn ty(&self, t: TypeId) -> BResult<u32> {
+         self.ids.ty(t)
+     }
+@@ -2097,7 +2146,7 @@
+                     .binary_search_by_key(&id, |&(h, _)| h)
+                     .ok()
+                     .and_then(|at| self.controls.get(at))
+-                    .map_or(Unrolling::Driver, |&(_, u)| u);
++                    .map_or_else(|| self.loop_hint(b), |&(_, u)| u);
+                 let (merge, cont) = (self.ids.block(merge)?, self.ids.block(cont)?);
+                 match unrolling.literal() {
+                     Some(n) => w.inst(Op::LoopMerge, &[merge, cont, unrolling.control(), n])?,
+--- a/crates/metal2vulkan/tests/api_signatures.tsv
++++ b/crates/metal2vulkan/tests/api_signatures.tsv
+@@ -13788,6 +13788,7 @@
+ variant	metal2vulkan::device::DriverWorkaround::OppositeZeroProductsMerged	OppositeZeroProductsMerged
+ variant	metal2vulkan::device::DriverWorkaround::PerspectiveReadsExtrapolated	PerspectiveReadsExtrapolated
+ variant	metal2vulkan::device::DriverWorkaround::RegisterAllocatorOverflowsLargeModules	RegisterAllocatorOverflowsLargeModules
++variant	metal2vulkan::device::DriverWorkaround::RepeatedFragmentLoops	RepeatedFragmentLoops
+ variant	metal2vulkan::device::DriverWorkaround::SerializedStageWrapsLargeModules	SerializedStageWrapsLargeModules
+ variant	metal2vulkan::device::DriverWorkaround::TessellatorNotMetals	TessellatorNotMetals
+ variant	metal2vulkan::device::DriverWorkaround::VertexGroupingNotApples	VertexGroupingNotApples
+--- a/crates/metal2vulkan/src/spirv/serialize/tests.rs
++++ b/crates/metal2vulkan/src/spirv/serialize/tests.rs
+@@ -15,6 +15,7 @@
+ mod localized_loads;
+ mod loop_reads;
+ mod model_rules;
++mod repeated_fragment_loops;
+ 
+ use std::collections::BTreeMap;
+ 
+--- /dev/null
++++ b/crates/metal2vulkan/src/spirv/serialize/tests/repeated_fragment_loops.rs
+@@ -0,0 +1,155 @@
++//! The Turnip workaround changes only unspecified loop controls in sufficiently
++//! large fragment shaders. Exercise the device projection and the actual SPIR-V,
++//! including the optional literal following PartialCount.
++
++use super::{compute, cval, finish_compute, float};
++use crate::device::{Device, DevicePolicy, DeviceProfile, DriverWorkaround};
++use crate::pipeline::testing::description;
++use crate::spirv::builder::constructs::{ArmEnd, LoopCtx, LoopSpec};
++use crate::spirv::builder::{FunctionBuilder, ModuleBuilder};
++use crate::spirv::ir::{BinOp, ExecModel, GlslOp, MemAccess, TypedModule, Unrolling};
++use crate::spirv::testing::assert_valid;
++use crate::spv::Op;
++use crate::vk::DriverId;
++
++fn profile(driver: DriverId) -> DeviceProfile {
++    let mut desc = description("vk12-floor").expect("committed profile");
++    desc.driver_id = Some(driver);
++    let dev = Device::new(desc, DevicePolicy::default()).expect("device");
++    let p = dev.profile();
++    assert_eq!(
++        p.fields()
++            .workarounds
++            .contains(&DriverWorkaround::RepeatedFragmentLoops),
++        driver == DriverId::MESA_TURNIP
++    );
++    p.clone()
++}
++
++// One load, a dependent chain of arithmetic feeding the exit test, one
++// store and one comparison. A single entry block per body, as built by AIR.
++fn module(stage: ExecModel, hints: &[Unrolling], count: usize, costly: usize) -> TypedModule {
++    let mut b = ModuleBuilder::new();
++    let ty = float(&mut b, 32);
++    let main = compute(&mut b, |f| {
++        let one = cval(f, ty, u64::from(1.0f32.to_bits()));
++        let acc = f.local_var(ty, None).expect("accumulator");
++        let ptr = f.var_ptr(acc).expect("pointer");
++        f.store(ptr, one, MemAccess::default()).expect("init");
++        for &unrolling in hints {
++            f.loop_(
++                &mut (),
++                LoopSpec {
++                    unrolling,
++                    ..LoopSpec::default()
++                },
++                Box::new(
++                    move |fb: &mut FunctionBuilder<'_>, ctx: &mut (), lc: &LoopCtx| {
++                        let mut x = fb.load(ptr, MemAccess::default())?;
++                        for i in 0..count - 3 {
++                            x = if i < costly {
++                                fb.glsl(GlslOp::Sin, &[x])?
++                            } else {
++                                fb.binary(BinOp::FAdd, x, one)?
++                            };
++                        }
++                        fb.store(ptr, x, MemAccess::default())?;
++                        let done = fb.binary(BinOp::FOrdGreaterThan, x, one)?;
++                        fb.if_(
++                            ctx,
++                            done,
++                            Box::new(|fb: &mut FunctionBuilder<'_>, _: &mut ()| {
++                                lc.break_(fb)?;
++                                Ok(ArmEnd::Exits)
++                            }),
++                            None,
++                        )?;
++                        lc.continue_(fb)
++                    },
++                ),
++            )
++            .expect("loop");
++        }
++    });
++    if stage == ExecModel::GLCompute {
++        return finish_compute(b, main);
++    }
++    b.entry(stage, main, vec![]).expect("entry");
++    b.finalize().expect("module")
++}
++
++// Collect loop controls from actual words. Normalize the driver-selected
++// controls only, so comparing modules also catches accidental non-hint edits.
++fn inspect(words: &mut [u32]) -> Vec<Vec<u32>> {
++    let mut out = Vec::new();
++    let mut i = 5;
++    while i < words.len() {
++        let n = (words[i] >> 16) as usize;
++        assert!(n > 0 && i + n <= words.len());
++        if words[i] & 0xffff == Op::LoopMerge as u32 {
++            out.push(words[i + 3..i + n].to_vec());
++            words[i + 3] = 0;
++        }
++        i += n;
++    }
++    out
++}
++
++#[test]
++fn turnip_keeps_large_fragment_loops_compact_without_overriding_explicit_controls() {
++    use Unrolling::{DontUnroll, Driver, PartialCount, Unroll};
++    let mut hints = [Driver; 8];
++    hints[1] = Unroll;
++    hints[3] = PartialCount(3);
++    hints[5] = DontUnroll;
++    let m = module(ExecModel::Fragment, &hints, 64, 4);
++    let mut turnip = assert_valid(m.clone(), &profile(DriverId::MESA_TURNIP));
++    let mut radv = assert_valid(m, &profile(DriverId::MESA_RADV));
++    let other = vec![
++        vec![0],
++        vec![1],
++        vec![0],
++        vec![0x100, 3],
++        vec![0],
++        vec![2],
++        vec![0],
++        vec![0],
++    ];
++    let mut expected = other.clone();
++    for i in [0, 2, 4, 6, 7] {
++        expected[i][0] = 2;
++    }
++    assert_eq!(inspect(&mut turnip), expected);
++    assert_eq!(inspect(&mut radv), other);
++    assert_eq!(turnip, radv);
++}
++
++#[test]
++fn non_fragment_and_smaller_loops_stay_driver_selected() {
++    let p = profile(DriverId::MESA_TURNIP);
++    for (stage, n, count, costly) in [
++        (ExecModel::GLCompute, 8, 100, 8),
++        (ExecModel::Vertex, 8, 100, 8),
++        (ExecModel::Fragment, 7, 100, 8),
++        (ExecModel::Fragment, 8, 63, 8),
++        (ExecModel::Fragment, 8, 100, 3),
++    ] {
++        let m = module(stage, &vec![Unrolling::Driver; n], count, costly);
++        let mut words = assert_valid(m, &p);
++        assert_eq!(
++            inspect(&mut words),
++            vec![vec![0]; n],
++            "{stage:?}: {n} x {count}/{costly}"
++        );
++    }
++}
++
++#[test]
++fn repeated_conditional_fragment_bodies_change_only_the_loop_controls() {
++    let m = module(ExecModel::Fragment, &[Unrolling::Driver; 22], 100, 8);
++    let mut turnip = assert_valid(m.clone(), &profile(DriverId::MESA_TURNIP));
++    let mut radv = assert_valid(m, &profile(DriverId::MESA_RADV));
++    assert_eq!(inspect(&mut turnip), vec![vec![2]; 22]);
++    assert_eq!(inspect(&mut radv), vec![vec![0]; 22]);
++    assert_eq!(turnip, radv);
++}

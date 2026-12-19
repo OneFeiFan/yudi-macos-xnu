@@ -4,6 +4,8 @@
 
 #include <fcntl.h>
 #include <inttypes.h>
+#include <linux/sync_file.h>
+#include <sys/ioctl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -82,6 +84,51 @@ bool gpu_display_wait(struct gpu_display *gpu)
         return false;
     gpu->pending = false;
     return true;
+}
+
+/* A timeout is a fault, not permission to reuse the source. On device loss
+ * the Vulkan fence alone cannot prove that the exported DMA fence retired.
+ * Never replace the scanout owner, free an active image or count a late flip. */
+bool gpu_display_finish_flip(struct gpu_display *gpu, int sync_fd, bool verify_sync)
+{
+    VkResult result = vkWaitForFences(gpu->device, 1, &gpu->finished, VK_TRUE, TIMEOUT_NS);
+    if (result == VK_SUCCESS && !verify_sync) {
+        gpu->pending = false;
+        return true;
+    }
+    bool fault = false;
+    unsigned held_ms = 0;
+    for (;;) {
+        struct sync_file_info info = {0};
+        const bool valid = ioctl(sync_fd, SYNC_IOC_FILE_INFO, &info) == 0;
+        const bool terminal = valid && info.num_fences != 0 && info.status != 0;
+        if ((result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST) && terminal) {
+            gpu->pending = false;
+            if (!fault && result == VK_SUCCESS && info.status > 0)
+                return true;
+            fprintf(stderr, "GPU bridge: failed flip retired VkResult=%d sync_status=%d\n",
+                    result, info.status);
+            return false;
+        }
+        if (!fault && result != VK_SUCCESS) {
+            fprintf(stderr, "GPU bridge: vkWaitForFences VkResult=%d holding scanout lease\n",
+                    result);
+            fault = true;
+        }
+        /* A not-yet-signalled sync_file is not a failed frame. Do not burn CPU
+         * waiting for recovery, or manufacture completion from a timeout. */
+        if (held_ms == 2000 || (held_ms && held_ms % 5000 == 0)) {
+            fprintf(stderr, "GPU bridge: scanout lease still held for %ums VkResult=%d "
+                    "sync_valid=%d points=%u status=%d\n",
+                    held_ms, result, valid, info.num_fences, info.status);
+            fault = true;
+        }
+        const unsigned delay_ms = fault ? 10 : 1;
+        usleep(delay_ms * 1000);
+        held_ms += delay_ms;
+        if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST)
+            result = vkGetFenceStatus(gpu->device, gpu->finished);
+    }
 }
 
 bool gpu_display_release(struct gpu_display *gpu)
