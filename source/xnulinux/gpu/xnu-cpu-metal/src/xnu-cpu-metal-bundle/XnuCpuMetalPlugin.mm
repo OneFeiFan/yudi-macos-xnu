@@ -2969,7 +2969,10 @@ static std::unique_ptr<XcmWitnessPass> xcmCompositionBegin(MTLRenderPassDescript
     id _device;
     XcmCommandBuffer *_cmdBuf;
     NSMutableArray *_retained;
-    NSMutableDictionary *_vbufs, *_fbufs;   // slot -> bound buffer (for set*BufferOffset:atIndex:)
+    // Same 31 buffer slots as the compute encoder and M2V's argument table.
+    // These refer to the current binding. The command buffer separately keeps
+    // every previously used resource alive through completion.
+    XcmBuffer *_vbufs[31], *_fbufs[31];
     BOOL _hasPipeline;
     XcmRenderPipeline *_curPso;
     uint32_t _tVbufMask, _tFbufMask, _tFtexMask, _tFsampMask;
@@ -3075,19 +3078,20 @@ static void xcmReportColorStore(XcmCommandBuffer *cb, XcmTexture *texture, NSUIn
 }
 - (void)setVertexBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
     if (!_handle) return;
-    if (!_vbufs) _vbufs = [NSMutableDictionary dictionary];
-    if (buffer) _vbufs[@(index)] = buffer; else [_vbufs removeObjectForKey:@(index)];
-    Xm2vBuffer *bh = nullptr;
-    if (buffer && [(id)buffer isKindOfClass:[XcmBuffer class]]) {
-        [_cmdBuf retainResource:buffer];
-        bh = ((XcmBuffer *)buffer)->_handle;
+    XcmBuffer *bound = index < 31 ? _vbufs[index] : nil;
+    if ((id)buffer != bound) {
+        bound = [(id)buffer isKindOfClass:[XcmBuffer class]] ? (XcmBuffer *)buffer : nil;
+        if (bound) [_cmdBuf retainResource:bound];
+        if (index < 31) _vbufs[index] = bound;
     }
+    Xm2vBuffer *bh = bound ? bound->_handle : nullptr;
     if (xcmTraceOn() && index < 32) { if (bh) _tVbufMask |= (1u << index); else _tVbufMask &= ~(1u << index); }
     xm2v_render_encoder_set_vertex_buffer(_handle, bh, offset, (uint32_t)index);
 }
 - (void)setVertexBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index {
     if (xcmTraceOn() && index < 32) _tVbufMask |= (1u << index);
-    if (_handle) xm2v_render_encoder_set_vertex_bytes(_handle, bytes, length, (uint32_t)index);
+    if (_handle && xm2v_render_encoder_set_vertex_bytes(_handle, bytes, length, (uint32_t)index)
+        && index < 31) _vbufs[index] = nil;
 }
 - (void)setVertexTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index {
     if (!_handle) return;
@@ -3110,13 +3114,13 @@ static void xcmReportColorStore(XcmCommandBuffer *cb, XcmTexture *texture, NSUIn
 }
 - (void)setFragmentBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
     if (!_handle) return;
-    if (!_fbufs) _fbufs = [NSMutableDictionary dictionary];
-    if (buffer) _fbufs[@(index)] = buffer; else [_fbufs removeObjectForKey:@(index)];
-    Xm2vBuffer *bh = nullptr;
-    if (buffer && [(id)buffer isKindOfClass:[XcmBuffer class]]) {
-        [_cmdBuf retainResource:buffer];
-        bh = ((XcmBuffer *)buffer)->_handle;
+    XcmBuffer *bound = index < 31 ? _fbufs[index] : nil;
+    if ((id)buffer != bound) {
+        bound = [(id)buffer isKindOfClass:[XcmBuffer class]] ? (XcmBuffer *)buffer : nil;
+        if (bound) [_cmdBuf retainResource:bound];
+        if (index < 31) _fbufs[index] = bound;
     }
+    Xm2vBuffer *bh = bound ? bound->_handle : nullptr;
     if (xcmTraceOn() && index < 32) { if (bh) _tFbufMask |= (1u << index); else _tFbufMask &= ~(1u << index); }
     if (!xm2v_render_encoder_set_fragment_buffer(_handle, bh, offset, (uint32_t)index))
         fprintf(stderr, "XCM setFragmentBuffer(%lu) FAILED: %s\n", (unsigned long)index, xm2v_last_error());
@@ -3129,7 +3133,8 @@ static void xcmReportColorStore(XcmCommandBuffer *cb, XcmTexture *texture, NSUIn
         memset(_tFbytesHead, 0, sizeof(_tFbytesHead));
         if (bytes && length) memcpy(_tFbytesHead, bytes, length < 16 ? length : 16);
     }
-    if (_handle) xm2v_render_encoder_set_fragment_bytes(_handle, bytes, length, (uint32_t)index);
+    if (_handle && xm2v_render_encoder_set_fragment_bytes(_handle, bytes, length, (uint32_t)index)
+        && index < 31) _fbufs[index] = nil;
 }
 - (void)setFragmentTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index {
     if (!_handle) return;
@@ -3213,10 +3218,13 @@ static void xcmReportColorStore(XcmCommandBuffer *cb, XcmTexture *texture, NSUIn
     [self setVertexSamplerState:sampler lodMinClamp:lodMin lodMaxClamp:lodMax atIndex:sampIdx];
 }
 - (void)setVertexBufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index {
-    id b = _vbufs[@(index)]; if (b) [self setVertexBuffer:b offset:offset atIndex:index];
+    if (!_handle || index >= 31 || !_vbufs[index]) return;
+    xm2v_render_encoder_set_vertex_buffer(_handle, _vbufs[index]->_handle, offset, (uint32_t)index);
 }
 - (void)setFragmentBufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index {
-    id b = _fbufs[@(index)]; if (b) [self setFragmentBuffer:b offset:offset atIndex:index];
+    if (!_handle || index >= 31 || !_fbufs[index]) return;
+    if (!xm2v_render_encoder_set_fragment_buffer(_handle, _fbufs[index]->_handle, offset, (uint32_t)index))
+        fprintf(stderr, "XCM setFragmentBuffer(%lu) FAILED: %s\n", (unsigned long)index, xm2v_last_error());
 }
 - (void)setVertexBuffers:(const id<MTLBuffer> *)buffers offsets:(const NSUInteger *)offsets withRange:(NSRange)range {
     for (NSUInteger i = 0; i < range.length; i++) [self setVertexBuffer:buffers[i] offset:offsets[i] atIndex:range.location + i];
