@@ -43,12 +43,16 @@ struct xr_view { void *base; uint64_t token; };
 bool xr_view_map(uint32_t connection, uint64_t bytes, struct xr_view *);
 bool xr_view_drop(uint32_t connection, struct xr_view *);
 #ifdef XR_RING
+bool xr_view_window(uint32_t connection, uint64_t bytes, struct xr_view *);
+struct backing;
+void xr_maps_retired(struct xr_maps *, uint64_t token);
+void xr_release_window(struct backing *, int grants);
 bool xr_guest_open(struct xr_view *ring);
 uint32_t xr_guest_connection(void);
 void xr_guest_close(struct xr_view *ring);
 struct xr_ring *xr_maps_ring(struct xr_maps *);
 int xr_maps_ring_fd(struct xr_maps *); // borrowed, valid through xr_maps_close
 int xr_maps_take_fd(struct xr_maps *, uint64_t token, uint64_t bytes);
-struct Xm2vBuffer *xr_bind_file(int fd, struct Xm2vDevice *, uint64_t token, uint64_t bytes, void **base);
+struct Xm2vBuffer *xr_bind_file(int fd, struct Xm2vDevice *, uint64_t token, uint64_t bytes, void **base, struct backing **);
 #endif
 #endif

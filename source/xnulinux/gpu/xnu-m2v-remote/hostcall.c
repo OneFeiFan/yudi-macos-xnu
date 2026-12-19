@@ -89,6 +89,10 @@ static void *hold_mappings(void *opaque) {
         uint64_t request[2];
         ssize_t n = recv(s->grants, request, sizeof request, MSG_TRUNC);
         if (n < 0 && errno == EINTR) continue;
+        if (n == sizeof(uint64_t)) {
+            xr_maps_retired(s->maps, request[0]);
+            continue;
+        }
         if (n != sizeof request) break;
         int fd = xr_maps_take_fd(s->maps, request[0], request[1]);
         if (fd < 0) {
@@ -263,7 +267,10 @@ int main(int argc, char **argv) {
             fprintf(stderr, "hostcall seq=%lu client=%u op=%u arg0=%lu arg1=%lu status=%d reply=%zd/%zu errno=%d\n",
                     (unsigned long)msg->seq, h->client, h->op, (unsigned long)h->arg0,
                     (unsigned long)h->arg1, rc, sent, bytes, err);
-        if (trace && !rc && sent == (ssize_t)bytes && h->op == XNUDRM_MAP) {
+        if (trace && !rc && sent == (ssize_t)bytes && h->op == XNUDRM_MAP && !h->arg0)
+            fprintf(stderr, "window miss seq=%lu client=%u bytes=%lu\n",
+                    (unsigned long)msg->seq, h->client, (unsigned long)h->arg1);
+        if (trace && !rc && sent == (ssize_t)bytes && h->op == XNUDRM_MAP && h->arg0) {
             size_t nr = h->payload_len / sizeof msg->ranges[0];
             bool alias = false;
             for (size_t i = 0; i < nr; ++i) {
@@ -278,7 +285,7 @@ int main(int argc, char **argv) {
         if (err == ESTALE) {
             // No XNU slot took ownership of an expired reply.
             if (!rc && h->op == XNUDRM_OPEN) close_session(s);
-            if (!rc && h->op == XNUDRM_MAP) {
+            if (!rc && h->op == XNUDRM_MAP && h->arg0) {
                 struct xnudrm_hdr undo = { .magic=XNUDRM_MAGIC, .op=XNUDRM_UNMAP, .client=s->owner, .arg0=h->arg0 };
                 xr_maps_dispatch(s->maps, &undo, NULL, 0);
             }
@@ -286,7 +293,7 @@ int main(int argc, char **argv) {
         } else if (sent != (ssize_t)bytes) break;
         if (rc) continue;
 #ifdef XR_MAP_TEST
-        if (h->op == XNUDRM_MAP && xr_send_descriptor(hc, xr_test_current_fd())) break;
+        if (h->op == XNUDRM_MAP && h->arg0 && xr_send_descriptor(hc, xr_test_current_fd())) break;
 #endif
         if (h->op == XNUDRM_CLOSE) {
             close_session(s);

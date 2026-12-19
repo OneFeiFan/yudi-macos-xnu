@@ -30,6 +30,11 @@ struct backing {
     size_t size;
     int fd;
     bool bound;
+#ifdef XR_RING
+    uint64_t logical;
+    bool ordinary, retired;
+    _Atomic int notify;
+#endif
 #if defined(XR_MAP_TEST) && defined(XR_RING)
     bool renderer;
 #endif
@@ -44,6 +49,9 @@ struct xr_maps {
     struct backing *control; // retained past UNMAP until the worker exits
 #endif
 };
+#ifdef XR_RING
+#include "xr-window-host.h"
+#endif
 #ifdef XR_MAP_TEST
 extern int xr_test_alloc(int heap, size_t size);
 extern int xr_test_translate(int hc, int fd, size_t size, uint64_t *frames);
@@ -91,6 +99,14 @@ static void put(struct backing *b) {
 
 static void gpu_drop(void *ptr, uint64_t bytes, void *ctx) {
     (void)ptr; (void)bytes;
+#ifdef XR_RING
+    struct backing *b = ctx;
+    int notify = atomic_load_explicit(&b->notify, memory_order_acquire);
+    if (notify) {
+        // A missing retirement only forfeits a handoff, never blocks the GPU.
+        (void)send(notify - 1, &b->token, sizeof b->token, MSG_NOSIGNAL | MSG_DONTWAIT);
+    }
+#endif
     put(ctx); // can run after CLOSE, never refers to the session
 }
 
@@ -102,6 +118,7 @@ void xr_maps_close(struct xr_maps *s) {
         put(b);
     }
 #ifdef XR_RING
+    xr_sweep(s->owner);
     if (s->control) put(s->control);
 #endif
     pthread_mutex_destroy(&s->lock);
@@ -147,9 +164,12 @@ static int new_map(struct xr_maps *s, struct xnudrm_hdr *h, struct xnudrm_range 
     if (!size || size != h->arg1 || !out || !capacity) return -EINVAL;
 #ifdef XR_RING
     bool control = h->arg0 == XR_RING_MAP;
+    bool window = h->arg0 == XR_SURFACE_MAP;
+    struct xr_window_key key = {0};
+    xr_sweep(0);
     if (control) {
         if (size != XR_RING_BYTES || s->control) return -EINVAL;
-    } else if (h->arg0 != XR_ALLOCATE_MAP || !s->control ||
+    } else if ((!window && h->arg0 != XR_ALLOCATE_MAP) || !s->control ||
                !xr_ring_valid(s->control->va, s->control->token)) return -EINVAL;
 #else
     if (h->arg0 != XR_ALLOCATE_MAP) return -EINVAL;
@@ -159,12 +179,28 @@ static int new_map(struct xr_maps *s, struct xnudrm_hdr *h, struct xnudrm_range 
     // OPEN negotiated 16 KiB aliases before passing a system heap. The
     // CPU-only control ring uses the same ordered pages as a data slot.
     bool system = s->system_heap >= 0;
-    b->fd = allocate(system ? s->system_heap : s->heap, size);
+#ifdef XR_RING
+    b->ordinary = h->arg0 == XR_ALLOCATE_MAP;
+    if (window) {
+        b->fd = xr_take_window(s, size, &key);
+        if (b->fd == -ENOENT) {
+            // No allocation attempted. Do not manufacture an XnuDrm slot.
+            free(b);
+            h->arg0 = 0;
+            return 0;
+        }
+    }
+    else
+#endif
+        b->fd = allocate(system ? s->system_heap : s->heap, size);
     if (b->fd < 0) { int err = b->fd; free(b); return err; }
     b->va = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, b->fd, 0);
     if (b->va == MAP_FAILED) { int err = errno; close(b->fd); free(b); return -err; }
     b->size = size;
     atomic_init(&b->refs, 1);
+#ifdef XR_RING
+    if (window) xr_clear_padding(b->va, size, &key);
+#endif
     int n = ranges_for(s, b, out, capacity, system);
     if (n <= 0) { put(b); return n ? n : -EINVAL; }
 
@@ -198,6 +234,7 @@ static int unmap(struct xr_maps *s, uint64_t id) {
     if (b) *p = b->next;
 #ifdef XR_RING
     if (b && b == s->control) xr_ring_stop(b->va);
+    else if (b) xr_window_offer(s, b);
 #endif
     pthread_mutex_unlock(&s->lock);
     if (!b) return -ENOENT;
@@ -237,13 +274,13 @@ int xr_maps_take_fd(struct xr_maps *s, uint64_t token, uint64_t bytes) {
     int fd = -1;
     if (b && !b->bound && b->size == xr_map_size(bytes)) {
         fd = fcntl(b->fd, F_DUPFD_CLOEXEC, 3);
-        if (fd >= 0) b->bound = true;
+        if (fd >= 0) { b->bound = true; b->logical = bytes; }
     }
     pthread_mutex_unlock(&s->lock);
     return fd;
 }
 
-Xm2vBuffer *xr_bind_file(int fd, Xm2vDevice *dev, uint64_t token, uint64_t bytes, void **base) {
+Xm2vBuffer *xr_bind_file(int fd, Xm2vDevice *dev, uint64_t token, uint64_t bytes, void **base, struct backing **mapping) {
     size_t size = xr_map_size(bytes);
     if (fd < 0) return NULL;
     struct backing *b = (dev && base && token && size) ? calloc(1, sizeof *b) : NULL;
@@ -257,7 +294,10 @@ Xm2vBuffer *xr_bind_file(int fd, Xm2vDevice *dev, uint64_t token, uint64_t bytes
     b->renderer = true;
 #endif
     atomic_init(&b->refs, 1);
-    return bind_pages(b, dev, bytes, base);
+    atomic_init(&b->notify, 0);
+    Xm2vBuffer *buf = bind_pages(b, dev, bytes, base);
+    if (mapping) *mapping = buf ? b : NULL;
+    return buf;
 }
 #else
 Xm2vBuffer *xr_maps_bind(struct xr_maps *s, Xm2vDevice *dev, uint64_t token, uint64_t bytes, void **base) {
