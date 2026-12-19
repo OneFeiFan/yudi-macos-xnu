@@ -89,7 +89,13 @@ identifier "$1"
 duration=$2
 case "$duration" in ''|*[!0-9]*) die 'Expected numeric time limit';; esac
 [ "$duration" -ge 2 ] && [ "$duration" -le 3600 ] || die 'Time limit must be between 2 and 3600 seconds'
-session=$root/visible-ab/$1
+# The optional directory contains SESSION_TAG.host.log, .frames.csv, etc.
+session_dir=${YUDI_GPU_DIAG_SESSION_DIR:-$root/visible-ab}
+case "$session_dir" in /*) ;; *) die 'Expected an absolute session directory';; esac
+case "$session_dir" in *[[:cntrl:]]*) die 'Invalid session directory';; esac
+session=${session_dir%/}/$1
+trace_kb=${YUDI_GPU_DIAG_TRACE_KB:-4096}
+case "$trace_kb" in 4096|12288) ;; *) die 'Expected 4096 or 12288 KiB per CPU';; esac
 faultcount=$kgsl/snapshot/faultcount
 
 proc_start() {
@@ -120,7 +126,7 @@ finish() {
         cat "$stats"
     done > "$out/percpu.log"
     dmesg | tail -n 750 > "$out/kernel.tail"
-    tail -n 800 "$session.host.log" > "$out/host.tail"
+    tail -n 800 "$session.host.log" > "$out/host.tail" || echo 'host tail unavailable' >> "$out/probes.log"
     tail -n 250 "$session.bridge.log" > "$out/bridge.tail"
     tail -n 500 "$session.frames.csv" > "$out/frames.tail.csv"
     logcat -b main -b system -d -t 700 -s MiuiSentinel:D MiuiSentinelService:D > "$out/sentinel.tail" 2>&1 || true
@@ -133,7 +139,7 @@ printf '0\n' > "$trace/tracing_on"
 trap 'printf "0\n" > "$trace/tracing_on" 2>/dev/null || true' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-printf '4096\n' > "$trace/buffer_size_kb"
+printf '%s\n' "$trace_kb" > "$trace/buffer_size_kb"
 printf 'boot\n' > "$trace/trace_clock"
 printf '1\n' > "$trace/options/overwrite"
 printf 'idle idle\n' > "$out/phase"
@@ -196,11 +202,104 @@ else
     printf 'missing kernel snapshot; live ring kept until userspace observes fault\n' >> "$out/probes.log"
 fi
 
+# Each append-only log has its own device:inode:size and byte cursor. Keep
+# the observed size separately so losing even an incomplete line is detected.
+log_stat() { stat -Lc '%d:%i:%s' "$1"; }
+scan_log() {
+    local file=$1 previous=$2 cursor=$3 dest=$4 current size base
+    current=$(log_stat "$file") || { echo "$file unavailable" >> "$out/telemetry-loss.log"; return 1; }
+    size=${current##*:}
+    if [ "${current%:*}" != "${previous%:*}" ]; then
+        echo "$file replaced" >> "$out/telemetry-loss.log"
+        return 1
+    fi
+    if [ "$size" -lt "${previous##*:}" ]; then
+        echo "$file truncated" >> "$out/telemetry-loss.log"
+        return 1
+    fi
+    log_meta=$current
+    log_cursor=$cursor
+    [ "$size" -gt "${previous##*:}" ] || return 0
+
+    # Start with the preceding byte and discard its line. A partial record
+    # already present at arm time must never be charged to the new run.
+    # The extra LF makes the final unterminated record extend past the
+    # snapshot. Leave its bytes on disk for the next poll, without a fixed
+    # overlap limit. Account for bytes in the C locale, including UTF-8.
+    base=$((cursor > 0 ? cursor - 1 : 0))
+    log_cursor=$({
+        tail -c "+$((base+1))" "$file" | head -c "$((size-base))"
+        printf '\n'
+    } | LC_ALL=C awk -v start="$base" -v pos="$cursor" -v end="$size" \
+        -v kind="$dest" -v dest="$out/$dest" -v prior="$kernel_abandoned" '
+        BEGIN { seen = start }
+        {
+            seen += length($0) + 1
+            if (seen > end) next
+            if (NR == 1 && pos > 0) { pos = seen; next }
+            pos = seen
+            if (kind == "ring-fault.log") {
+                if (/(^|[[:space:]])renderer_error=1([[:space:]]|$)|renderer start failed|hostcall lost|device_open [(]client version / ||
+                    /hostcall seq=[0-9]+ (.* )?(status=-[1-9][0-9]*|errno=[1-9][0-9]*)([[:space:]]|$)/ ||
+                    /(^|[^[:alnum:]_])VK_ERROR_(DEVICE_LOST|OUT_OF_DEVICE_MEMORY)([^[:alnum:]_]|$)/)
+                    print >> dest
+            } else {
+                row = $0
+                sub(/^[[] *[0-9]+[.][0-9]+[]] +/, "", row)
+                sub(/^fki: darwin console: +/, "", row)
+                if (row ~ /^YUDI_SCANOUT_REJECT sid=[0-9]+ /) print >> dest
+                if (row !~ /^YUDI_SCANOUT_RETRY sid=[0-9]+ /) next
+                if (row ~ / outcome=abandoned([[:space:]]|$)/) print >> dest
+                else if (match(row, / abandoned=[1-9][0-9]*([[:space:]]|$)/) &&
+                         substr(row, RSTART + 11, RLENGTH - 11) + 0 > prior)
+                    print >> dest
+            }
+        }
+        END {
+            if (seen != end + 1) exit 1
+            printf "%.0f\n", pos
+        }
+    ') || { echo "$file short or invalid read" >> "$out/telemetry-loss.log"; return 1; }
+}
+poll_logs() {
+    if scan_log "$session.host.log" "$host_meta" "$host_cursor" ring-fault.log; then
+        host_meta=$log_meta
+        host_cursor=$log_cursor
+    fi
+    if [ -n "$kernel_meta" ] && scan_log "$session.kernel.log" "$kernel_meta" "$kernel_cursor" scanout-fault.log; then
+        kernel_meta=$log_meta
+        kernel_cursor=$log_cursor
+    fi
+}
+
 baseline=$(cat "$faultcount")
-host_log_size=$(stat -c %s "$session.host.log")
+host_meta=$(log_stat "$session.host.log")
+host_cursor=${host_meta##*:}
+kernel_meta=
+kernel_cursor=0
+kernel_abandoned=0
+if [ -e "$session.kernel.log" ]; then
+    kernel_meta=$(log_stat "$session.kernel.log")
+    kernel_cursor=${kernel_meta##*:}
+    # abandoned is cumulative for the display instance. Read its last
+    # complete value once. Never replay historical rejection messages.
+    kernel_abandoned=$(head -c "$kernel_cursor" "$session.kernel.log" |
+        LC_ALL=C awk -v end="$kernel_cursor" '
+            { seen += length($0) + 1 }
+            seen <= end && /(^|fki: darwin console: )YUDI_SCANOUT_RETRY sid=[0-9]+ / {
+                for (i = 1; i <= NF; i++)
+                    if ($i ~ /^abandoned=[0-9]+$/) count = substr($i, 11)
+            }
+            END { printf "%.0f\n", count + 0 }
+        ')
+    printf 'kernel_log_offset=%s abandoned_baseline=%s\n' "$kernel_cursor" "$kernel_abandoned" >> "$out/probes.log"
+    printf 'enabled scanout conflict abandonment at %s bytes\n' "$kernel_cursor" >> "$out/probes.log"
+else
+    printf 'missing session kernel log; scanout monitor disabled\n' >> "$out/probes.log"
+fi
 {
     printf 'session=%s host=%s host_start=%s bridge=%s bridge_start=%s faults=%s\n' "$session" "$host" "$host_start" "$bridge" "$bridge_start" "$baseline"
-    printf 'uptime=%s host_log_offset=%s\n' "$(uptime_now)" "$host_log_size"
+    printf 'uptime=%s host_log_offset=%s\n' "$(uptime_now)" "$host_cursor"
     cat /proc/sys/kernel/random/boot_id "$trace/trace_clock"
     date +%s
 } > "$out/baseline.log"
@@ -218,12 +317,16 @@ deadline=$(deadline_after "$duration")
 phase=''
 last_frame=''
 last_presented=''
-last_progress=$(whole_uptime)
+last_progress=0
 reason=''
 high_fd=0
-while [ "$(whole_uptime)" -lt "$deadline" ] && [ ! -f "$out/stop" ]; do
+while :; do
+    # Also drain complete records appended between the last poll and stop.
+    ending=0
+    if [ -f "$out/stop" ] || [ "$(whole_uptime)" -ge "$deadline" ]; then ending=1; fi
     stamp=$(uptime_now)
-    tick=${stamp%%.*}
+    # /proc/uptime has two decimals. Prefix 1 to avoid octal 08/09.
+    tick=$((${stamp%%.*} * 100 + 1${stamp#*.} - 100))
     configured_phase=$(cat "$out/phase")
     frame=$(tail -n 1 "$session.frames.csv")
     serial=$(printf '%s\n' "$frame" | cut -d , -f 2)
@@ -257,6 +360,7 @@ while [ "$(whole_uptime)" -lt "$deadline" ] && [ ! -f "$out/stop" ]; do
         printf 'host_fd_high pid=%s count=%s\n' "$host" "$fds" > "$trace/trace_marker"
         ls -l "/proc/$host/fd" > "$out/fd-high.log" 2>&1 || true
     fi
+    poll_logs
     if [ "$(fault_hits kgsl_mmu_pagefault)" -gt 0 ]; then
         reason=iommu_fault
     elif [ "$faults" != "$baseline" ] || [ "$(fault_hits adreno_gpu_fault)" -gt 0 ]; then
@@ -265,11 +369,19 @@ while [ "$(whole_uptime)" -lt "$deadline" ] && [ ! -f "$out/stop" ]; do
         reason=host_exited
     elif [ "$(proc_start "$bridge")" != "$bridge_start" ]; then
         reason=bridge_exited
+    elif [ -s "$out/ring-fault.log" ]; then
+        reason=ring_host_error
+    elif [ -s "$out/scanout-fault.log" ]; then
+        reason=scanout_incomplete
+    elif [ -s "$out/telemetry-loss.log" ]; then
+        reason=telemetry_lost
     elif [ "$counter_regressed" -eq 1 ]; then
         reason=presentation_counter_regressed
     elif [ -f "$out/guest-fault" ]; then
         reason=guest_reported_fault
-    elif [ "${phase##* }" = active ] && [ "$((tick - last_progress))" -ge 8 ]; then
+    elif [ "$ending" -eq 1 ]; then
+        break
+    elif [ "${phase##* }" = active ] && [ "$((tick - last_progress))" -ge 800 ]; then
         reason=presentation_stalled
     elif [ "$(cat "$trace/tracing_on")" -ne 1 ]; then
         reason=unexpected_trace_stop

@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>yudi · Safari graphics stress</title>
+<style>
+  :root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #080e22; color: #f0f7ff; }
+  body { margin: 0; overflow: hidden; }
+  #scene, #scene > canvas, #tiles { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #scene { background: radial-gradient(ellipse at 32% 42%, #253667, #0b102b 63%, #040812); }
+  #gpu { opacity: .78; }
+  #c0 { opacity: .80; }
+  #c1 { opacity: .67; }
+  #c2 { opacity: .72; }
+  .tile { position: absolute; left: 0; top: 0; width: 50px; height: 50px;
+    box-sizing: border-box; border: 1px solid #fff9; border-radius: 12px;
+    background: linear-gradient(135deg, var(--light), var(--dark)); will-change: transform, opacity; }
+  #hud { position: fixed; top: 16px; left: 16px; max-width: calc(100vw - 32px);
+    padding: 14px 16px; border: 1px solid #8997bf; border-radius: 10px;
+    background: #101935ee; box-sizing: border-box; font-variant-numeric: tabular-nums; }
+  h1 { margin: 0 0 8px; font-size: 15px; }
+  pre { font-size: 12px; line-height: 1.4; margin: 0 0 10px; white-space: pre-wrap; }
+  button { font: inherit; color: #e8faff; background: #21335d; padding: 4px 10px;
+    cursor: pointer; border: 1px solid #8eacd1; border-radius: 4px; }
+</style>
+</head>
+<body>
+<div id="scene" aria-hidden="true">
+  <canvas id="gpu"></canvas><canvas id="c0"></canvas><canvas id="c1"></canvas><canvas id="c2"></canvas>
+  <div id="tiles"></div>
+</div>
+<aside id="hud">
+  <h1>yudi · Safari graphics stress</h1>
+  <pre id="status">Preparing benchmark…</pre>
+  <button id="stop" type="button">Stop</button>
+</aside>
+<script>
+'use strict';
+(() => {
+  const params = new URLSearchParams(location.search);
+  const number = (name, fallback, minimum, maximum) => {
+    const raw = params.get(name);
+    if (raw === null || raw.trim() === '' || !Number.isFinite(Number(raw))) return fallback;
+    return Math.max(minimum, Math.min(maximum, Math.floor(Number(raw))));
+  };
+  const duration = number('seconds', 120, 8, 900);
+  const intensity = number('load', 100, 25, 150);
+  const seed = number('seed', 20261202, 1, 2147483647);
+  const tileCount = Math.round(intensity * 0.96);
+  const spritesPerLayer = Math.round(intensity * 6.4);
+  const glRequested = params.get('webgl') !== 'off';
+  const channelCount = 8;
+  const canvasBudget = 1550000;
+  let target = null;
+  try {
+    if (params.get('beacon')) {
+      const proposed = new URL(params.get('beacon'), location.href);
+      if (proposed.origin === location.origin && /^https?:$/.test(proposed.protocol) &&
+          !proposed.username && !proposed.password) target = proposed.href;
+    }
+  } catch (_) {}
+
+  const status = document.getElementById('status');
+  const stopButton = document.getElementById('stop');
+  const tiles = document.getElementById('tiles');
+  const glCanvas = document.getElementById('gpu');
+  const canvasLayers = [0, 1, 2].map(i => document.getElementById('c' + i));
+  const contexts = canvasLayers.map(canvas => canvas.getContext('2d', {alpha: true}));
+  const phases = [
+    {name: 'canvas', until: 0.10, layers: 2, transforms: false, shader: false},
+    {name: 'composite', until: 0.25, layers: 3, transforms: true, shader: false},
+    {name: 'full', until: 1.0, layers: 3, transforms: true, shader: true}
+  ].map(spec => ({...spec, frames: 0, gapCount: 0, gapTotal: 0, maxGap: 0,
+    missed: 0, startedMs: null, finishedMs: null}));
+
+  let rng = seed >>> 0;
+  function random() {
+    rng ^= rng << 13;
+    rng ^= rng >>> 17;
+    rng ^= rng << 5;
+    return (rng >>> 0) / 4294967296;
+  }
+  const sources = Array.from({length: 3}, () => {
+    const values = new Float32Array(spritesPerLayer * channelCount);
+    for (let i = 0; i < values.length; i++) values[i] = random();
+    return values;
+  });
+  const tileNodes = Array.from({length: tileCount}, (_, i) => {
+    const node = document.createElement('span');
+    const hue = (i * 43 + seed) % 360;
+    node.className = 'tile';
+    node.style.setProperty('--light', 'hsla(' + hue + ',92%,67%,.68)');
+    node.style.setProperty('--dark', 'hsla(' + ((hue + 62) % 360) + ',83%,35%,.33)');
+    tiles.appendChild(node);
+    return node;
+  });
+  const palette = Array.from({length: 24}, (_, i) => 'hsl(' + ((i * 53 + seed) % 360) + ',88%,62%)');
+
+  let width = 0, height = 0, backingWidth = 0, backingHeight = 0;
+  let gl = null, glState = null, glStatus = glRequested ? 'initializing' : 'off';
+  let glFrames = 0;
+  let finalStatus = null, raf = 0, startedAt = 0, lastAt = null, elapsed = 0;
+  let lastHUD = -1000, lastBeacon = 0, phaseIndex = -1, total = 0, secondsHidden = 0;
+  let hiddenAt = null, errors = 0, totalGap = 0, gaps = 0, maxGap = 0;
+  const recent = new Float32Array(360);
+  let recentCursor = 0, recentCount = 0;
+
+  function resize() {
+    width = Math.max(1, innerWidth);
+    height = Math.max(1, innerHeight);
+    const scale = Math.min(1.75, devicePixelRatio || 1, Math.sqrt(canvasBudget / (width * height)));
+    backingWidth = Math.max(1, Math.floor(width * scale));
+    backingHeight = Math.max(1, Math.floor(height * scale));
+    for (let i = 0; i < canvasLayers.length; i++) {
+      const canvas = canvasLayers[i];
+      canvas.width = backingWidth;
+      canvas.height = backingHeight;
+      if (contexts[i]) contexts[i].setTransform(backingWidth / width, 0, 0, backingHeight / height, 0, 0);
+    }
+    const glScale = Math.min(1, Math.sqrt(920000 / (width * height)));
+    glCanvas.width = Math.max(1, Math.floor(width * glScale));
+    glCanvas.height = Math.max(1, Math.floor(height * glScale));
+    if (gl) gl.viewport(0, 0, glCanvas.width, glCanvas.height);
+  }
+
+  function initGL() {
+    if (!glRequested) return;
+    try {
+      gl = glCanvas.getContext('webgl', {
+        alpha: false, antialias: false, depth: false, stencil: false,
+        preserveDrawingBuffer: false, powerPreference: 'high-performance'
+      });
+      if (!gl) { glStatus = 'unavailable'; return; }
+      const compile = (type, text) => {
+        const shader = gl.createShader(type);
+        gl.shaderSource(shader, text);
+        gl.compileShader(shader);
+        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+          const message = gl.getShaderInfoLog(shader);
+          gl.deleteShader(shader);
+          throw new Error(message || 'shader compilation failed');
+        }
+        return shader;
+      };
+      const vertex = compile(gl.VERTEX_SHADER, 'attribute vec2 p; void main(){ gl_Position=vec4(p,0.,1.); }');
+      const fragment = compile(gl.FRAGMENT_SHADER, [
+        '#ifdef GL_FRAGMENT_PRECISION_HIGH',
+        'precision highp float;',
+        '#else',
+        'precision mediump float;',
+        '#endif',
+        'uniform vec2 size; uniform float tick; uniform float seed;',
+        'void main() {',
+        '  vec2 p = (gl_FragCoord.xy / size - .5) * vec2(size.x/size.y, 1.);',
+        '  vec2 z = p; float acc = 0.;',
+        '  for (int i=0; i<26; ++i) {',
+        '    float s = float(i) + seed;',
+        '    z = vec2(sin(z.y*2.9 + p.x + tick*.7 + s), cos(z.x*2.7 + p.y - tick*.6 + s));',
+        '    acc += sin(z.x*2. + z.y*3. + .17*s);',
+        '  }',
+        '  float v = .5 + acc / 29.;',
+        '  gl_FragColor = vec4(.32+.31*sin(v*4.+tick+p.x), .39+.28*cos(v*5.5-tick*.8+p.y),',
+        '                      .58+.25*sin(v*8.+p.x+p.y), 1.);',
+        '}'
+      ].join('\n'));
+      const program = gl.createProgram();
+      gl.attachShader(program, vertex);
+      gl.attachShader(program, fragment);
+      gl.linkProgram(program);
+      gl.deleteShader(vertex);
+      gl.deleteShader(fragment);
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        const message = gl.getProgramInfoLog(program);
+        gl.deleteProgram(program);
+        throw new Error(message || 'shader linking failed');
+      }
+      gl.useProgram(program);
+      const buffer = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+      const position = gl.getAttribLocation(program, 'p');
+      gl.enableVertexAttribArray(position);
+      gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
+      glState = {program, buffer, tick: gl.getUniformLocation(program, 'tick'), size: gl.getUniformLocation(program, 'size')};
+      gl.uniform1f(gl.getUniformLocation(program, 'seed'), (seed % 999) / 999);
+      gl.clearColor(.09, .12, .24, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      if (gl.getError() !== gl.NO_ERROR || gl.isContextLost()) throw new Error('WebGL setup failed');
+      glStatus = 'ready';
+    } catch (error) {
+      glStatus = 'fallback: ' + String(error.message || error).slice(0, 90);
+      glState = null;
+      glCanvas.style.display = 'none';
+    }
+  }
+
+  function drawLayer(layer, tick, amount) {
+    const ctx = contexts[layer];
+    if (!ctx) return;
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.clearRect(0, 0, width, height);
+    ctx.globalCompositeOperation = layer === 1 ? 'lighter' : 'source-over';
+    const values = sources[layer];
+    const time = tick * (layer + 1) * .22;
+    const count = Math.floor(spritesPerLayer * amount);
+    for (let i = 0; i < count; i++) {
+      const k = i * channelCount;
+      const theta = time + values[k + 2] * 6.283;
+      const r = 5 + values[k + 3] * 42;
+      const x = values[k] * width + Math.sin(theta) * (12 + values[k + 4] * 130);
+      const y = values[k + 1] * height + Math.cos(theta * .82) * (12 + values[k + 5] * 112);
+      ctx.globalAlpha = .12 + values[k + 6] * .54;
+      const color = palette[Math.floor(values[k + 7] * palette.length)];
+      if (i % 3 === 0) {
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.ellipse(x, y, r, r * .46, theta, 0, 6.283);
+        ctx.fill();
+      } else {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1 + values[k + 6] * 4;
+        ctx.beginPath();
+        ctx.moveTo(x - r, y);
+        ctx.quadraticCurveTo(x + r * Math.cos(theta), y + r, x + r, y - r * .3);
+        ctx.stroke();
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawTiles(tick) {
+    for (let i = 0; i < tileNodes.length; i++) {
+      const node = tileNodes[i];
+      const spin = tick * (.60 + i % 9 * .07) + i * .73;
+      const x = (i * 83 % Math.max(width - 50, 1)) + Math.sin(spin) * 55;
+      const y = (i * 61 % Math.max(height - 50, 1)) + Math.cos(spin * .9) * 47;
+      const scale = .65 + Math.sin(spin * .67) * .24 + i % 4 * .12;
+      node.style.transform = 'translate3d(' + x.toFixed(1) + 'px,' + y.toFixed(1) +
+        'px,0) rotate(' + (spin * 47 % 360).toFixed(1) + 'deg) scale(' + scale.toFixed(2) + ')';
+      node.style.opacity = (.44 + .34 * Math.sin(spin * 1.13)).toFixed(2);
+    }
+  }
+
+  function drawGL(tick) {
+    if (!glState) return;
+    gl.uniform1f(glState.tick, tick % 100);
+    gl.uniform2f(glState.size, glCanvas.width, glCanvas.height);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    glFrames++;
+  }
+
+  function quantile(percent) {
+    if (!recentCount) return 0;
+    const values = recent.slice(0, recentCount).sort();
+    return values[Math.floor((values.length - 1) * percent)];
+  }
+  const round = value => Math.round(value * 100) / 100;
+  const phaseKey = () => phases[phaseIndex]?.name || 'setup';
+  function snapshot() {
+    const hidden = secondsHidden + (hiddenAt === null ? 0 : (performance.now() - hiddenAt) / 1000);
+    return {version: 1, seed, duration, intensity, state: finalStatus || 'running',
+      phase: phaseKey(), elapsed_s: round(elapsed / 1000), hidden_s: round(hidden),
+      viewport: [width, height], backing: [backingWidth, backingHeight], frames: total,
+      gl_frames: glFrames, gl: glStatus, errors,
+      mean_ms: round(gaps ? totalGap / gaps : 0), recent_p50_ms: round(quantile(.5)),
+      recent_p95_ms: round(quantile(.95)), max_ms: round(maxGap),
+      phases: phases.map(p => ({name: p.name, frames: p.frames, start_ms: p.startedMs,
+        end_ms: p.finishedMs, gap_count: p.gapCount, missed_50ms: p.missed,
+        mean_ms: round(p.gapCount ? p.gapTotal / p.gapCount : 0), max_ms: round(p.maxGap)}))};
+  }
+  function report(event) {
+    const detail = Object.assign({event}, snapshot());
+    window.dispatchEvent(new CustomEvent('yudi-stress', {detail}));
+    if (!target) return;
+    const json = JSON.stringify(detail);
+    try {
+      if (navigator.sendBeacon && navigator.sendBeacon(target, new Blob([json], {type: 'application/json'}))) return;
+      fetch(target, {method: 'POST', body: json, headers: {'Content-Type': 'application/json'},
+        keepalive: true, credentials: 'same-origin'}).catch(() => {});
+    } catch (_) {}
+  }
+  function updateHUD() {
+    const result = snapshot();
+    status.textContent = result.state.toUpperCase() + ' · ' + result.phase +
+      ' · ' + result.elapsed_s.toFixed(1) + '/' + duration + ' s\n' +
+      'Frames ' + total + ' · WebGL ' + glFrames + ' (' + glStatus + ')\n' +
+      'Recent p95 ' + result.recent_p95_ms.toFixed(1) + ' ms · peak ' + result.max_ms.toFixed(1) + ' ms\n' +
+      'Canvas ' + backingWidth + '×' + backingHeight + ' · DOM ' + tileCount + ' · seed ' + seed;
+  }
+  function finish(state) {
+    if (finalStatus) return;
+    finalStatus = state;
+    if (raf) cancelAnimationFrame(raf);
+    if (phaseIndex >= 0) phases[phaseIndex].finishedMs = Math.round(elapsed);
+    stopButton.disabled = true;
+    updateHUD();
+    report('finish');
+  }
+
+  function render(now) {
+    if (finalStatus) return;
+    elapsed = Math.max(0, now - startedAt);
+    if (elapsed >= duration * 1000) { finish('completed'); return; }
+    const index = phases.findIndex(phase => elapsed < phase.until * duration * 1000);
+    const phase = phases[index];
+    if (index !== phaseIndex) {
+      if (phaseIndex >= 0) phases[phaseIndex].finishedMs = Math.round(elapsed);
+      phaseIndex = index;
+      phase.startedMs = Math.round(elapsed);
+      tiles.style.visibility = phase.transforms ? 'visible' : 'hidden';
+      glCanvas.style.visibility = phase.shader && glState ? 'visible' : 'hidden';
+      report('phase');
+    }
+    if (lastAt !== null) {
+      const delta = now - lastAt;
+      recent[recentCursor++ % recent.length] = delta;
+      recentCount = Math.min(recent.length, recentCount + 1);
+      totalGap += delta;
+      gaps++;
+      maxGap = Math.max(maxGap, delta);
+      phase.gapTotal += delta;
+      phase.gapCount++;
+      phase.maxGap = Math.max(phase.maxGap, delta);
+      if (delta > 50) phase.missed++;
+    }
+    lastAt = now;
+    const tick = elapsed / 1000;
+    try {
+      if (phase.shader) drawGL(tick);
+      for (let i = 0; i < phase.layers; i++) drawLayer(i, tick, index === 0 ? .50 : index === 1 ? .75 : 1);
+      if (phase.transforms) drawTiles(tick);
+    } catch (error) {
+      errors++;
+      console.error('YUDI_STRESS_DRAW_ERROR', error);
+      finish('draw-error');
+      return;
+    }
+    phase.frames++;
+    total++;
+    if (elapsed - lastHUD >= 750) { lastHUD = elapsed; updateHUD(); }
+    if (elapsed - lastBeacon >= 5000) { lastBeacon = elapsed; report('sample'); }
+    raf = requestAnimationFrame(render);
+  }
+
+  window.__YUDI_STRESS__ = Object.freeze({snapshot, stop: () => finish('stopped')});
+  glCanvas.addEventListener('webglcontextlost', event => {
+    event.preventDefault();
+    glState = null;
+    glStatus = 'context-lost';
+    glCanvas.style.display = 'none';
+    report('context-lost');
+  });
+  stopButton.addEventListener('click', () => finish('stopped'));
+  window.addEventListener('resize', resize, {passive: true});
+  document.addEventListener('visibilitychange', () => {
+    const now = performance.now();
+    if (document.hidden) hiddenAt = now;
+    else if (hiddenAt !== null) { secondsHidden += (now - hiddenAt) / 1000; hiddenAt = null; }
+    lastAt = null;
+    report('visibility');
+  });
+  window.addEventListener('pagehide', () => finish('pagehide'));
+  resize();
+  initGL();
+  startedAt = performance.now();
+  if (document.hidden) hiddenAt = startedAt;
+  updateHUD();
+  report('start');
+  raf = requestAnimationFrame(render);
+  window.setTimeout(() => {
+    if (finalStatus) return;
+    elapsed = performance.now() - startedAt;
+    finish('completed');
+  }, duration * 1000);
+})();
+</script>
+</body>
+</html>

@@ -7,7 +7,7 @@ set -eu
 # Run follow first and use the same RUN_ID for all commands.
 # consume RUN_ID COLLECTOR accepts saved Android dmesg lines on stdin.
 die() { printf '%s\n' "$*" >&2; exit 1; }
-[ "$#" -eq 3 ] || [ "$#" -eq 4 ] || die "Expected follow|guest-command|guest-script|consume RUN_ID arguments"
+[ "$#" -eq 3 ] || [ "$#" -eq 4 ] || die "Expected follow|guest-command|compact-command|guest-script|consume RUN_ID arguments"
 mode=$1
 id=$2
 shift 2
@@ -45,6 +45,15 @@ AND subsystem == "org.yudi.m2v" AND category == "gpu-recovery"
 AND (eventMessage BEGINSWITH "event=device_lost" OR eventMessage BEGINSWITH "event=vulkan_device_loss_reason"
 OR eventMessage BEGINSWITH "event=recovery_begin" OR eventMessage BEGINSWITH "event=recovery_failed"
 OR eventMessage BEGINSWITH "event=recovery_succeeded"))
+OR (subsystem == "com.apple.SkyLight" AND category == "default" AND (
+    (process == "Finder" AND eventMessage BEGINSWITH "SLSTransaction decode timed out error ")
+    OR (process == "WindowServer" AND eventMessage BEGINSWITH "transaction " AND eventMessage ENDSWITH " timed out")))
+OR (process == "loginwindow" AND subsystem == "com.apple.loginUI" AND category == "Windows"
+AND eventMessage BEGINSWITH "-[LUI2MultiWindowController prepareWindowsWithCompletion:]"
+AND eventMessage ENDSWITH "timed out")
+OR ((process == "Dock" OR process == "WindowManager" OR process == "CursorUIViewService")
+AND subsystem == "com.apple.coreanimation" AND category == "Render"
+AND eventMessage BEGINSWITH "fence tx observer " AND eventMessage CONTAINS "timed out after ")
 OR (process == "WindowServer" AND (eventMessage CONTAINS "AccessRevoked"
 OR (subsystem == "com.apple.coreanimation" AND eventMessage CONTAINS "timed out fence")
 OR eventMessage BEGINSWITH "YUDI_SCANOUT_WRITE "
@@ -71,14 +80,15 @@ OR eventMessage BEGINSWITH "YUDI_DARWIN_GROW_WITNESS "
 OR eventMessage BEGINSWITH "YUDI_DARWIN_PIPELINE_WITNESS "
 OR eventMessage BEGINSWITH "YUDI_BOMAP witness-v1 "
 OR eventMessage BEGINSWITH "YUDI_DARWIN_COMMAND_PUBLISHED "
+OR eventMessage BEGINSWITH "YUDI_COMMAND_UPLOAD "
 OR eventMessage BEGINSWITH "YUDI_DARWIN_PIPELINE_COMPANION "))
 OR ((process == "WindowServer" OR process == "com.apple.WebKit.GPU" OR process == "mediaanalysisd")
 AND subsystem == "org.yudi.m2v" AND category == "gpu-recovery"
 AND eventMessage BEGINSWITH "event=local_submit_validation_lost ")'
 probe="YUDI_GPU_RELAY_PROBE_$id"
-predicate="$predicate OR (process == \"logger\" AND eventMessage == \"$probe\")"
+predicate="$predicate OR (process == \"logger\" AND (eventMessage == \"$probe\" OR eventMessage == \"$probe.DONE\"))"
 printf 'YUDI_GUEST_LIVE %s anchor guest_epoch_s=%s guest_tz=%s\n' "$id" "$(/bin/date +%s)" "$(/bin/date +%z)"
-/usr/bin/log stream --style compact --level info --predicate "$predicate" >"$tmp/stream" 2>/dev/null &
+/usr/bin/log stream --style compact --level info --predicate "$predicate" >"$tmp/stream" 2>/dev/console &
 source_pid=$!
 ( /bin/sleep "$seconds"; kill "$source_pid" 2>/dev/null || true ) &
 timer_pid=$!
@@ -90,19 +100,40 @@ function stream_ready(source) {
 }
 /^[0-9][0-9][0-9][0-9]-/ {
     sub(/\r$/, "")
+    if ($0 ~ /[[:space:]]logger\[/ && length(probe) &&
+        substr($0,length($0)-length(probe)-4) == (probe ".DONE")) exit
     if ($0 ~ /[[:space:]]logger\[/ && substr($0,length($0)-length(probe)+1) == probe) {
         stream_ready("logger_probe")
         next
     }
     process = ""
     for (i = 3; i <= 5 && i <= NF; i++) {
-        if ($i ~ /^(WindowServer|com[.]apple[.]WebKit[.]GPU|mediaanalysisd)\[[[:xdigit:]]+:[[:xdigit:]]+\]$/)
+        if ($i ~ /^(WindowServer|com[.]apple[.]WebKit[.]GPU|mediaanalysisd|Dock|WindowManager|CursorUIViewService|loginwindow|Finder)\[[[:xdigit:]]+:[[:xdigit:]]+\]$/)
             process = $i
     }
     if (process == "") next
     event = ""
     detail = ""
-    if (match($0, /YUDI_BOMAP [a-z][a-z-]* device=[^[:space:]]+ size=[0-9]+ status=0x[[:xdigit:]]+ cached=[0-9]+ evicted=[0-9]+ reclaimed=[0-9]+$/)) {
+    if (process ~ /^Finder\[/) {
+        if ($0 !~ /\[com[.]apple[.]SkyLight:default\] SLSTransaction decode timed out error [0-9]+$/ || length($NF)>10) next
+        event = "sl_decode_timeout"
+        detail = " error=" $NF
+    } else if (process ~ /^WindowServer\[/ && $0 ~ /\[com[.]apple[.]SkyLight:default\] transaction [0-9]+ timed out$/) {
+        if (length($(NF-2))>20) next
+        event = "sl_transaction_timeout"
+        detail = " transaction=" $(NF-2)
+    } else if (process ~ /^loginwindow\[/) {
+        if ($0 !~ /\[com[.]apple[.]loginUI:Windows\] -\[LUI2MultiWindowController prepareWindowsWithCompletion:\](_block_invoke(_[0-9]+)?)?(:[0-9]+)?: timed out$/) next
+        event = "lock_prepare_timeout"
+    } else if (process ~ /^(Dock|WindowManager|CursorUIViewService)\[/) {
+        if (!match($0, /\[com[.]apple[.]coreanimation:Render\] fence tx observer [[:xdigit:]]+ timed out after [0-9]+[.][0-9]+$/)) next
+        if (length($(NF-4)) > 16 || length($NF) > 16 || $NF + 0 <= 0) next
+        event = "ca_observer_timeout"
+        detail = " observer=" $(NF-4) " seconds=" $NF
+    } else if (process !~ /^mediaanalysisd\[/ && match($0, /YUDI_COMMAND_UPLOAD bytes=[0-9]+ calls=[0-9]+ unmerged=[0-9]+( joined=[0-9]+)?$/)) {
+        event = "command_upload"
+        detail = " " substr($0, RSTART, RLENGTH)
+    } else if (match($0, /YUDI_BOMAP [a-z][a-z-]* device=[^[:space:]]+ size=[0-9]+ status=0x[[:xdigit:]]+ cached=[0-9]+ evicted=[0-9]+ reclaimed=[0-9]+$/)) {
         event = "bomap"
         detail = " " substr($0, RSTART, RLENGTH)
     } else if (match($0, /YUDI_PRESSURE_TRIM epoch=[0-9]+ source=(local|relay) cached=[0-9]+ cache_bytes=[0-9]+ retired=[0-9]+ retire_bytes=[0-9]+ pending=[0-9]+$/)) {
@@ -179,14 +210,14 @@ function stream_ready(source) {
     terminal = (process ~ /^WindowServer\[/ && event == "recovery_failed")
     if (terminal) {
         if (terminal_seen++) next
-    } else if (event == "scanout_write" || event == "surface_handoff" || event == "bomap" || event == "pressure_trim") {
+    } else if (event == "command_upload" || event == "scanout_write" || event == "surface_handoff" || event == "bomap" || event == "pressure_trim") {
         wall_second = $1 "T" substr($2, 1, 8)
         bucket = event == "bomap" && process ~ /^mediaanalysisd\[/ ? "media_bomap" : event
         if (wall_second != last_second[bucket]) { last_second[bucket] = wall_second; this_second[bucket] = 0 }
         if (this_second[bucket]++ >= 12) { dropped[bucket]++; next }
     } else if (event ~ /^(ib_lineage|ib_edge|cs_access|command_published|pipeline_companion|grow_witness|pipeline_witness|bomap_witness|local_submit_validation_lost)$/) {
         if (count[event]++ >= 16) { dropped[event]++; next }
-    } else if (event ~ /^(ca_fence_timeout|render_array|render_array_error|render_target|submit_loss|render_rejected|render_abandoned|composition_native_error)$/) {
+    } else if (event ~ /^(sl_decode_timeout|sl_transaction_timeout|lock_prepare_timeout|ca_observer_timeout|ca_fence_timeout|render_array|render_array_error|render_target|submit_loss|render_rejected|render_abandoned|composition_native_error)$/) {
         if (count[event]++ >= 32) { dropped[event]++; next }
     } else if (recovery++ >= 64) { dropped["recovery"]++; next }
     printf "YUDI_GUEST_LIVE %s event guest_seq=%d guest_wall=%sT%s guest_process=%s guest_event=%s%s\n", \
@@ -200,6 +231,10 @@ END {
         fflush()
     }
 }' < "$tmp/stream"
+# A completed run can terminate the consumer before the log producer.
+# Reap only the producer this script started. The timer still bounds a
+# lost completion marker or an interrupted Android session.
+kill "$source_pid" 2>/dev/null || true
 if wait "$source_pid"; then result=0; else result=$?; fi
 source_pid=
 printf 'YUDI_GUEST_LIVE %s end log_stream_exit=%s\n' "$id" "$result"
@@ -212,6 +247,26 @@ guest_command() {
     guest_script
     printf '%s\n' YUDI_FIRST_FAULT_LOG_EOF
     printf "/bin/sh '%s' '%s' '%s' </dev/null >/dev/null 2>/dev/console &\n" "$guest" "$id" "$1"
+}
+
+# Sending the full script at 250 ms per line can outlast the capture
+# allowance. Build the short form from this exact relay, never a copied blob.
+compact_command() {
+    digest=$(guest_script | sha256sum | cut -d ' ' -f 1)
+    case "$digest" in ''|*[!0-9a-f]*) die "Missing relay digest";; esac
+    [ "${#digest}" = 64 ] || die "Invalid relay digest"
+    printf 'p=/private/tmp/yudi-first-fault-log-%s.sh\nh=%s\n' "$id" "$digest"
+    printf "%s\n" "/usr/bin/base64 -D <<'YUDI_DIAG_GZIP' | /usr/bin/gzip -dc > \"\$p\""
+    guest_script | gzip -c | base64 | awk '
+        {buf=buf $0; while(length(buf)>=96){print substr(buf,1,96); buf=substr(buf,97)}}
+        END {if(length(buf)) print buf; if(!NR) exit 1}'
+    printf '%s\n' YUDI_DIAG_GZIP
+    cat <<'CHECK_RELAY'
+if test "$(/usr/bin/shasum -a 256 "$p" | /usr/bin/cut -d' ' -f1)" = "$h"; then
+echo DIAG_SHA_OK_$h
+CHECK_RELAY
+    printf '/bin/sh "$p" "%s" "%s" </dev/null >/dev/null 2>/dev/console &\n' "$id" "$1"
+    printf '%s\n' 'else echo DIAG_SHA_FAIL_$h' 'fi'
 }
 
 consume() {
@@ -278,20 +333,38 @@ function compare_sample(row, reading, stamp,   a,t,seed,n,k,shape,slot,fields_co
         if (anchored++) next
     } else if (message ~ /^stream_ready source=(logger_probe|event)$/) {
         if (!anchored || ended || ready++) next
-    } else if (message ~ /^event guest_seq=[0-9]+ guest_wall=[-0-9]+T[:.0-9]+([+-][0-9][0-9][0-9][0-9]|Z)? guest_process=(WindowServer|com[.]apple[.]WebKit[.]GPU|mediaanalysisd)\[[[:xdigit:]]+:[[:xdigit:]]+\] guest_event=[a-z_]+( |$)/) {
+    } else if (message ~ /^event guest_seq=[0-9]+ guest_wall=[-0-9]+T[:.0-9]+([+-][0-9][0-9][0-9][0-9]|Z)? guest_process=(WindowServer|com[.]apple[.]WebKit[.]GPU|mediaanalysisd|Dock|WindowManager|CursorUIViewService|loginwindow|Finder)\[[[:xdigit:]]+:[[:xdigit:]]+\] guest_event=[a-z_]+( |$)/) {
         field_count = split(message, fields, " ")
         if (fields[4] ~ /^guest_process=mediaanalysisd\[/ && fields[5] !~ /^guest_event=(bomap|pressure_trim|submit_loss|ib_lineage|cs_access|command_published|pipeline_companion|grow_witness|pipeline_witness|bomap_witness|local_submit_validation_lost)$/) next
+        # Clients can expire before WindowServer, or without a server timeout.
+        # Do not let unrelated client messages advance the stream sequence.
+        client = fields[4] ~ /^guest_process=(Dock|WindowManager|CursorUIViewService)\[/
+        observer = fields[5] == "guest_event=ca_observer_timeout"
+        if (client != observer) next
+        login = fields[4] ~ /^guest_process=loginwindow\[/
+        prepare = fields[5] == "guest_event=lock_prepare_timeout"
+        if (login != prepare || (prepare && field_count != 5)) next
+        if (observer && (field_count != 7 || fields[6] !~ /^observer=[[:xdigit:]]+$/ ||
+                         length(fields[6]) > 25 || fields[7] !~ /^seconds=[0-9]+[.][0-9]+$/ ||
+                         length(fields[7]) > 24 || substr(fields[7],9)+0 <= 0)) next
+        finder = fields[4] ~ /^guest_process=Finder\[/
+        decode = fields[5] == "guest_event=sl_decode_timeout"
+        tx = fields[5] == "guest_event=sl_transaction_timeout"
+        if (finder != decode || (decode && (field_count != 6 ||
+            fields[6] !~ /^error=[0-9]+$/ || length(fields[6]) > 16))) next
+        if (tx && (fields[4] !~ /^guest_process=WindowServer\[/ || field_count != 6 ||
+                   fields[6] !~ /^transaction=[0-9]+$/ || length(fields[6]) > 32)) next
+        if (fields[5] == "guest_event=ca_fence_timeout" &&
+            (fields[4] !~ /^guest_process=WindowServer\[/ || field_count != 6 ||
+             fields[6] !~ /^fence=(0x)?[[:xdigit:]]+$/)) next
         seq = substr(fields[2], 11) + 0
         if (!anchored || seq <= previous || ended) next
         previous = seq
-        # Capture at the first compositor timeout, even during a lock or
-        # wake phase marked idle. Keep subsequent events for the timeline.
+        # Compositor, SkyLight and lock preparation timeouts stay on the
+        # timeline as notes. They must not consume the first fault latch.
+        # Presentation stalls and host/GPU failures have independent guards.
         if (fields[4] ~ /^guest_process=WindowServer\[/ &&
-            (fields[5] == "guest_event=recovery_failed" ||
-             (fields[5] == "guest_event=ca_fence_timeout" && field_count == 6 &&
-              fields[6] ~ /^fence=(0x)?[[:xdigit:]]+$/))) {
-            if (!fault++) action = "guest-fault"
-        }
+            fields[5] == "guest_event=recovery_failed" && !fault++) action = "guest-fault"
     } else if (message ~ /^dropped guest_event=[a-z_]+ count=[0-9]+$/) {
         if (!anchored || ended) next
     } else if (message ~ /^end log_stream_exit=[0-9]+$/) {
@@ -316,6 +389,11 @@ guest-script)
     duration "$1"
     guest_script
     ;;
+compact-command)
+    [ "$#" -eq 1 ] || die 'Expected compact-command RUN_ID SECONDS'
+    duration "$1"
+    compact_command "$1"
+    ;;
 guest-command)
     [ "$#" -eq 1 ] || die 'Expected guest-command RUN_ID SECONDS'
     duration "$1"
@@ -332,4 +410,3 @@ follow)
     ;;
 *) die "Unknown mode: $mode";;
 esac
-

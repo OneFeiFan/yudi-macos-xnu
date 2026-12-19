@@ -18,7 +18,14 @@ relay=$dir/forward-gpu-guest-log.sh
 history=$dir/collect-gpu-guest-incident.sh
 out=$root/first-fault/$id
 launcher=$root/first-fault/$id.launcher
-test -r "$collector" && test -r "$relay" && test -r "$history" && test -w "$root/console"
+test -r "$collector" && test -r "$relay" && test -r "$history"
+# Bind both guest programs to the selected session, including the background
+# history query. An old work disk can leave a writable but inactive console.
+default_console="$root/console"
+export YUDI_GPU_DIAG_CONSOLE=${YUDI_GPU_DIAG_CONSOLE:-$default_console}
+test -w "$YUDI_GPU_DIAG_CONSOLE" &&
+    test "$(cat /sys/module/xnu/parameters/console_in)" = "$YUDI_GPU_DIAG_CONSOLE" ||
+    { echo 'Guest console does not match the running session' >&2; exit 1; }
 mkdir -p "$root/first-fault"
 [ ! -e "$out" ] && mkdir "$launcher"
 
@@ -38,7 +45,7 @@ guest_relay=$!
 guest_public=${YUDI_GPU_DIAG_GUEST_DIR:-}
 guest_base=${YUDI_GPU_DIAG_GUEST_BASE:-}
 if [ -z "$guest_public$guest_base" ]; then
-    sh "$relay" guest-command "$id" "$seconds" > "$launcher/guest.command"
+    sh "$relay" compact-command "$id" "$seconds" > "$launcher/guest.command"
 else
     case "$guest_base" in
         http://192.168.77.1:[0-9]*) ;;

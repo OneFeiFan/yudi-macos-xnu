@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "device": "yudi",
+  "run": "combo-ring-1219a5d",
+  "gpu": "Adreno 725",
+  "integrated_source": "9b89bdc304fd0db3fa949524952b5722423a7845",
+  "scope": "Experimental A5 work disk; binaries built before consolidation. The default installer does not select this combination.",
+  "binary_sha256": {
+    "firmware/kc.bin": "3f9eb26fa81f76c0ce502550d2c4db6e741ce1f3a7aa4ac2697a79a31b235022",
+    "xm2v-hostcall": "c2ec6375c3e114f684b588897731425d1c8fc03ee19bfc25f8a0c7c10782c3ab",
+    "libxnu_m2v.so": "98f7e36caf4f85aef6dfa2e144494eeddbff79e47414e939e444cff1644eca3b",
+    "map-check.awk": "2364c8954db42f9dc9f953b089229295661e98afc237ef19b812e8dadac260dd",
+    "XnuCpuMetal.bundle/Contents/MacOS/XnuCpuMetal": "097afc2d938e32ac0b0d9b8e7dabf1b5838d3669852a2e163f248ef0a55aa829",
+    "cli/metal-surface": "120764d89b1d3cab03870c910feb13310e1f8f1f49f683ebdb405085bcb612df"
+  },
+  "pressure": {
+    "seed": 20261202,
+    "load": 150,
+    "seconds": [
+      240,
+      90
+    ],
+    "page_frames": [
+      1084,
+      490
+    ],
+    "webgl_frames": [
+      621,
+      325
+    ],
+    "errors": [
+      0,
+      0
+    ],
+    "video_4k_main10_s": [
+      22,
+      22
+    ],
+    "observed_x420": [
+      439,
+      446
+    ],
+    "bridge_fps": [
+      7.217,
+      10.367
+    ],
+    "bridge_p95_ms": [
+      228.0,
+      224.6
+    ],
+    "android_cpu_percent": [
+      61.5,
+      66.2
+    ],
+    "dma_peak_mib": [
+      581.2,
+      740.8
+    ]
+  },
+  "capture": {
+    "shared_single_blit": 4251,
+    "host_uploads": 0,
+    "kgsl_from_first_start_to_last_finish": {
+      "submitted": 28580,
+      "retired": 28580
+    },
+    "recovered_swaps": 403,
+    "abandoned": 0,
+    "lock_prepare_timeout": 1,
+    "ca_observer_timeout": 2,
+    "ca_fence_timeout": 1
+  },
+  "limitations": [
+    "Long gaps of 2.74 s and 3.01 s at the first multi-layer transition. No demonstrated speedup over B1.",
+    "The restored Safari page matches the earlier local fixture. The digest served during this run was not recorded.",
+    "Portable diagnostics validated offline after capture. Original test harness and screen evidence kept outside the public tree."
+  ]
+}
