@@ -132,7 +132,7 @@ static void xr_write(const void *p, size_t n) {
 // Never wait for space here: the reader cannot see this batch until flush.
 static struct {
     uint64_t pos;
-    size_t room, staged, direct;
+    size_t room, staged, direct, vertex_end;
 } xr_batch;
 static uint64_t xr_direct_tx;
 
@@ -184,7 +184,7 @@ static void xr_flush(void) {
             xm2v_remote_bytes_out += sent;
         }
     }
-    xr_batch.staged = xr_batch.direct = 0;
+    xr_batch.staged = xr_batch.direct = xr_batch.vertex_end = 0;
 #endif
     // A private suffix may exceed the channel. Publish the prefix before
     // the first potentially blocking write, even for a completely full ring.
@@ -345,6 +345,34 @@ static inline uint8_t *xr_render_begin(uint32_t op, uint64_t encoder) {
 #endif
     return xr_u64(xr_begin(op, 0), encoder);
 }
+#ifdef XR_RING
+// Only the last unflushed compact binding can grow. xr_mu protects the
+// unpublished prefix. No pointer or reference survives a flush. The first
+// three words still contain the encoder, full buffer id and byte offset.
+static inline bool xr_join_vertex_draw(uint64_t enc, uint64_t prim, uint64_t start,
+                                       uint64_t count, uint64_t instances, uint64_t base) {
+    if (!xr_outn || xr_batch.vertex_end != xr_outn || xr_dead ||
+        prim > UINT8_MAX || instances > UINT16_MAX ||
+        (start | count | base | enc) > UINT32_MAX) return false;
+    size_t off = (xr_batch.pos + xr_outn - 32) & (XR_CHANNEL - 1);
+    if (off > XR_CHANNEL - 40 || xr_outn + 8 > xr_batch.room) return false;
+    struct xr_ring *r = command_view.base;
+    uint8_t *record = r->bytes[0] + off;
+    uint32_t id;
+    memcpy(&id, record + 4, sizeof id);
+    if (id != enc) return false;
+    uint64_t slot;
+    memcpy(&slot, record + 24, sizeof slot);
+    if (slot > UINT8_MAX) return false;
+    uint32_t op = XR_RENDER8 | XR_VERTEX_DRAW;
+    memcpy(record, &op, sizeof op);
+    xr_u64(record + 24, slot | (prim << 8) | (instances << 16) | (base << 32));
+    xr_u64(record + 32, start | (count << 32));
+    xr_batch.direct += 8;
+    xr_batch.staged = xr_outn += 8;
+    return true;
+}
+#endif
 static inline void xr_render_end(uint8_t *m) {
 #ifdef XR_RING
     if (!xr_msg) {
@@ -878,7 +906,7 @@ static void xr_close_ring(bool locked) {
     has_reader = has_flusher = false;
     // A writer that began before xr_dead may still be encoding into the map.
     if (!locked) xr_lock();
-    xr_outn = xr_batch.staged = xr_batch.direct = 0;
+    xr_outn = xr_batch.staged = xr_batch.direct = xr_batch.vertex_end = 0;
     xr_guest_close(&command_view);
     if (!locked) xr_unlock();
 }

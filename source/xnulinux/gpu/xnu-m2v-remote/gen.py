@@ -126,6 +126,11 @@ for ret, name, params in protos:
         if sync or ret != 'bool' or not first or first[1] != 'Xm2vRenderEncoder' or any(k not in ('h','s') for k,_,_ in kinds):
             sys.exit(f'unsupported direct render signature: {name}')
         render.append((len(ops), name, kinds, end))
+        if name == 'xm2v_render_encoder_draw_primitives':
+            assert [a[2] for a in kinds] == ['enc','prim','vertex_start','vertex_count','instance_count','base_instance']
+            c += ['#ifdef XR_RING',
+                  '    if (xr_join_vertex_draw(XID(enc), prim, vertex_start, vertex_count, instance_count, base_instance)) {',
+                  '        xr_unlock(); return true;', '    }', '#endif']
         c.append(f'    uint8_t *m = xr_render_begin(OP_{name}, XID({first[2]}));')
     else:
         c.append(f'    uint8_t *m = xr_begin(OP_{name}, {"xr_req()" if sync else "0"});')
@@ -147,6 +152,9 @@ for ret, name, params in protos:
         elif base in ('float', 'double'): c.append(f'    m = xr_f64(m, {n});')
         else: c.append(f'    m = xr_u64(m, (uint64_t){n});')
     c.append('    xr_render_end(m);' if is_render else '    xr_end(m);')
+    if name == 'xm2v_render_encoder_set_vertex_buffer':
+        assert [a[2] for a in kinds] == ['enc','buf','offset','index']
+        c += ['#ifdef XR_RING', '    if (!xr_msg && buf) xr_batch.vertex_end = xr_outn;', '#endif']
     if isnew and rbase == 'Xm2vTexture':   # its pixel format, for the size of its regions' rows
         desc = [n for k, base, n in kinds if k == 'b' and base == 'Xm2vTextureDesc']
         if desc: c.append(f'    nh->fmt = {desc[0]}->pixel_format;')
@@ -221,12 +229,13 @@ open('gen_server.inc', 'w').write('\n'.join(sv) + '\n')
 # may be upgraded separately, so bind op numbers, kinds and signatures
 # together without changing any guest protocol constants or record sizes.
 schema = hashlib.sha256(repr((HANDLES, render)).encode()).hexdigest()[:16]
-compact = hashlib.sha256(repr(('render8-v1', HANDLES, render)).encode()).hexdigest()[:16]
+compact = hashlib.sha256(repr(('render8-vertex-draw-40-v1', HANDLES, render)).encode()).hexdigest()[:16]
 with open('gen_ops.h', 'a') as out:
-    out.write(f'#ifdef XR_RING\n#define XR_RENDER8_SCHEMA UINT64_C(0x{compact})\n#endif\n')
+    out.write(f'#ifdef XR_RING\n#define XR_RENDER8_SCHEMA UINT64_C(0x{compact})\n#define XR_VERTEX_DRAW UINT32_C(0x40000000)\n#endif\n')
 with open('gen_render.h', 'w') as out:
     out.write(f'#define XR_RENDER_SCHEMA UINT64_C(0x{schema})\n')
     out.write('static inline bool xr_is_render(uint32_t op) {\n    switch (op) {\n')
+    out.write('    case XR_VERTEX_DRAW:\n')
     for _, name, _, _ in render:
         out.write(f'    case OP_{name}:\n')
     out.write('        return true;\n    default: return false;\n    }\n}\n')
@@ -238,6 +247,39 @@ with open('gen_render.h', 'w') as out:
 with open('gen_render.rs', 'w') as out:
     out.write(f'const SCHEMA: u64 = 0x{schema};\n')
     out.write(f'#[no_mangle]\npub static yudi_host_render8_schema: u64 = 0x{compact};\n')
+    # Only render8 negotiates this record. Never accept it as a v4 op.
+    binding = next(i for i,r in enumerate(render) if r[1].endswith('_set_vertex_buffer'))
+    drawing = next(i for i,r in enumerate(render) if r[1].endswith('_draw_primitives'))
+    assert len(render[binding][2]) == 4 and len(render[drawing][2]) == 6
+    out.write(f'''const VERTEX_DRAW: u32 = 0x40000000;
+const BIND_OP: u32 = {render[binding][0]};
+const DRAW_OP: u32 = {render[drawing][0]};
+''')
+    out.write('''unsafe fn vertex_draw(input: &mut Input) -> (i32, u32) {
+    let Some(enc) = input.encoder(ENC_KIND) else { return (1, BIND_OP) };
+    let id = input.word(1);
+    let buffer = input.object(id, BUF_KIND, false);
+    let offset = input.word(2);
+    let options = input.word(3);
+    let vertices = input.word(4);
+    let slot = (options & 255) as u32;
+    let prim = options >> 8 & 255;
+    let instances = options >> 16 & 65535;
+    let base = options >> 32;
+    let first = vertices & 0xffff_ffff;
+    let count = vertices >> 32;
+    // Snapshot every argument before returning any ring storage.
+    input.release();
+    let bound = buffer.is_some_and(|buf|
+        super::xm2v_render_encoder_set_vertex_buffer::run(enc.cast(), buf.cast(), offset, slot));
+    // The two independent dispatches used to continue after a failed bind.
+    // Keep that order and attribute the first failure to its original op.
+    let drawn = super::xm2v_render_encoder_draw_primitives::run(enc.cast(), prim, first, count, instances, base);
+TRACE    if !bound { (if buffer.is_none() { 2 } else { -1 }, BIND_OP) }
+    else if !drawn { (-1, DRAW_OP) }
+    else { (0, VERTEX_DRAW) }
+}
+'''.replace('ENC_KIND',str(HANDLES.index('Xm2vRenderEncoder')+1)).replace('BUF_KIND',str(HANDLES.index('Xm2vBuffer')+1)).replace('TRACE',''))
     out.write('fn render_bytes(op: u32) -> Option<usize> {\n    match op {\n')
     for op, _, kinds, _ in render:
         out.write(f'        {op} => Some({len(kinds)*8}),\n')
