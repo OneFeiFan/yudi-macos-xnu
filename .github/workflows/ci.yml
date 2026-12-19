@@ -45,6 +45,9 @@ jobs:
       - name: Test packaging, guest cache and base disk assembly
         working-directory: ${{ runner.temp }}/yudi-check
         run: python3 -B -m unittest discover -s tests -v
+      - name: Check the shared command encoding and bounded scanout retry
+        working-directory: ${{ runner.temp }}/yudi-check
+        run: bash tools/gpu-b13/check.sh
       - name: Build redistributable components from the exported source
         working-directory: ${{ runner.temp }}/yudi-check
         run: python3 -B tools/build.py components --output "$GITHUB_WORKSPACE/out"

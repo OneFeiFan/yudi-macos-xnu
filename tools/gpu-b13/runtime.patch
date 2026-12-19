@@ -1,0 +1,572 @@
+diff --git a/crates/metal2vulkan-runtime/src/command_buffer/group.rs b/crates/metal2vulkan-runtime/src/command_buffer/group.rs
+--- a/crates/metal2vulkan-runtime/src/command_buffer/group.rs
++++ b/crates/metal2vulkan-runtime/src/command_buffer/group.rs
+@@ -316,6 +316,7 @@
+ 
+ /// A batch submitted after the group, in the same `vkQueueSubmit` ([`Group::submit`]).
+ pub(crate) struct After<'a> {
++    pub(crate) gpu_link: &'a crate::encoder_times::Submission,
+     /// Its `VkQueue`: the group's, where one is held.
+     pub(crate) queue: usize,
+     pub(crate) infos: &'a [vk::SubmitInfo<'a>],
+@@ -555,12 +556,31 @@
+         // executable and submitted once; every wait is for a signal submitted before; the one
+         // timeline signal is above the queue's value; the `VkQueue` is used under its lock.
+         let mut called = 0;
++        let mut stamp = crate::encoder_times::Stamp::default();
+         let submitted =
+             shared.submit_logged((queue, Some(value)), fence, &relayed, |vk_queue| unsafe {
+                 shared.counts.queue_submitted(submits.len(), buffers);
+                 called = gpu_time::host_nanos();
+-                raw.queue_submit(vk_queue, submits, fence.unwrap_or(vk::Fence::null()))
++                stamp = crate::encoder_times::Stamp::start(
++                    queue,
++                    value,
++                    count + usize::from(!alone),
++                    submits.len(),
++                    buffers,
++                );
++                let result =
++                    raw.queue_submit(vk_queue, submits, fence.unwrap_or(vk::Fence::null()));
++                stamp.finish();
++                result
+             });
++        if submitted.is_ok() {
++            for member in &self.members {
++                stamp.record(&member.submission.buffer().gpu_link);
++            }
++            if let Some(next) = &after {
++                stamp.record(next.gpu_link);
++            }
++        }
+         // Where the device notes queue times, the call's return, for each command buffer a batch
+         // held ends (`CommandBuffer::submit_returned_time`).
+         let returned = shared.timing.queue_times().then(gpu_time::host_nanos);
+@@ -619,7 +639,8 @@
+                     self.spare.push(member.infos);
+                 }
+                 waited.copy_from_slice(&self.waited);
+-                let failure = super::submission_error_with_api(device, error, Some("vkQueueSubmit"));
++                let failure =
++                    super::submission_error_with_api(device, error, Some("vkQueueSubmit"));
+                 if !device.is_lost()
+                     && signal_alone(
+                         device,
+@@ -661,6 +682,7 @@
+     let shared = device.shared();
+     let raw = shared.vk();
+     let After {
++        gpu_link,
+         queue,
+         infos,
+         buffers,
+@@ -670,12 +692,19 @@
+         carry,
+     } = after;
+     let mut called = 0;
++    let mut stamp = crate::encoder_times::Stamp::default();
+     // SAFETY: the batch's submission's own (`submit.rs`).
+     let submitted = shared.submit_logged((queue, Some(value)), fence, relayed, |vk_queue| unsafe {
+         shared.counts.queue_submitted(infos.len(), buffers);
+         called = gpu_time::host_nanos();
+-        raw.queue_submit(vk_queue, infos, fence.unwrap_or(vk::Fence::null()))
++        stamp = crate::encoder_times::Stamp::start(queue, value, 1, infos.len(), buffers);
++        let result = raw.queue_submit(vk_queue, infos, fence.unwrap_or(vk::Fence::null()));
++        stamp.finish();
++        result
+     });
++    if submitted.is_ok() {
++        stamp.record(gpu_link);
++    }
+     exit_guard::called(Call::QueueSubmit);
+     if let Err(result) = submitted {
+         let failed = Failed {
+diff --git a/crates/metal2vulkan-runtime/src/command_buffer/mod.rs b/crates/metal2vulkan-runtime/src/command_buffer/mod.rs
+--- a/crates/metal2vulkan-runtime/src/command_buffer/mod.rs
++++ b/crates/metal2vulkan-runtime/src/command_buffer/mod.rs
+@@ -289,6 +289,7 @@
+     /// (`encoder_trail.rs`, **Host steps**): set and taken by `record_host_step` around each
+     /// segment's step, and read by a submission the step waits for (`rerun.rs`).
+     step_trail: Mutex<Option<crate::encoder_trail::Step>>,
++    gpu_link: crate::encoder_times::Submission,
+     /// The numbers its host steps give the variant instances they make, drawn at its commit in
+     /// the program's call (`pipeline/kept.rs`).
+     step_numbers: OnceLock<StepNumbers>,
+@@ -2236,7 +2237,12 @@
+     fn pools(&mut self) -> Vec<CommandPool> {
+         let past = self.pools_past_first.drain(..);
+         let step = self.step_pool.take().into_iter();
+-        self.pool.take().into_iter().chain(past).chain(step).collect()
++        self.pool
++            .take()
++            .into_iter()
++            .chain(past)
++            .chain(step)
++            .collect()
+     }
+ 
+     /// Give back every take of a copy taken at use its ended encoders and the recordings of
+@@ -2751,6 +2757,7 @@
+             gate: Arc::default(),
+             relayed: Arc::default(),
+             step_trail: Mutex::new(None),
++            gpu_link: crate::encoder_times::Submission::default(),
+             step_numbers: OnceLock::new(),
+             making_deadline: OnceLock::new(),
+             unmade: Mutex::new(Vec::new()),
+@@ -2786,7 +2793,11 @@
+     /// Ownership of the hold is transferred in every case. A healthy completion, or an
+     /// ordinary rejection, drops it immediately; the affected generation holds an unsafe alias.
+     #[doc(hidden)]
+-    pub fn keep_failed_external_backing(&self, identity: usize, backing: crate::host_memory::KeepAlive) {
++    pub fn keep_failed_external_backing(
++        &self,
++        identity: usize,
++        backing: crate::host_memory::KeepAlive,
++    ) {
+         if self.status() != CommandBufferStatus::Error {
+             return;
+         }
+@@ -5492,8 +5503,7 @@
+                     match command_pool(device, family) {
+                         Ok(pool) => pool,
+                         Err(error) => {
+-                            lock(&self.state).step_failure =
+-                                Some(recording_error(device, error));
++                            lock(&self.state).step_failure = Some(recording_error(device, error));
+                             return;
+                         }
+                     }
+@@ -6014,7 +6024,15 @@
+         };
+         // SAFETY: the device is live; the work that writes the slots' queries completed (this
+         // turn's), or never ran.
+-        let lines = unsafe { times.completed(shared.vk(), clock, (self.id.get(), span), timed) };
++        let lines = unsafe {
++            times.completed(
++                shared.vk(),
++                clock,
++                (self.id.get(), span),
++                timed,
++                &self.gpu_link,
++            )
++        };
+         for line in lines {
+             self.device.inform(crate::encoder_times::ID_NAME, line);
+         }
+diff --git a/crates/metal2vulkan-runtime/src/command_buffer/submit.rs b/crates/metal2vulkan-runtime/src/command_buffer/submit.rs
+--- a/crates/metal2vulkan-runtime/src/command_buffer/submit.rs
++++ b/crates/metal2vulkan-runtime/src/command_buffer/submit.rs
+@@ -1404,6 +1404,7 @@
+                 }
+             };
+             let after = After {
++                gpu_link: &self.gpu_link,
+                 queue,
+                 infos: submits,
+                 buffers,
+diff --git a/crates/metal2vulkan-runtime/src/encoder_times/yudi.rs b/crates/metal2vulkan-runtime/src/encoder_times/yudi.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/metal2vulkan-runtime/src/encoder_times/yudi.rs
+@@ -0,0 +1,280 @@
++//! Local diagnostics for an Android renderer. The Metal object number and the
++//! exact host submit interval join a completion to its KGSL trace. Grouped
++//! submissions and split command buffers remain explicitly distinguishable.
++use super::{command_buffer_time, GpuClock, Read};
++use crate::render_pass::PassLayout;
++use crate::render_values::{LoadAction, StoreAction};
++use metal2vulkan::metal::PixelFormat;
++use std::ffi::OsStr;
++use std::fmt::Write as _;
++use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
++use std::sync::OnceLock;
++
++pub(crate) fn enabled() -> bool {
++    static ENABLED: OnceLock<bool> = OnceLock::new();
++    *ENABLED.get_or_init(|| {
++        cfg!(any(target_os = "linux", target_os = "android"))
++            && metal2vulkan::env_vars::encoder_times().as_deref() == Some(OsStr::new("yudi"))
++    })
++}
++
++pub(super) fn capability(able: bool) {
++    if enabled() {
++        emit(&format!(
++            "m2v_gpu_cap pid={} mono_ns={} enabled={} version=1 end=gcap\n",
++            std::process::id(),
++            now(),
++            u8::from(able)
++        ));
++    }
++}
++
++/// A single bounded write avoids splitting these records across renderer processes.
++/// A short write is detectable by the missing end field and is never retried.
++fn emit(line: &str) {
++    #[cfg(unix)]
++    if line.len() <= 3072 {
++        // SAFETY: The one write reads at most the bytes of this live string.
++        unsafe { libc::write(2, line.as_ptr().cast(), line.len()) };
++    }
++    #[cfg(not(unix))]
++    let _ = line;
++}
++
++fn now() -> u64 {
++    #[cfg(unix)]
++    {
++        let mut time = libc::timespec {
++            tv_sec: 0,
++            tv_nsec: 0,
++        };
++        // SAFETY: time is a valid output. Use MONOTONIC as in the host report.
++        if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) } == 0 {
++            return time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64;
++        }
++    }
++    0
++}
++
++#[derive(Debug, Default)]
++pub(crate) struct Submission {
++    first: OnceLock<Stamp>,
++    calls: AtomicU32,
++}
++
++#[derive(Clone, Copy, Debug, Default)]
++pub(crate) struct Stamp {
++    start: u64,
++    end: u64,
++    tid: u64,
++    queue: usize,
++    value: u64,
++    members: usize,
++    infos: usize,
++    buffers: usize,
++}
++impl Stamp {
++    pub(crate) fn start(
++        queue: usize,
++        value: u64,
++        members: usize,
++        infos: usize,
++        buffers: usize,
++    ) -> Self {
++        let mut stamp = Self {
++            queue,
++            value,
++            members,
++            infos,
++            buffers,
++            ..Self::default()
++        };
++        if enabled() {
++            #[cfg(any(target_os = "linux", target_os = "android"))]
++            // SAFETY: gettid takes no arguments.
++            {
++                stamp.tid = unsafe { libc::syscall(libc::SYS_gettid) } as u64;
++            }
++            stamp.start = now();
++        }
++        stamp
++    }
++    pub(crate) fn finish(&mut self) {
++        if self.start != 0 {
++            self.end = now();
++        }
++    }
++    pub(crate) fn record(&self, target: &Submission) {
++        if self.start == 0 || self.end < self.start {
++            return;
++        }
++        let _ = target.first.set(*self);
++        target.calls.fetch_add(1, Ordering::Relaxed);
++    }
++}
++
++// Identity at pass end, sampled alongside the existing timing. A view's
++// target level and layer are already relative to the root image.
++#[derive(Clone, Copy, Debug)]
++struct Color {
++    root: u64,
++    level: u32,
++    layer: u32,
++    layers: u32,
++    load: LoadAction,
++    store: StoreAction,
++    memoryless: bool,
++    resolve: bool,
++}
++
++#[derive(Clone, Copy, Debug)]
++pub(super) struct Pass {
++    target: [Option<Color>; 3],
++    fetch: bool,
++    area: [u32; 2],
++    dim: [u32; 2],
++    color: Option<(usize, PixelFormat, LoadAction, StoreAction)>,
++    colors: usize,
++    samples: u32,
++    depth: bool,
++    instances: usize,
++}
++impl Pass {
++    pub(super) fn of(layout: &PassLayout, instances: usize) -> Self {
++        let first = layout
++            .colors
++            .iter()
++            .enumerate()
++            .find_map(|(i, c)| c.as_ref().map(|c| (i, c)));
++        Self {
++            target: std::array::from_fn(|i| {
++                let c = layout.colors.get(i)?.as_ref()?;
++                let mut t = &c.target.texture;
++                while let Some(parent) = t.parent_texture() {
++                    t = parent;
++                }
++                Some(Color {
++                    root: t.object_id().get(),
++                    level: c.target.level,
++                    layer: c.target.layer,
++                    layers: c.target.layers,
++                    load: c.load,
++                    store: c.store,
++                    memoryless: c.memoryless,
++                    resolve: c.resolve.is_some() || c.copied_resolve.is_some(),
++                })
++            }),
++            fetch: layout.fetch_inputs,
++            area: layout.extent,
++            dim: first.map_or(layout.extent, |(_, c)| c.target.extent),
++            color: first.map(|(i, c)| (i, c.target.texture.pixel_format(), c.load, c.store)),
++            colors: layout.colors.iter().flatten().count(),
++            samples: layout.samples,
++            depth: layout.depth_stencil.as_ref().is_some_and(|ds| !ds.hidden),
++            instances,
++        }
++    }
++}
++
++// A per-process budget for each second of completions, not just the first
++// second of a launch. Reserve two samples for the 40 ms and longer buffers.
++fn take(now: u64, ns: u64) -> bool {
++    static LOW: AtomicU64 = AtomicU64::new(0);
++    static MID: AtomicU64 = AtomicU64::new(0);
++    static HIGH: AtomicU64 = AtomicU64::new(0);
++    let (counter, limit) = if ns >= 40_000_000 {
++        (&HIGH, 2)
++    } else if ns >= 15_000_000 {
++        (&MID, 1)
++    } else {
++        (&LOW, 1)
++    };
++    let base = (now / 1_000_000_000) << 2;
++    counter
++        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
++            (v < base + limit).then_some(v.max(base) + 1)
++        })
++        .is_ok()
++}
++
++pub(super) fn report(
++    clock: &GpuClock,
++    command_buffer: u64,
++    span: Option<(u64, u64)>,
++    read: &[Read],
++    link: &Submission,
++) {
++    let complete = now();
++    let ns = command_buffer_time(clock, span, read);
++    if !take(complete, ns) {
++        return;
++    }
++    let q = link.first.get().copied().unwrap_or_default();
++    let count = link.calls.load(Ordering::Relaxed);
++    let (first, last) = span.unwrap_or_default();
++    let mut top = [(0u64, 0usize); 4];
++    let mut valid = 0;
++    let mut sum = 0u64;
++    let mut work = 0u64;
++    for (i, r) in read.iter().enumerate() {
++        work = work.saturating_add(r.work);
++        if let Some((start, end)) = r.ticks {
++            let dt = clock.duration(start, end);
++            sum = sum.saturating_add(dt);
++            valid += 1;
++            let mut slot = (dt, i);
++            for old in &mut top {
++                if slot.0 > old.0 {
++                    (slot, *old) = (*old, slot);
++                }
++            }
++        }
++    }
++    let mut line=format!(
++        "m2v_gpu pid={} tid={} cb={} mono_ns={} submit_ns={} return_ns={} q={} value={} members={} infos={} buffers={} batches={} begin={} finish={} period={} bits={} gpu_ns={} all_enc_ns={} encoders={} valid={} work={}",
++        std::process::id(),q.tid,command_buffer,complete,q.start,q.end,q.queue,q.value,
++        q.members,q.infos,q.buffers,count,first,last,clock.period,clock.valid_bits,ns,sum,read.len(),valid,work
++    );
++    for (rank, (dt, i)) in top.into_iter().enumerate() {
++        if dt == 0 {
++            break;
++        }
++        let r = &read[i];
++        let (start, end) = r.ticks.unwrap_or_default();
++        let _ = write!(
++            line,
++            " e{rank}={},{:?},{dt},{start},{end},{}",
++            r.encoder, r.kind, r.work
++        );
++        if let Some(p) = r.pass {
++            let _ = write!(
++                line,
++                " a{rank}={}x{},{}x{},{},{},{},{}",
++                p.area[0],
++                p.area[1],
++                p.dim[0],
++                p.dim[1],
++                p.samples,
++                p.instances,
++                p.colors,
++                u8::from(p.depth)
++            );
++            if let Some((i, fmt, load, store)) = p.color {
++                let _ = write!(line, ",{i},{fmt:?},{load:?},{store:?}");
++            }
++            for (i, c) in p.target.iter().enumerate() {
++                if let Some(c) = c {
++                    let _ = write!(
++                        line,
++                        " t{rank}_{i}={},{},{},{},{:?},{:?},{},{},{}",
++                        c.root, c.level, c.layer, c.layers, c.load, c.store,
++                        u8::from(c.memoryless), u8::from(c.resolve), u8::from(p.fetch)
++                    );
++                }
++            }
++        }
++        let _ = write!(line, " h{rank}={}", r.states.replace(' ', "+"));
++    }
++    line.push_str(" end=gpu\n");
++    emit(&line);
++}
+diff --git a/crates/metal2vulkan-runtime/src/encoder_times.rs b/crates/metal2vulkan-runtime/src/encoder_times.rs
+--- a/crates/metal2vulkan-runtime/src/encoder_times.rs
++++ b/crates/metal2vulkan-runtime/src/encoder_times.rs
+@@ -51,6 +51,9 @@
+ //! - **Off, it costs nothing**: the variable is read once; an encoder that opens on a device with
+ //!   it off takes no slot and writes no timestamp, and a completion reads one flag.
+ 
++mod yudi;
++pub(crate) use yudi::{Stamp, Submission};
++
+ use crate::device::lock;
+ use crate::encoder_trail::label_hash;
+ use crate::exit_guard::{self, Call};
+@@ -124,6 +127,7 @@
+     /// on where the process asked too.
+     pub(crate) fn new(able: bool) -> EncoderTimes {
+         let asked = asked().filter(|_| able);
++        yudi::capability(able);
+         EncoderTimes {
+             #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+             able,
+@@ -188,6 +192,7 @@
+         Some(Open {
+             slot,
+             opened_in: raw,
++            pass: None,
+             states: Vec::new(),
+             more: 0,
+             work: 0,
+@@ -222,6 +227,7 @@
+         clock: &GpuClock,
+         (command_buffer, span): (u64, Option<(u64, u64)>),
+         timed: Vec<Timed>,
++        link: &Submission,
+     ) -> Vec<String> {
+         let read: Vec<Read> = (timed.into_iter())
+             .map(|timed| {
+@@ -231,11 +237,16 @@
+                     encoder: timed.encoder,
+                     kind: timed.kind,
+                     states: timed.states(),
++                    pass: timed.pass,
+                     work: timed.work,
+                     ticks,
+                 }
+             })
+             .collect();
++        if yudi::enabled() {
++            yudi::report(clock, command_buffer, span, &read, link);
++            return Vec::new();
++        }
+         let mut lines = Vec::new();
+         let over = self.over.load(Ordering::Relaxed);
+         if over != NO_LINES {
+@@ -271,6 +282,7 @@
+ /// What an open encoder notes for its times (the module docs): its slot, where it wrote its start,
+ /// and the states it bound with the dispatches and draws it called.
+ pub(crate) struct Open {
++    pass: Option<yudi::Pass>,
+     slot: Slot,
+     /// The `VkCommandBuffer` its start was written in.
+     opened_in: vk::CommandBuffer,
+@@ -285,6 +297,12 @@
+ }
+ 
+ impl Open {
++    pub(crate) fn pass(&mut self, layout: &crate::render_pass::PassLayout, instances: usize) {
++        if yudi::enabled() {
++            self.pass = Some(yudi::Pass::of(layout, instances));
++        }
++    }
++
+     /// The `VkCommandBuffer` its start was written in: the first of its own.
+     pub(crate) fn opened_in(&self) -> vk::CommandBuffer {
+         self.opened_in
+@@ -341,6 +359,7 @@
+             encoder,
+             kind,
+             slot: self.slot,
++            pass: self.pass,
+             ended: self.ended,
+             states: self.states,
+             more: self.more,
+@@ -352,6 +371,7 @@
+ /// An ended encoder's times, which its command buffer holds until its completion reads them.
+ #[derive(Debug)]
+ pub(crate) struct Timed {
++    pass: Option<yudi::Pass>,
+     /// Its place among its command buffer's ended encoders.
+     encoder: usize,
+     kind: EncoderKind,
+@@ -407,6 +427,7 @@
+ 
+ /// An encoder's times as read.
+ struct Read {
++    pass: Option<yudi::Pass>,
+     encoder: usize,
+     kind: EncoderKind,
+     states: String,
+@@ -754,6 +775,7 @@
+     fn a_summary_ranks_rows_and_a_line_places_encoders() {
+         let clock = GpuClock::new(64, 1.0, None).unwrap();
+         let read = |encoder, kind, states: &str, work, ticks| Read {
++            pass: None,
+             encoder,
+             kind,
+             states: states.to_owned(),
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -4786,6 +4786,9 @@
+         if let Some(notes) = pass_notes {
+             pass_log::ended(core.device(), &notes, &layout, instances.len(), &residency);
+         }
++        if let Some(times) = core.times() {
++            times.pass(&layout, instances.len());
++        }
+         // The pass as the encoder trail names it, where it is on (`encoder_trail.rs`).
+         if let Some(trail) = core.trail() {
+             trail.pass(crate::encoder_trail::pass_named(

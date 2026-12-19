@@ -1,0 +1,1440 @@
+diff --git a/source/xnulinux/gpu/xnu-cpu-metal/src/xnu-cpu-metal-bundle/XnuCpuMetalPlugin.mm b/source/xnulinux/gpu/xnu-cpu-metal/src/xnu-cpu-metal-bundle/XnuCpuMetalPlugin.mm
+--- a/source/xnulinux/gpu/xnu-cpu-metal/src/xnu-cpu-metal-bundle/XnuCpuMetalPlugin.mm
++++ b/source/xnulinux/gpu/xnu-cpu-metal/src/xnu-cpu-metal-bundle/XnuCpuMetalPlugin.mm
+@@ -3677,6 +3677,39 @@
+ }
+ 
+ #ifdef XR_RING
++// A10 diagnostic only. xr_metal_probe copies the live handle's XID; no
++// references, application pointers or pixel contents cross this boundary.
++extern "C" void xr_metal_probe(Xm2vCommandBuffer *, uint64_t, uint64_t, uint64_t, uint64_t);
++enum XcmProbeEvent : uint64_t {
++    XcmCommit = 1, XcmSurfaceWait, XcmNotice, XcmScheduled, XcmCompleted, XcmReader
++};
++static inline uint64_t xcmProbeTick() {
++#if defined(__aarch64__)
++    uint64_t tick;
++    __asm__ volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(tick) :: "memory");
++    return tick;
++#else
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return uint64_t(ts.tv_sec) * 1000000000 + ts.tv_nsec;
++#endif
++}
++// High 32 bits: a subinterval length in counter ticks. Saturation is
++// explicit; the two full timestamps are never truncated.
++static inline uint64_t xcmProbeDetail(uint64_t flags, uint64_t ticks) {
++    return flags | ((ticks >= UINT32_MAX ? uint64_t(UINT32_MAX) : ticks) << 32);
++}
++// Scope exit includes the handler join on every public wait return path.
++// The caller holds the wrapper with objc_precise_lifetime until after exit.
++struct XcmPublicWaitProbe {
++    Xm2vCommandBuffer *handle;
++    XcmProbeEvent event;
++    uint64_t enter = xcmProbeTick(), wait = 0, flags = 0;
++    ~XcmPublicWaitProbe() {
++        if (handle) xr_metal_probe(handle, event, xcmProbeDetail(flags, wait), enter, xcmProbeTick());
++    }
++};
++
+ extern "C" bool xr_commit_notify(Xm2vCommandBuffer *, bool,
+                                  void (*)(void *, uint32_t), void *);
+ typedef void (^XcmRemoteUpdate)(uint32_t);
+@@ -3874,10 +3907,29 @@
+     // A texture reader needs the pixels, not completion of arbitrary user
+     // blocks. The normal completion path still owns callbacks and resources.
+     if (!_handle) return;
++#ifdef XR_RING
++    const auto begin = xcmProbeTick();
++#endif
+     const bool done = xm2v_command_buffer_wait_until_completed(_handle, 0);
++#ifdef XR_RING
++    const auto waited = xcmProbeTick();
++#endif
+     const auto status = [self status];
+     [self _applyIOSurfaceWriteback:xcmIOSurfaceWritebackAction(
+         done, status == MTLCommandBufferStatusCompleted, status == MTLCommandBufferStatusError)];
++#ifdef XR_RING
++    // Re-reading an already completed texture can visit here per draw.
++    // Only failed or >=50 us reader flushes merit a separate record.
++    const auto end = xcmProbeTick();
++#if defined(__aarch64__)
++    constexpr uint64_t threshold = 960; // 19.2 MHz on yudi
++#else
++    constexpr uint64_t threshold = 50000;
++#endif
++    if (!done || status == MTLCommandBufferStatusError || end - begin >= threshold)
++        xr_metal_probe(_handle, XcmReader, xcmProbeDetail(uint64_t(status) | (uint64_t(done) << 8),
++                                                         waited - begin), begin, end);
++#endif
+ }
+ - (void)_releaseRetainedResourcesOnce {
+     NSArray *toRelease __attribute__((objc_precise_lifetime)) = nil;
+@@ -3907,6 +3959,10 @@
+     }
+ }
+ - (void)commit {
++#ifdef XR_RING
++    const auto commitEnter = xcmProbeTick();
++    uint64_t sendBegin = 0, sendEnd = 0;
++#endif
+     BOOL needsWait = NO;
+     bool pushed = false;
+     BOOL writesSeededIOSurface = NO;
+@@ -3930,6 +3986,9 @@
+         }
+     }
+     if (abandonedRender) {
++#ifdef XR_RING
++        if (_handle) xr_metal_probe(_handle, XcmCommit, 1u << 23, commitEnter, xcmProbeTick());
++#endif
+         static std::atomic<unsigned> reports{0};
+         if (reports.load(std::memory_order_relaxed) < 8 &&
+             reports.fetch_add(1, std::memory_order_relaxed) < 8) {
+@@ -3990,9 +4049,13 @@
+             // queues can still satisfy one another's waits.
+             dispatch_queue_t queue = [(id<XcmRemoteQueue>)_queue remoteNotifications];
+             XcmRemoteUpdate update = ^(uint32_t value) {
++                const uint64_t notice = value >= MTLCommandBufferStatusCompleted ? xcmProbeTick() : 0;
+                 if (value == MTLCommandBufferStatusScheduled)
+                     commitOwner->_remoteScheduled.store(true, std::memory_order_release);
+                 dispatch_async(queue, ^{
++                    // commitOwner is retained by this block even if another
++                    // waiter has already drained the completion handlers.
++                    if (notice) xr_metal_probe(commitOwner->_handle, XcmNotice, value, notice, xcmProbeTick());
+                     MTLCommandBufferStatus status = (MTLCommandBufferStatus)value;
+                     if (status == MTLCommandBufferStatusScheduled)
+                         [commitOwner _fireScheduledHandlers];
+@@ -4005,7 +4068,9 @@
+             // Neither a fast native callback nor a user block should observe
+             // the wrapper before the writer table has been updated.
+             @synchronized(self) {
++                sendBegin = xcmProbeTick();
+                 pushed = xr_commit_notify(_handle, nSched != 0, xcmEnqueueRemote, context);
++                sendEnd = xcmProbeTick();
+                 if (pushed) {
+                     for (XcmTexture *texture in dirtySnapshot)
+                         xcmRecordIOSurfaceWriter(texture->_iosurface, self);
+@@ -4014,7 +4079,18 @@
+             if (!pushed) CFRelease(context); // older renderer, no submit
+         }
+ #endif
++#ifdef XR_RING
++        if (!pushed) sendBegin = xcmProbeTick();
++#endif
+         bool ok = pushed || xm2v_command_buffer_commit(_handle);
++#ifdef XR_RING
++        if (!pushed) sendEnd = xcmProbeTick();
++        const uint64_t facts = (nDirty > 65535 ? 65535 : nDirty) |
++            (uint64_t(!!writesSeededIOSurface) << 16) | (uint64_t(pushed) << 17) |
++            (uint64_t(ok) << 18) | (uint64_t(!!needsWait) << 19) |
++            (uint64_t(nSched != 0) << 20) | (uint64_t(nComp != 0) << 21) | (uint64_t(nRet != 0) << 22);
++        xr_metal_probe(_handle, XcmCommit, xcmProbeDetail(facts, sendBegin - commitEnter), commitEnter, sendEnd);
++#endif
+         if (ok && !pushed) {
+             for (XcmTexture *texture in dirtySnapshot)
+                 xcmRecordIOSurfaceWriter(texture->_iosurface, self);
+@@ -4048,7 +4124,13 @@
+      * those writes here so that presentation cannot race the wait queue.
+      * Metal callbacks still run on the existing completion queue. */
+     const bool waitedForSurface = (nDirty != 0 || writesSeededIOSurface) && _handle;
++#ifdef XR_RING
++    const auto surfaceBegin = waitedForSurface ? xcmProbeTick() : 0;
++#endif
+     const bool surfaceWaitOK = waitedForSurface && xm2v_command_buffer_wait_until_completed(_handle, 500);
++#ifdef XR_RING
++    const auto surfaceEnd = waitedForSurface ? xcmProbeTick() : 0;
++#endif
+     const MTLCommandBufferStatus surfaceStatus = waitedForSurface ? [self status] : MTLCommandBufferStatusError;
+     const auto surfaceWriteback = waitedForSurface ?
+         xcmIOSurfaceWritebackAction(surfaceWaitOK, surfaceStatus == MTLCommandBufferStatusCompleted,
+@@ -4060,6 +4142,12 @@
+     if (surfaceTerminal)
+         [self _applyIOSurfaceWriteback:surfaceWriteback];
+ #ifdef XR_RING
++    if (waitedForSurface) {
++        const uint64_t result = uint64_t(surfaceStatus) | (uint64_t(surfaceWaitOK) << 8) |
++                                (uint64_t(surfaceTerminal) << 9);
++        xr_metal_probe(_handle, XcmSurfaceWait, xcmProbeDetail(result, surfaceEnd - surfaceBegin),
++                       surfaceBegin, xcmProbeTick());
++    }
+     // A pushed terminal drives callbacks even if the 500 ms surface
+     // boundary expired. Never fall through to the extra completion wait.
+     if (pushed) return;
+@@ -4090,12 +4178,19 @@
+ #endif
+ }
+ - (void)waitUntilScheduled {
++#ifdef XR_RING
++    XcmCommandBuffer *waitOwner __attribute__((objc_precise_lifetime)) = self;
++    XcmPublicWaitProbe probe{waitOwner->_handle, XcmScheduled};
++#endif
+     @synchronized(self) {
+         if (_seededCommitError || _abandonedRenderError) return;
+     }
+ #ifdef XR_RING
+-    if (_handle && xm2v_command_buffer_wait_until_scheduled(_handle))
+-        [self _fireScheduledHandlers];
++    const auto begin = xcmProbeTick();
++    const bool scheduled = _handle && xm2v_command_buffer_wait_until_scheduled(_handle);
++    probe.wait = xcmProbeTick() - begin;
++    probe.flags = (uint64_t(scheduled) << 8) | (uint64_t(_handle != nullptr) << 9);
++    if (scheduled) [self _fireScheduledHandlers];
+     // An explicit wait joins any in-progress scheduled handlers. Wait only
+     // for this phase: a completion may itself need the waiting caller.
+     dispatch_group_t join;
+@@ -4107,22 +4202,37 @@
+         }
+         join = _scheduleJoin;
+     }
++    probe.flags |= 1u << 10;
+     dispatch_group_wait(join, DISPATCH_TIME_FOREVER);
+ #else
+     if (_handle) xm2v_command_buffer_wait_until_scheduled(_handle);
+ #endif
+ }
+ - (void)waitUntilCompleted {
++#ifdef XR_RING
++    XcmCommandBuffer *waitOwner __attribute__((objc_precise_lifetime)) = self;
++    XcmPublicWaitProbe probe{waitOwner->_handle, XcmCompleted};
++#endif
+     BOOL failedBeforeSubmit;
+     @synchronized(self) { failedBeforeSubmit = _seededCommitError || _abandonedRenderError; }
++#ifdef XR_RING
++    const auto begin = xcmProbeTick();
++#endif
+     const bool completed = !failedBeforeSubmit && _handle &&
+         xm2v_command_buffer_wait_until_completed(_handle, 0);
++#ifdef XR_RING
++    probe.wait = failedBeforeSubmit ? 0 : xcmProbeTick() - begin;
++    probe.flags = (uint64_t(completed) << 8) | (uint64_t(!failedBeforeSubmit && _handle) << 9);
++#endif
+     [self _finishCommandBuffer:completed status:[self status]];
+     // Only the public wait joins callbacks. A nested wait on the draining
+     // thread must let the outer loop finish its batch.
+     @synchronized(self) {
+         if (!_terminalSeen || !_handlersThread || pthread_equal(_handlersThread, pthread_self())) return;
+     }
++#ifdef XR_RING
++    probe.flags |= 1u << 10;
++#endif
+     dispatch_group_wait(_handlersGroup, DISPATCH_TIME_FOREVER);
+ }
+ - (id<MTLComputeCommandEncoder>)computeCommandEncoder {
+diff --git a/source/xnulinux/gpu/xnu-m2v-remote/client.c b/source/xnulinux/gpu/xnu-m2v-remote/client.c
+--- a/source/xnulinux/gpu/xnu-m2v-remote/client.c
++++ b/source/xnulinux/gpu/xnu-m2v-remote/client.c
+@@ -19,6 +19,7 @@
+ #endif
+ #include <unistd.h>
+ #include "xnu_m2v.h"
++#define XT_CLIENT 1
+ #include "proto.h"
+ #ifndef XR_RING
+ #include "local_fd.h"
+@@ -85,7 +86,12 @@
+ unsigned long xm2v_remote_answers, xm2v_remote_bytes_out, xm2v_remote_bytes_in, xm2v_remote_buffer_bytes, xm2v_remote_hashed;
+ 
+ enum reply_kind { XR_NORMAL, XR_SCHEDULE, XR_TERMINAL };
+-struct waiter { enum reply_kind push; uint64_t started, received, lock_begin, lock_end; uint32_t sample_op; int backing; bool expects_fd, retire; uint64_t req; uint8_t *data; uint64_t len; bool done; pthread_cond_t cv; struct waiter *next; uint64_t status_of, status_serial; };	// status_of: nobody waits, the answer is the status of the command buffer with that id and serial
++struct waiter {
++#ifdef XR_RING
++    uint64_t xt_start,xt_header,xt_body,xt_lock,xt_rx;
++    struct xt_nap xt_nap;
++#endif
++    enum reply_kind push; uint64_t started, received, lock_begin, lock_end; uint32_t sample_op; int backing; bool expects_fd, retire; uint64_t req; uint8_t *data; uint64_t len; bool done; pthread_cond_t cv; struct waiter *next; uint64_t status_of, status_serial; };	// status_of: nobody waits, the answer is the status of the command buffer with that id and serial
+ static pthread_mutex_t rp_mu = PTHREAD_MUTEX_INITIALIZER;
+ static struct waiter *rp_waiters;
+ // Only the existing flusher takes xr_mu for asynchronous replies. The sole
+@@ -180,6 +186,7 @@
+             xr_direct_tx += xr_batch.direct;
+             if (atomic_load_explicit(&r->facts.tag, memory_order_acquire) == XR_FACTS_V1 && r->facts.trace)
+                 atomic_store_explicit(&r->direct_tx, xr_direct_tx, memory_order_relaxed);
++            xt_publish(lane,xr_batch.pos+sent);
+             atomic_store_explicit(&lane->producer, xr_batch.pos + sent, memory_order_release);
+             xm2v_remote_bytes_out += sent;
+         }
+@@ -195,6 +202,35 @@
+ static void xr_unlock(void) { pthread_mutex_unlock(&xr_mu); }
+ #define XID(p) ((p) ? ((const struct xh *)(p))->id : 0)
+ 
++#ifdef XR_RING
++// Tag the existing mapping only after OPEN. Closing detaches it before unmap.
++// Writers hold a live Metal command-buffer reference, never the stream mutex.
++static _Atomic(struct xt_page *) xt10_page;
++static _Atomic unsigned xt10_writers;
++void xr_metal_probe(Xm2vCommandBuffer *handle, uint64_t event, uint64_t flags, uint64_t start, uint64_t end) {
++    if (!handle || !event || event==UINT64_MAX) return;
++    atomic_fetch_add(&xt10_writers,1);
++    struct xt_page *p=atomic_load(&xt10_page);
++    if (p) {
++        uint64_t first=atomic_fetch_add_explicit(&p->ticket,1,memory_order_relaxed);
++        for (unsigned i=0;i<XT10_N;++i) {
++            struct xt10_record *r=&p->records[(first+i)%XT10_N];
++            uint64_t empty=0;
++            if (!atomic_compare_exchange_strong_explicit(&r->event,&empty,UINT64_MAX,memory_order_acquire,memory_order_relaxed)) continue;
++            r->cb=XID(handle);
++            r->serial=((struct xh *)handle)->serial;
++            r->flags=flags;
++            r->start=start;
++            r->end=end;
++            atomic_store_explicit(&r->event,event,memory_order_release);
++            goto out;
++        }
++        atomic_fetch_add_explicit(&p->dropped,1,memory_order_relaxed);
++    }
++out:
++    atomic_fetch_sub(&xt10_writers,1);
++}
++#endif
+ static struct xh *xr_new(uint32_t kind, struct xh *first) {
+     struct xh *h = calloc(1, sizeof *h);
+     h->kind = kind; h->owners = 1; h->serial = xr_next_serial++;
+@@ -402,10 +438,32 @@
+ struct xr_plane_time { uint64_t entered, locked, mapping, mapped; };
+ static uint8_t *xr_collect(uint64_t req, uint64_t *len, int *backing, const struct xr_plane_time *timing) {
+ #ifdef XR_RING
+-    if (timing) atomic_fetch_add_explicit(&xr_plane_sampling, 1, memory_order_relaxed);
++    struct xt_sample *samp=NULL;
++    if (timing) {
++        atomic_fetch_add_explicit(&xr_plane_sampling, 1, memory_order_relaxed);
++        struct xr_ring *ring=command_view.base;
++        if (xr_ring_supports(ring,XR_CAP_WAIT9)) {
++            for (unsigned i=0;i<XT_N;i++) {
++                struct xt_sample *x=&ring->probe.samples[i];
++                if (atomic_load_explicit(&x->state,memory_order_acquire)) continue;
++                samp=x;
++                memset(x->v,0,sizeof x->v);
++                x->v[XT_REQ]=req;
++                x->v[XT_FG]=xt_freq();
++                x->v[XT_BATCH]=xr_outn;
++                xt_end=atomic_load_explicit(&ring->lane[0].producer,memory_order_relaxed)+xr_outn;
++                xt_out=x;
++                x->v[XT_PRE]=xt_tick();
++                atomic_store_explicit(&x->state,1,memory_order_release);
++                break;
++            }
++            if (!samp) atomic_fetch_add_explicit(&ring->probe.lost,1,memory_order_relaxed);
++        }
++    }
+ #endif
+     xr_flush();
+ #ifdef XR_RING
++    if (samp) { samp->v[XT_SENT]=xt_tick(); xt_out=NULL; }
+     const uint64_t sent = timing ? xr_clock_us() : 0;
+ #else
+     (void)timing;
+@@ -416,6 +474,18 @@
+     while ((w = *pw) && w->req != req) pw = &w->next;
+     while (!w->done && !xr_dead) pthread_cond_wait(&w->cv, &rp_mu);
+ #ifdef XR_RING
++    if (samp) {
++        samp->v[XT_RESUME]=xt_tick();
++        samp->v[XT_READER]=w->xt_start;
++        samp->v[XT_HEADER]=w->xt_header;
++        samp->v[XT_BODY]=w->xt_body;
++        samp->v[XT_NAP0]=w->xt_nap.t0;
++        samp->v[XT_NAP1]=w->xt_nap.t1;
++        samp->v[XT_NAP_NS]=w->xt_nap.ns;
++        samp->v[XT_LOCK]=w->xt_lock;
++        samp->v[XT_RX]=w->xt_rx;
++        atomic_store_explicit(&samp->state,2,memory_order_release);
++    }
+     if (timing) atomic_fetch_sub_explicit(&xr_plane_sampling, 1, memory_order_relaxed);
+     // Only a complete successful pair contributes to the guest breakdown.
+     // Keep timestamps in the guest monotonic domain. An immediate reply
+@@ -496,7 +566,13 @@
+     (void)unused;
+     for (;;) {
+         struct xr_ans a;
++#ifdef XR_RING
++        uint64_t xt_start=xt_tick();
++#endif
+         if (!xr_read(&a, sizeof a)) break;
++#ifdef XR_RING
++        uint64_t xt_header=xt_tick();
++#endif
+         if (a.len == XR_FD_REPLY) {
+ #ifdef XR_XNU_MAP
+             errno = EPROTO;
+@@ -525,11 +601,13 @@
+         if (!d || !xr_read(d, a.len)) { free(d); break; }
+ #ifdef XR_RING
+         // Only time short replies while a traced joint creation is in flight.
++        uint64_t xt_body=xt_tick();
+         uint64_t before_lock = a.len == 8 && atomic_load_explicit(&xr_plane_sampling, memory_order_relaxed)
+                                    ? xr_clock_us() : 0;
+ #endif
+         pthread_mutex_lock(&rp_mu);
+ #ifdef XR_RING
++        uint64_t xt_lock=before_lock ? xt_tick() : 0;
+         uint64_t after_lock = before_lock ? xr_clock_us() : 0;
+ #endif
+         if (a.req == XR_CALLBACK) {
+@@ -545,6 +623,10 @@
+                 struct xr_ring *r = command_view.base;
+                 w->lock_begin = before_lock;
+                 w->lock_end = after_lock;
++                if (before_lock) {
++                    w->xt_rx=xt_tick(); w->xt_start=xt_start; w->xt_header=xt_header;
++                    w->xt_body=xt_body; w->xt_lock=xt_lock; w->xt_nap=xt_idle;
++                }
+                 w->received = xr_clock_us();
+                 atomic_fetch_add_explicit(&r->facts.queries[w->sample_op].wait_us,
+                                           w->received - w->started, memory_order_relaxed);
+@@ -906,6 +988,11 @@
+     has_reader = has_flusher = false;
+     // A writer that began before xr_dead may still be encoding into the map.
+     if (!locked) xr_lock();
++    atomic_store(&xt10_page,NULL);
++    while (atomic_load(&xt10_writers)) {
++        struct timespec pause={.tv_nsec=10000};
++        nanosleep(&pause,NULL);
++    }
+     xr_outn = xr_batch.staged = xr_batch.direct = xr_batch.vertex_end = 0;
+     xr_guest_close(&command_view);
+     if (!locked) xr_unlock();
+@@ -963,6 +1050,8 @@
+     uint64_t opened = xr_wait_u64(req);
+ #ifdef XR_RING
+     xr_push_capable = opened == XR_NOTIFY_OPEN;
++    if (opened && xr_ring_supports(command_view.base,XR_CAP_METAL10))
++        atomic_store(&xt10_page,&((struct xr_ring *)command_view.base)->probe);
+ #endif
+     if (!opened) {
+ #ifdef XR_RING
+diff --git a/source/xnulinux/gpu/xnu-m2v-remote/gen.py b/source/xnulinux/gpu/xnu-m2v-remote/gen.py
+--- a/source/xnulinux/gpu/xnu-m2v-remote/gen.py
++++ b/source/xnulinux/gpu/xnu-m2v-remote/gen.py
+@@ -279,14 +279,48 @@
+     else if !drawn { (-1, DRAW_OP) }
+     else { (0, VERTEX_DRAW) }
+ }
+-'''.replace('ENC_KIND',str(HANDLES.index('Xm2vRenderEncoder')+1)).replace('BUF_KIND',str(HANDLES.index('Xm2vBuffer')+1)).replace('TRACE',''))
++'''.replace('ENC_KIND',str(HANDLES.index('Xm2vRenderEncoder')+1)).replace('BUF_KIND',str(HANDLES.index('Xm2vBuffer')+1)).replace('TRACE', f'''    if bound && drawn {{
++        input.next = input.next.wrapping_sub(16);
++        input.observe({binding}, Kind::Buffer, 1, slot as usize, &[id, offset, slot as u64]);
++        input.next = input.next.wrapping_add(16);
++        if let Some(p) = input.probe.as_deref_mut() {{
++            p.joined += 1;
++            p.joined_offsets += p.last_offset as u64;
++        }}
++        input.observe({drawing}, Kind::Draw, 0, 0, &[prim, first, count, instances, base]);
++    }}
++'''))
+     out.write('fn render_bytes(op: u32) -> Option<usize> {\n    match op {\n')
+     for op, _, kinds, _ in render:
+         out.write(f'        {op} => Some({len(kinds)*8}),\n')
+     out.write('        _ => None,\n    }\n}\n')
++    # Reuse decoded values, never read a released ring word for diagnostics.
++    out.write('const OPS: &[(u32,&str)] = &[\n')
++    for op, name, _, _ in render:
++        out.write(f'    ({op}, "{name.removeprefix("xm2v_render_encoder_")}"),\n')
++    out.write('];\n')
+     out.write('unsafe fn execute(input: &mut Input, op: u32, len: u64) -> Option<i32> {\n')
+     out.write('    let ok = match (op, len) {\n')
+-    for op, name, kinds, end in render:
++    for dense, (op, name, kinds, end) in enumerate(render):
++        short = name.removeprefix('xm2v_render_encoder_')
++        table = 0
++        index = '0'
++        category = 'Other'
++        if short.startswith('draw_'): category = 'Draw'
++        elif short.startswith('use_'): category = 'Use'
++        elif end: category = 'End'
++        elif short in ('set_pipeline','set_depth_stencil'): category = 'Pipeline'
++        elif short.startswith(('set_vertex_', 'set_fragment_')):
++            category = {'buffer':'Buffer', 'texture':'Texture', 'sampler':'Sampler'}[short.split('_')[2]]
++            table = (1 if short.startswith('set_vertex_') else 4) + ('Buffer','Texture','Sampler').index(category)
++            assert kinds[-1][2] == 'index'
++            index = f'a{len(kinds)-1} as usize'
++        elif short in ('set_cull_mode', 'set_front_facing_winding', 'set_blend_color', 'set_stencil_reference_values'):
++            category = 'Pure'
++        elif short in ('set_viewport', 'set_scissor', 'set_depth_bias', 'set_depth_clip_mode', 'set_triangle_fill_mode'):
++            category = 'State'
++        assert len(kinds) <= 9 and dense < 64
++        observed = []
+         out.write(f'        ({op}, {8*len(kinds)}) => {{\n')
+         args = []
+         for i, (kind, base, _) in enumerate(kinds):
+@@ -297,7 +331,9 @@
+                     if end: out.write('            let id0 = input.id;\n')
+                     out.write(f'            let Some(a0) = input.encoder({tag}) else {{ return Some(1) }};\n')
+                 else:
+-                    out.write(f'            let Some(a{i}) = input.object({read}, {tag}, true) else {{ return Some({i+1}) }};\n')
++                    out.write(f'            let id{i} = {read};\n')
++                    out.write(f'            let Some(a{i}) = input.object(id{i}, {tag}, true) else {{ return Some({i+1}) }};\n')
++                    observed.append(f'id{i}')
+                 args.append(f'a{i}.cast()')
+             else:
+                 scalar = {'uint64_t':'u64','uint32_t':'u32','int64_t':'i64','uint8_t':'u8','size_t':'usize'}
+@@ -309,7 +345,10 @@
+                     read += f' as {scalar[base]}'
+                 out.write(f'            let a{i} = {read};\n')
+                 args.append(f'a{i}')
++                observed.append(f'a{i}.to_bits() as u64' if base in ('float','double') else f'a{i} as u64')
+         if end: out.write('            input.ended = id0;\n')
+-        out.write(f'            input.release();\n            super::{name}::run({", ".join(args)})\n        }}\n')
++        out.write(f'            input.release();\n            let ok = super::{name}::run({", ".join(args)});\n')
++        out.write(f'            if ok {{ input.observe({dense}, Kind::{category}, {table}, {index}, &[{", ".join(observed)}]); }}\n')
++        out.write('            ok\n        }\n')
+     out.write('        _ => return None,\n    };\n    Some(if ok { 0 } else { -1 })\n}\n')
+ print(len(ops), 'functions,', len(cl), 'generated,', len(manual), 'by hand:', ' '.join(m[5:] for m in manual))
+diff --git a/source/xnulinux/gpu/xnu-m2v-remote/host_render.rs b/source/xnulinux/gpu/xnu-m2v-remote/host_render.rs
+--- a/source/xnulinux/gpu/xnu-m2v-remote/host_render.rs
++++ b/source/xnulinux/gpu/xnu-m2v-remote/host_render.rs
+@@ -39,7 +39,297 @@
+ #[repr(C, packed)]
+ struct Wire<T>(T);
+ 
+-struct Input {
++// Linux renderer diagnostics. One TLS borrow per decoder entry, enabled by
++// the first trace report. No wire rereads, resource retention, log writes,
++// allocations or clock reads per command. All arguments are private bits.
++#[derive(Clone, Copy, PartialEq)]
++enum Kind {
++    Pure,
++    State,
++    Pipeline,
++    Buffer,
++    Texture,
++    Sampler,
++    Use,
++    Draw,
++    End,
++    Other,
++}
++
++#[derive(Default, Clone, Copy)]
++struct Slot {
++    generation: u64,
++    last: u64,
++    draw: u64,
++    op: usize,
++    bits: [u64; 8],
++}
++
++#[derive(Default, Clone, Copy)]
++struct Counts {
++    n: u64,
++    bytes: u64,
++    same: u64,
++    adjacent: u64,
++    pure: u64,
++    offset: u64,
++    covered: u64,
++    nil: u64,
++    untracked: u64,
++}
++
++#[derive(Default)]
++struct Batch {
++    n: u64,
++    bytes: u64,
++    draw: u64,
++    state: u64,
++    bind: u64,
++    pipeline: u64,
++    buffer: u64,
++    texture: u64,
++    sampler: u64,
++    usage: u64,
++    ends: u64,
++    same_draw: u64,
++    same_bind: u64,
++    same_state: u64,
++    offset: u64,
++    covered: u64,
++    pure: u64,
++    nil: u64,
++    err: u64,
++}
++
++const SLOTS: usize = 128;
++struct Probe {
++    rows: Vec<Counts>,
++    slots: Vec<Slot>,
++    batch: Batch,
++    generation: u64,
++    encoder: u64,
++    next: u64,
++    draw: u64,
++    n: u64,
++    err: u64,
++    publishes: u64,
++    offsets: u64,
++    paired: u64,
++    joined: u64,
++    joined_offsets: u64,
++    last_offset: bool,
++}
++
++impl Probe {
++    fn new() -> Self {
++        Self {
++            rows: vec![Counts::default(); OPS.len()],
++            slots: vec![Slot::default(); OPS.len() + 6 * SLOTS],
++            batch: Batch::default(),
++            generation: 0,
++            encoder: 0,
++            next: 0,
++            draw: 0,
++            n: 0,
++            err: 0,
++            publishes: 0,
++            offsets: 0,
++            paired: 0,
++            joined: 0,
++            joined_offsets: 0,
++            last_offset: false,
++        }
++    }
++
++    fn reset(&mut self) {
++        self.last_offset = false;
++        self.generation += 1;
++        self.encoder = 0;
++    }
++
++    fn start(&mut self, pos: u64) {
++        // A C control, object creation/release, bytes setter, multi-setter
++        // or a wrapped fallback may have changed the encoder or an ID.
++        if self.next != pos {
++            self.reset();
++        }
++        self.next = pos;
++    }
++
++    fn failed(&mut self, next: u64) {
++        self.err += 1;
++        self.batch.err += 1;
++        self.next = next;
++        self.reset();
++    }
++
++    #[inline]
++    fn record(
++        &mut self,
++        encoder: u64,
++        next: u64,
++        op: usize,
++        kind: Kind,
++        table: usize,
++        index: usize,
++        values: &[u64],
++    ) {
++        if self.encoder != encoder {
++            self.reset();
++            self.encoder = encoder;
++        }
++        let follows_offset = std::mem::take(&mut self.last_offset);
++        if follows_offset && kind == Kind::Draw && OPS[op].1 == "draw_primitives" {
++            self.paired += 1;
++        }
++        let bytes = next.wrapping_sub(self.next);
++        self.next = next;
++        self.n += 1;
++        let row = &mut self.rows[op];
++        let b = &mut self.batch;
++        row.n += 1;
++        row.bytes += bytes;
++        b.n += 1;
++        b.bytes += bytes;
++        match kind {
++            Kind::Draw => {
++                b.draw += 1;
++                self.draw += 1;
++            }
++            Kind::Use => b.usage += 1,
++            Kind::Pipeline => {
++                b.bind += 1;
++                b.pipeline += 1;
++            }
++            Kind::Buffer => {
++                b.bind += 1;
++                b.buffer += 1;
++            }
++            Kind::Texture => {
++                b.bind += 1;
++                b.texture += 1;
++            }
++            Kind::Sampler => {
++                b.bind += 1;
++                b.sampler += 1;
++            }
++            Kind::Pure | Kind::State => b.state += 1,
++            Kind::End => {
++                b.ends += 1;
++                self.reset();
++                return;
++            }
++            Kind::Other => {
++                self.reset();
++                return;
++            }
++        }
++        let binding = table != 0 || kind == Kind::Pipeline;
++        if binding && values[0] == 0 {
++            b.nil += 1;
++            row.nil += 1;
++        }
++        if index >= SLOTS {
++            row.untracked += 1;
++            return;
++        }
++        // Sampler and explicit LOD setters share a slot, but are not
++        // interchangeable. Vertex and fragment tables are independent.
++        let key = if table == 0 {
++            op
++        } else {
++            OPS.len() + (table - 1) * SLOTS + index
++        };
++        let old = &mut self.slots[key];
++        let valid = old.generation == self.generation && old.op == op;
++        let same = valid && old.bits[..values.len()] == *values;
++        if same {
++            row.same += 1;
++            if old.last + 1 == self.n {
++                row.adjacent += 1;
++                if kind == Kind::Pure {
++                    row.pure += 1;
++                    b.pure += 1;
++                }
++            }
++            match kind {
++                Kind::Draw => b.same_draw += 1,
++                Kind::Use => (),
++                _ if binding => b.same_bind += 1,
++                _ => b.same_state += 1,
++            }
++        } else {
++            if valid
++                && binding
++                && kind == Kind::Buffer
++                && values[0] != 0
++                && old.bits[0] == values[0]
++                && old.bits[1] != values[1]
++            {
++                if table == 1 {
++                    self.last_offset = true;
++                    self.offsets += 1;
++                }
++                row.offset += 1;
++                b.offset += 1;
++            }
++            // Count replacements only after collapsing repeated arguments.
++            // This is an upper estimate, never authority to suppress a call.
++            if valid && old.draw == self.draw && kind != Kind::Use && kind != Kind::Draw {
++                row.covered += 1;
++                b.covered += 1;
++            }
++            old.bits[..values.len()].copy_from_slice(values);
++            old.draw = self.draw;
++            old.generation = self.generation;
++            old.op = op;
++        }
++        old.last = self.n;
++    }
++}
++
++thread_local! {
++    static PROBE: std::cell::RefCell<Option<Probe>> = const { std::cell::RefCell::new(None) };
++}
++
++fn log_line(s: String) {
++    use std::io::Write;
++    let _ = std::io::stderr().write_all(s.as_bytes());
++}
++
++// Mode 1 closes the decoder interval before a host submission. A different
++// command buffer may also have been encoded in this interval. Mode 2 emits
++// cumulative counters on the host's regular reporting clock.
++#[no_mangle]
++pub extern "C" fn yudi_host_commands_v1(mono_us: u64, batch: u64, req: u64, cb: u64, mode: u32) {
++    PROBE.with(|cell| {
++        let Ok(mut cell) = cell.try_borrow_mut() else { return };
++        let p = cell.get_or_insert_with(Probe::new);
++        let pid = std::process::id();
++        if mode == 1 {
++            let b = std::mem::take(&mut p.batch);
++            log_line(format!(
++                "m2v_cmd10 pid={pid} mono_us={mono_us} batch={batch} req={req} cb={cb} n={} bytes={} draw={} bind={} state={} pipe={} buf={} tex={} samp={} use={} end={} same_draw={} same_bind={} same_state={} offset={} covered={} pure={} nil={} err={}\n",
++                b.n,b.bytes,b.draw,b.bind,b.state,b.pipeline,b.buffer,b.texture,b.sampler,
++                b.usage,b.ends,b.same_draw,b.same_bind,b.same_state,b.offset,b.covered,b.pure,b.nil,b.err));
++            p.reset();
++        } else if mode == 2 {
++            log_line(format!("m2v_b13 pid={pid} mono_us={mono_us} calls={} errors={} joined={} offsets={} paired={} joined_offsets={}",p.n,p.err,p.joined,p.offsets,p.paired,p.joined_offsets));
++            log_line(format!("m2v_b12 pid={pid} mono_us={mono_us} calls={} errors={} releases={} offsets={} paired={}\n",p.n,p.err,p.publishes,p.offsets,p.paired));
++            let active = p.rows.iter().filter(|x| x.n != 0).count();
++            log_line(format!("m2v_cmdsum10 pid={pid} mono_us={mono_us} n={} err={} active={active}\n",p.n,p.err));
++            for ((op, name), a) in OPS.iter().zip(&p.rows) {
++                if a.n == 0 { continue; }
++                log_line(format!(
++                    "m2v_op10 pid={pid} mono_us={mono_us} op={op} name={name} n={} bytes={} same={} adjacent={} pure={} offset={} covered={} nil={} untracked={}\n",
++                    a.n,a.bytes,a.same,a.adjacent,a.pure,a.offset,a.covered,a.nil,a.untracked));
++            }
++        }
++    })
++}
++
++struct Input<'a> {
++    probe: Option<&'a mut Probe>,
+     id: u64,
+     last_id: u64,
+     last_encoder: *mut c_void,
+@@ -53,7 +343,14 @@
+     ended: u64,
+ }
+ 
+-impl Input {
++impl Input<'_> {
++    #[inline]
++    fn observe(&mut self, op: usize, kind: Kind, table: usize, index: usize, values: &[u64]) {
++        if let Some(p) = self.probe.as_deref_mut() {
++            p.record(self.id, self.next, op, kind, table, index, values);
++        }
++    }
++
+     unsafe fn word(&self, i: usize) -> u64 {
+         ptr::read_volatile(self.data.add(i * 8).cast::<Wire<u64>>()).0
+     }
+@@ -95,6 +392,9 @@
+     unsafe fn publish(&mut self, end: u64) {
+         (*self.consumer).store(end, Ordering::Release);
+         self.published = end;
++        if let Some(p) = self.probe.as_deref_mut() {
++            p.publishes += 1;
++        }
+     }
+ }
+ 
+@@ -123,85 +423,101 @@
+         return;
+     }
+     let run = &mut *run;
+-    let mut input = Input {
+-        id: 0,
+-        last_id: 0,
+-        last_encoder: ptr::null_mut(),
+-        data: wire,
+-        objects,
+-        kinds,
+-        count,
+-        consumer,
+-        next: pos,
+-        published: pos,
+-        ended: 0,
+-    };
+-    while available - run.bytes as usize >= 8 {
+-        let offset = run.bytes as usize;
+-        let left = available - offset;
+-        let record = wire.add(offset);
+-        if offset != 0 {
+-            // Leave a short tail untouched for C. It may be either an
+-            // entire compact command or a split legacy header.
+-            if left < HEADER || (*stopped).load(Ordering::Acquire) != 0 {
++    PROBE.with(|cell| {
++        let mut state = cell.try_borrow_mut().ok();
++        let probe = state.as_deref_mut().and_then(Option::as_mut);
++        let mut input = Input {
++            probe,
++            id: 0,
++            last_id: 0,
++            last_encoder: ptr::null_mut(),
++            data: wire,
++            objects,
++            kinds,
++            count,
++            consumer,
++            next: pos,
++            published: pos,
++            ended: 0,
++        };
++        if let Some(p) = input.probe.as_deref_mut() {
++            p.start(pos);
++        }
++        while available - run.bytes as usize >= 8 {
++            let offset = run.bytes as usize;
++            let left = available - offset;
++            let record = wire.add(offset);
++            if offset != 0 {
++                // Leave a short tail untouched for C. It may be either an
++                // entire compact command or a split legacy header.
++                if left < HEADER || (*stopped).load(Ordering::Acquire) != 0 {
++                    break;
++                }
++                let prefix = ptr::read_volatile(record.cast::<Wire<[u32; 2]>>()).0;
++                run.header.op = prefix[0];
++                run.header.pad = prefix[1];
++                if !negotiated || prefix[0] & RENDER8 == 0 {
++                    run.header.len = ptr::read_volatile(record.add(8).cast::<Wire<u64>>()).0;
++                    run.header.req = ptr::read_volatile(record.add(16).cast::<Wire<u64>>()).0;
++                }
++                run.progress |= 1;
++            }
++            let h = run.header;
++            let compact = negotiated && h.op & RENDER8 != 0;
++            let (op, len, consumed) = if compact {
++                // The op and encoder replace the old encoder word. Subsequent
++                // arguments stay at the same offsets relative to that word.
++                let op = h.op & !RENDER8;
++                let Some(len) = (if op == VERTEX_DRAW { Some(40) } else { render_bytes(op) }) else { break };
++                if len > left {
++                    break;
++                }
++                input.data = record;
++                input.id = h.pad as u64;
++                (op, len as u64, len)
++            } else {
++                if left < HEADER
++                    || h.req != 0
++                    || h.len < 8
++                    || h.len > (left - HEADER) as u64
++                    || render_bytes(h.op) != Some(h.len as usize)
++                {
++                    break;
++                }
++                input.data = record.add(HEADER);
++                input.id = input.word(0);
++                (h.op, h.len, HEADER + h.len as usize)
++            };
++            let bytes = run.bytes + consumed as u64;
++            input.next = pos.wrapping_add(bytes);
++            let (error, op) = if compact && op == VERTEX_DRAW {
++                vertex_draw(&mut input)
++            } else {
++                let Some(error) = execute(&mut input, op, len) else { break };
++                (error, op)
++            };
++            if error != 0 {
++                if let Some(p) = input.probe.as_deref_mut() {
++                    p.failed(input.next);
++                }
++            }
++            if error > 0 {
++                input.release();
++            }
++            run.progress = (run.progress & !1) + if compact { 2 } else { 0 };
++            run.calls += 1;
++            run.bytes = bytes;
++            run.error = error;
++            run.ended = input.ended;
++            if error != 0 || run.ended != 0 {
++                run.header.op = op;
+                 break;
+             }
+-            let prefix = ptr::read_volatile(record.cast::<Wire<[u32; 2]>>()).0;
+-            run.header.op = prefix[0];
+-            run.header.pad = prefix[1];
+-            if !negotiated || prefix[0] & RENDER8 == 0 {
+-                run.header.len = ptr::read_volatile(record.add(8).cast::<Wire<u64>>()).0;
+-                run.header.req = ptr::read_volatile(record.add(16).cast::<Wire<u64>>()).0;
+-            }
+-            run.progress |= 1;
+-        }
+-        let h = run.header;
+-        let compact = negotiated && h.op & RENDER8 != 0;
+-        let (op, len, consumed) = if compact {
+-            // The op and encoder replace the old encoder word. Subsequent
+-            // arguments stay at the same offsets relative to that word.
+-            let op = h.op & !RENDER8;
+-            let Some(len) = (if op == VERTEX_DRAW { Some(40) } else { render_bytes(op) }) else { break };
+-            if len > left {
+-                break;
+-            }
+-            input.data = record;
+-            input.id = h.pad as u64;
+-            (op, len as u64, len)
+-        } else {
+-            if left < HEADER || h.req != 0 || h.len < 8 || h.len > (left - HEADER) as u64
+-                || render_bytes(h.op) != Some(h.len as usize)
+-            {
+-                break;
+-            }
+-            input.data = record.add(HEADER);
+-            input.id = input.word(0);
+-            (h.op, h.len, HEADER + h.len as usize)
+-        };
+-        let bytes = run.bytes + consumed as u64;
+-        input.next = pos.wrapping_add(bytes);
+-        let (error, op) = if compact && op == VERTEX_DRAW {
+-            vertex_draw(&mut input)
+-        } else {
+-            let Some(error) = execute(&mut input, op, len) else { break };
+-            (error, op)
+-        };
+-        if error > 0 {
+-            input.release();
+-        }
+-        run.progress = (run.progress & !1) + if compact { 2 } else { 0 };
+-        run.calls += 1;
+-        run.bytes = bytes;
+-        run.error = error;
+-        run.ended = input.ended;
+-        if error != 0 || run.ended != 0 {
+-            run.header.op = op;
+-            break;
+-        }
+-    }
+-    // A header held for C or a short body is not part of run.bytes.
+-    let consumed = pos.wrapping_add(run.bytes);
+-    if input.published != consumed {
+-        input.publish(consumed);
+-    }
+-}
++        }
++        // A header held for C or a short body is not part of run.bytes.
++        let consumed = pos.wrapping_add(run.bytes);
++        if input.published != consumed {
++            input.publish(consumed);
++        }
++    });
++}
+diff --git a/source/xnulinux/gpu/xnu-m2v-remote/ring.h b/source/xnulinux/gpu/xnu-m2v-remote/ring.h
+--- a/source/xnulinux/gpu/xnu-m2v-remote/ring.h
++++ b/source/xnulinux/gpu/xnu-m2v-remote/ring.h
+@@ -53,6 +53,7 @@
+ #define XR_CAP_RENDER8 UINT64_C(2)
+ #define XR_CAP_TAG UINT64_C(0x5944434150310000)
+ #define XR_RENDER8 UINT32_C(0x80000000)
++#include "xr-clock-probe.h"
+ struct xr_ring {
+     uint64_t magic, token;
+     _Atomic uint32_t stopped;
+@@ -64,7 +65,8 @@
+     _Atomic uint64_t capabilities, render_schema;
+     _Atomic uint64_t plane_calls, plane_us, plane_lock_us, plane_map_us;
+     _Atomic uint64_t plane_send_us, plane_wake_us, plane_rx_us, plane_reader_lock_us;
+-    unsigned char reserved[16384 - 10 * sizeof(_Atomic uint64_t) - sizeof(struct xr_window_box) - 128 - 2 * sizeof(struct xr_lane) - sizeof(struct xr_facts) - sizeof(_Atomic uint64_t)];
++    struct xt_page probe;
++    unsigned char reserved[16384 - sizeof(struct xt_page) - 10 * sizeof(_Atomic uint64_t) - sizeof(struct xr_window_box) - 128 - 2 * sizeof(struct xr_lane) - sizeof(struct xr_facts) - sizeof(_Atomic uint64_t)];
+     unsigned char bytes[2][XR_CHANNEL];
+ };
+ _Static_assert(sizeof(struct xr_ring) == XR_RING_BYTES && offsetof(struct xr_ring, bytes) == 16384, "ring ABI");
+@@ -73,6 +75,11 @@
+ static inline void xr_ring_init(struct xr_ring *r, uint64_t token) {
+     r->magic = XR_RING_MAGIC;
+     r->token = token;
++    atomic_init(&r->probe.lost,0);
++    atomic_init(&r->probe.dropped,0);
++    atomic_init(&r->probe.ticket,0);
++    for (unsigned i=0; i<XT10_N; ++i) atomic_init(&r->probe.records[i].event,0);
++    for (unsigned i=0; i<XT_N; ++i) atomic_init(&r->probe.samples[i].state,0);
+     for (int i = 0; i < 2; i++) {
+         atomic_init(&r->lane[i].producer, 0);
+         atomic_init(&r->lane[i].consumer, 0);
+@@ -125,7 +132,13 @@
+         // The guest and host cannot use a common futex. Back off while
+         // idle instead of spinning or blocking the only hostcall slot.
+         struct timespec delay = { .tv_nsec = pause_ns };
++#if defined(XT_CLIENT) || defined(XT_SERVER)
++        if (!send) { xt_idle.ns=pause_ns; xt_idle.t0=xt_tick(); }
++#endif
+         nanosleep(&delay, NULL);
++#if defined(XT_CLIENT) || defined(XT_SERVER)
++        if (!send) xt_idle.t1=xt_tick();
++#endif
+         if (pause_ns < 1000000) pause_ns *= 2;
+     }
+ }
+@@ -144,6 +157,9 @@
+         if (send) memcpy(slot, cursor, k);
+         else memcpy(cursor, slot, k);
+         cursor += k; n -= k; pos += k;
++#if defined(XT_CLIENT) || defined(XT_SERVER)
++        if (send && !n) xt_publish(lane,pos);
++#endif
+         atomic_store_explicit(mine, pos, memory_order_release);
+     }
+     return true;
+diff --git a/source/xnulinux/gpu/xnu-m2v-remote/server.c b/source/xnulinux/gpu/xnu-m2v-remote/server.c
+--- a/source/xnulinux/gpu/xnu-m2v-remote/server.c
++++ b/source/xnulinux/gpu/xnu-m2v-remote/server.c
+@@ -14,6 +14,7 @@
+ #include <time.h>
+ #include <unistd.h>
+ #include "xnu_m2v.h"
++#define XT_SERVER 1
+ #include "proto.h"
+ #ifndef XR_RING
+ #include "local_fd.h"
+@@ -48,7 +49,7 @@
+     render8_enabled = supports_render8();
+     atomic_store_explicit(&command_ring->render_schema, render8_enabled ? XR_RENDER8_SCHEMA : 0,
+                           memory_order_relaxed);
+-    atomic_store_explicit(&command_ring->capabilities, XR_CAP_TAG | XR_CAP_SHARED_PLANE |
++    atomic_store_explicit(&command_ring->capabilities, XR_CAP_TAG | XR_CAP_SHARED_PLANE | (tracing ? XR_CAP_WAIT9 | XR_CAP_METAL10 : 0) |
+                           (render8_enabled ? XR_CAP_RENDER8 : 0), memory_order_release);
+     atomic_store_explicit(&f->tag, XR_FACTS_V1, memory_order_release);
+ }
+@@ -164,11 +165,108 @@
+     _exit(2);
+ }
+ 
++// Main decoder only. No log, allocation or socket operation per command.
++// Record each contiguous Rust run as one interval, not one interval per draw.
++enum { XT_HISTORY=4096, XT_RUST=0xfffffffeu };
++struct xt_span { uint64_t left,right; uint32_t opcode,amount; };
++static struct xt_span xt_hist[XT_HISTORY];
++static uint64_t xt_n,xt_front_tick,xt_head_tick;
++static void xt_finish(uint64_t left,uint32_t op,uint32_t count) {
++    if (!left) return;
++    xt_hist[xt_n++ % XT_HISTORY]=(struct xt_span){left,xt_tick(),op,count};
++}
++static void xt_decode(struct xt_sample *s) {
++    uint64_t *x=s->v, tick=x[XT_TX];
++    x[XT_FRONT]=xt_front_tick; x[XT_HEAD]=xt_head_tick;
++    x[XT_IDLE0]=xt_idle.t0; x[XT_IDLE1]=xt_idle.t1; x[XT_IDLE_NS]=xt_idle.ns;
++    if (!tick) return;
++    for (uint64_t i=0; i<xt_n && i<XT_HISTORY; ++i) {
++        struct xt_span p=xt_hist[(xt_n-1-i)%XT_HISTORY];
++        if (p.right<=tick) return;
++        uint64_t l=p.left>tick?p.left:tick, d=p.right-l;
++        unsigned k=p.opcode==XT_RUST ? XT_DRAW :
++                    p.opcode==XR_COMMIT_NOTIFY || p.opcode==OP_xm2v_command_buffer_commit ? XT_COMMIT :
++                    p.opcode==OP_BUFFER_SHARED ? XT_IMPORT : XT_OTHER;
++        x[k]+=d;
++        x[XT_WORK]+=p.amount;
++        if (d>x[XT_LONG]) { x[XT_LAST]=p.opcode; x[XT_LONG]=d; }
++        if (p.left<=tick) return;
++        if (i+1==XT_HISTORY) x[XT_LOST]=1;
++    }
++}
++static struct xt_sample *xt_find(uint64_t req) {
++    for (unsigned i=0;i<XT_N;i++) {
++        struct xt_sample *s=&command_ring->probe.samples[i];
++        if (atomic_load_explicit(&s->state,memory_order_acquire)==1 && s->v[XT_REQ]==req) return s;
++    }
++    return NULL;
++}
++static void xt_dump(void) {
++    for (unsigned i=0;i<XT_N;i++) {
++        struct xt_sample *s=&command_ring->probe.samples[i];
++        if (atomic_load_explicit(&s->state,memory_order_acquire)!=2) continue;
++        char line[XT_COUNT*22+128];
++        size_t n=snprintf(line,sizeof line,"m2v_xt9 %d %llu",getpid(),
++            (unsigned long long)atomic_load_explicit(&command_ring->probe.lost,memory_order_relaxed));
++        for (unsigned j=0;j<XT_COUNT;j++)
++            n+=snprintf(line+n,sizeof line-n," %llu",(unsigned long long)s->v[j]);
++        atomic_store_explicit(&s->state,0,memory_order_release);
++        line[n++]='\n';
++        fwrite(line,1,n,stderr);
++    }
++}
++// All observations are sampled by the existing decoder. No new work queue.
++extern void yudi_host_commands_v1(uint64_t,uint64_t,uint64_t,uint64_t,uint32_t) __attribute__((weak));
++extern uint64_t yudi_xt10_id(const Xm2vCommandBuffer*) __attribute__((weak));
++static uint64_t xt_seq, xt10_wall, xt10_cpu, xt10_n, xt10_long;
++static uint64_t xt10_cpu_us(void) {
++    struct timespec now;
++    clock_gettime(CLOCK_THREAD_CPUTIME_ID,&now);
++    return (uint64_t)now.tv_sec*1000000+now.tv_nsec/1000;
++}
++static void xt10_drain(bool force) {
++    static uint64_t next, lines, prev;
++    struct xt_page *p=&command_ring->probe;
++    uint64_t t=now_us(),ticket=atomic_load_explicit(&p->ticket,memory_order_relaxed);
++    if (!force && ticket==prev && t<next) return;
++    prev=ticket;
++    for (unsigned i=0;i<XT10_N;i++) {
++        struct xt10_record *s=&p->records[i];
++        uint64_t v=atomic_load_explicit(&s->event,memory_order_acquire);
++        if (v==UINT64_MAX) { prev=UINT64_MAX; continue; }
++        if (!v) continue;
++        char line[256];
++        int k=snprintf(line,sizeof line,"m2v_xt10 pid=%d cb=%lu serial=%lu event=%lu flags=%lu start=%lu end=%lu\n",
++            getpid(),s->cb,s->serial,v,s->flags,s->start,s->end);
++        atomic_store_explicit(&s->event,0,memory_order_release);
++        if (k>0 && k<(int)sizeof line && write(2,line,(size_t)k)==k) ++lines;
++    }
++    if (t<next && !force) return;
++    uint64_t tick=xt_tick(),anchor=now_us();
++    fprintf(stderr,"m2v_xt10base pid=%d now=%lu tick=%lu freq=%lu lost=%lu sent=%lu logged=%lu\n",
++        getpid(),anchor,tick,xt_freq(),atomic_load(&p->dropped),ticket,lines);
++    next=t+2000000;
++}
++static bool xt10_commit(uint64_t id,uint64_t req,Xm2vCommandBuffer *cb) {
++    if (!trace) return xm2v_command_buffer_commit(cb);
++    uint64_t uid=yudi_xt10_id ? yudi_xt10_id(cb) : 0;
++    uint64_t seq=++xt_seq;
++    uint64_t start=now_us();
++    bool ok=xm2v_command_buffer_commit(cb);
++    uint64_t stop=now_us();
++    fprintf(stderr,"m2v_xt10host pid=%d batch=%lu cb=%lu req=%lu begin=%lu end=%lu uid=%lu ok=%u run_us=%lu cpu_us=%lu commands=%lu longest_us=%lu\n",
++        getpid(),seq,id,req,start,stop,uid,(unsigned)ok,xt10_wall,xt10_cpu,xt10_n,xt10_long);
++    if (yudi_host_commands_v1) yudi_host_commands_v1(start,seq,req,id,1);
++    xt10_n=xt10_wall=xt10_cpu=xt10_long=0;
++    xt10_drain(false);
++    return ok;
++}
+ static uint8_t *sv_front(struct xr_hdr *h, bool ready) {
+     struct xr_lane *lane = &command_ring->lane[0];
+ again:
+     ;
+     uint64_t pos = atomic_load_explicit(&lane->consumer, memory_order_relaxed);
++    xt_front_tick=trace ? xt_tick() : 0;
+     size_t available = xr_ring_available(command_ring, lane, pos, false, true);
+     if (!available) _exit(0);
+     size_t off = pos & (XR_CHANNEL - 1);
+@@ -201,8 +299,20 @@
+     if (ready && yudi_host_render_v1 && !h->req && xr_is_render(h->op & ~XR_RENDER8)) {
+         struct render_run run = { .header = *h };
+         uint64_t schema = render8_enabled ? XR_RENDER8_SCHEMA : XR_RENDER_SCHEMA;
++        uint64_t cpu0=trace?xt10_cpu_us():0;
++        uint64_t xt_draw_start=trace ? xt_tick() : 0;
+         yudi_host_render_v1(schema, &run, p, available, pos, &lane->consumer,
+                             &command_ring->stopped, obj, object_kind, nobj);
++        xt_finish(xt_draw_start,XT_RUST,run.calls);
++        if (trace && run.calls) {
++            uint64_t stop=xt_tick(),cpu=xt10_cpu_us()-cpu0;
++            uint64_t us=(stop-xt_draw_start)*1000000/xt_freq();
++            xt10_wall+=us; xt10_cpu+=cpu; xt10_n+=run.calls;
++            if (us>xt10_long) xt10_long=us;
++            if (us>=200 || run.calls>=256)
++                fprintf(stderr,"m2v_xt10run pid=%d batch=%lu b=%lu e=%lu cpu=%lu calls=%lu bytes=%lu ahead=%lu\n",
++                    getpid(),xt_seq+1,xt_draw_start,stop,cpu,run.calls,run.bytes,available);
++        }
+         if (run.calls) {
+             st_msgs += run.calls;
+             st_bytes += run.bytes;
+@@ -275,19 +385,29 @@
+     answer_parts(req, a, an, b, bn, -1);
+ }
+ static void sv_answer(uint64_t req, const void *p, uint64_t n) { answer2(req, p, n, 0, 0); }
+-static void sv_answer_u64(uint64_t req, uint64_t v) {
++static void sv_answer_u64_instrumented(uint64_t req, uint64_t v, void *sample) {
++    (void)sample;
+ #ifdef XR_RING
+     // Publish the common scalar reply in one ring write. The receiver still
+     // reads the same header and payload, even when the packet wraps.
+     struct { struct xr_ans header; uint64_t value; } packet = {{req, sizeof v}, v};
+     _Static_assert(sizeof packet == 24, "scalar reply ABI");
+     pthread_mutex_lock(&wr_mu);
++    if (sample) {
++        xt_out=sample;
++        xt_out->v[XT_WR]=xt_tick();
++        xt_end=atomic_load_explicit(&command_ring->lane[1].producer,memory_order_relaxed)+sizeof packet;
++    }
+     if (!xr_ring_write(command_ring, true, &packet, sizeof packet)) _exit(2);
++    if (sample) xt_out=NULL;
+     st_answers++;
+     pthread_mutex_unlock(&wr_mu);
+ #else
+     sv_answer(req, &v, sizeof v);
+ #endif
++}
++static void sv_answer_u64(uint64_t req, uint64_t v) {
++    sv_answer_u64_instrumented(req,v,NULL);
+ }
+ // What a message holds is read through these: nothing past its end (sv_end). A message that is too short for what it
+ // says sets sv_bad, reads as zeroes, and its call is not made.
+@@ -629,7 +749,7 @@
+     }
+     atomic_fetch_add(&p->refs, 1);
+     if (!xm2v_command_buffer_add_completed_handler(j->cb, pushed_terminal, p, dropped_terminal)) goto refused;
+-    if (!xm2v_command_buffer_commit(j->cb)) {
++    if (!xt10_commit(id,req,j->cb)) {
+         // Enqueued failures retire in queue order. An early refusal never
+         // invokes the completed handler and cannot be submitted again.
+         if (xm2v_command_buffer_status(j->cb) < 2) goto refused;
+@@ -734,6 +854,15 @@
+ #ifdef XR_RING
+     if (plane && !sv_plane_valid(plane, id, len, opts)) { sv_answer_u64(req, 0); return; }
+     const bool timed = plane && trace;
++    struct xt_sample *diag=timed?xt_find(req):NULL;
++    if (diag) {
++        diag->v[XT_RECV]=xt_tick();
++        diag->v[XT_FH]=xt_freq();
++        diag->v[XT_BYTES]=len;
++        diag->v[XT_CPU_ANCHOR]=now_us();
++        diag->v[XT_TICK_ANCHOR]=xt_tick();
++        xt_decode(diag);
++    }
+     unsigned long start = timed ? now_us() : 0;
+     Xm2vTexture *texture = NULL;
+ #endif
+@@ -744,8 +873,10 @@
+ #ifdef XR_RING
+     int fd = take_backing(token, len);
+     unsigned long grant = timed ? now_us() : 0;
++    if (diag) diag->v[XT_GRANT]=xt_tick();
+     s->buf = xr_bind_file(fd, sv_obj(dev), token, len, &base, &s->mapping);
+     unsigned long bound = timed ? now_us() : 0;
++    if (diag) diag->v[XT_BIND]=xt_tick();
+     if (plane && s->buf) {
+         texture = xm2v_buffer_new_iosurface_plane(s->buf, &plane->desc, 0, plane->pitch, false);
+         if (!texture) {
+@@ -755,6 +886,7 @@
+         }
+     }
+     unsigned long created = timed ? now_us() : 0;
++    if (diag) diag->v[XT_CREATED]=xt_tick();
+ #else
+     s->buf = xr_maps_bind(session_maps, sv_obj(dev), token, len, &base);
+ #endif
+@@ -794,7 +926,12 @@
+ #ifdef XR_RING
+     unsigned long queued = timed ? now_us() : 0;
+ #endif
++#ifdef XR_RING
++    if (diag) diag->v[XT_READY]=xt_tick();
++    sv_answer_u64_instrumented(req,token,diag);
++#else
+     sv_answer_u64(req, token);
++#endif
+ #ifdef XR_RING
+     if (timed) {
+         unsigned long complete = now_us();
+@@ -828,6 +965,8 @@
+     if (op < OP_COUNT) ++calls[op];
+     uint64_t now = now_us();
+     if (now < next && !drain) return;
++    if (yudi_host_commands_v1) yudi_host_commands_v1(now,0,0,0,2);
++    xt10_drain(drain);
+     fprintf(stderr, "m2v_ring pid=%d mono_us=%lu published=%lu tx_direct=%lu consumed=%lu headers=%lu rx_direct=%lu direct_calls=%lu\n",
+             getpid(), (unsigned long)now,
+             (unsigned long)atomic_load_explicit(&command_ring->lane[0].producer, memory_order_acquire),
+@@ -869,6 +1008,7 @@
+         struct xr_hdr h;
+ #ifdef XR_RING
+         uint8_t *m = sv_front(&h, ready);
++        xt_head_tick=trace ? xt_tick() : 0;
+         result_kind = xr_result_kind(h.op);
+ #else
+         rd(&h, sizeof h);
+@@ -1122,7 +1262,15 @@
+ 
+         case OP_xm2v_command_buffer_new: { uint64_t nid = sv_u64(&m); void *q = sv_obj(sv_u64(&m)); void *o = q && !sv_bad ? xm2v_command_buffer_new(q) : 0; sv_set(nid, o); if (!o) sv_fail(h.op); break; }
+         case OP_xm2v_command_buffer_release: { uint64_t id = sv_u64(&m); void *o = sv_obj(id); sv_set(id, 0); if (o) put_cb(o, NULL); break; }
+-        case OP_xm2v_command_buffer_commit: { void *o = sv_obj(sv_u64(&m)); if (!o) sv_null(h.op, 0); else if (!xm2v_command_buffer_commit(o)) sv_fail(h.op); break; }
++        case OP_xm2v_command_buffer_commit: {
++            uint64_t id=sv_u64(&m); void *o=sv_obj(id);
++            if (!o) sv_null(h.op,0);
++#ifdef XR_RING
++            else if (!xt10_commit(id,h.req,o)) sv_fail(h.op);
++#else
++            else if (!xm2v_command_buffer_commit(o)) sv_fail(h.op);
++#endif
++            break; }
+         case OP_xm2v_command_buffer_status: {
+             void *o = sv_obj(sv_u64(&m)); uint64_t n = sv_count(&m, 8), nb = 0;
+             if (!o || sv_bad) { uint64_t r[2] = { 5, 0 }; sv_answer(h.req, r, 16); break; }
+@@ -1233,6 +1381,9 @@
+         if (sync) trace_sync(SYNC_CALL, h.op, start, drain);
+ #ifdef XR_RING
+         if (trace && h.req) report_queries(h.op, drain);
++        if (trace && (h.op==OP_BUFFER_SHARED || h.op==OP_xm2v_command_buffer_new)) xt10_drain(false);
++        if (trace && (h.op==OP_BUFFER_SHARED || drain || (h.req && !(h.req&127)))) xt_dump();
++        xt_finish(xt_head_tick,h.op,1);
+ #endif
+     }
+ }
+diff --git a/source/xnulinux/gpu/xnu-m2v-remote/xr-clock-probe.h b/source/xnulinux/gpu/xnu-m2v-remote/xr-clock-probe.h
+new file mode 100644
+--- /dev/null
++++ b/source/xnulinux/gpu/xnu-m2v-remote/xr-clock-probe.h
+@@ -0,0 +1,69 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++// A9-only measurement. Existing protocol, indices and ring footprint are unchanged.
++// No pointers or pixels in the trace. Lossy on overflow, never block for telemetry.
++#ifndef YUDI_XR_CLOCK_PROBE_H
++#define YUDI_XR_CLOCK_PROBE_H
++enum { XT_N = 24 };
++#define XR_CAP_WAIT9 UINT64_C(4)
++enum xt_field {
++ XT_REQ, XT_FG, XT_FH, XT_PRE, XT_TX, XT_SENT, XT_BQ, XT_BATCH,
++ XT_IDLE0, XT_IDLE1, XT_IDLE_NS, XT_FRONT, XT_HEAD, XT_RECV, XT_GRANT,
++ XT_BIND, XT_CREATED, XT_READY, XT_WR, XT_REPLY, XT_RQ, XT_READER,
++ XT_NAP0, XT_NAP1, XT_NAP_NS, XT_HEADER, XT_BODY, XT_LOCK, XT_RX,
++ XT_RESUME, XT_BYTES, XT_CPU_ANCHOR, XT_TICK_ANCHOR, XT_DRAW, XT_COMMIT,
++ XT_IMPORT, XT_OTHER, XT_WORK, XT_LOST, XT_LAST, XT_LONG, XT_COUNT
++};
++struct xt_sample { _Atomic uint64_t state; uint64_t v[XT_COUNT]; };
++#define XR_CAP_METAL10 UINT64_C(8)
++enum { XT10_N = 52 };
++struct xt10_record {
++    _Atomic uint64_t event;
++    uint64_t cb, serial, flags, start, end;
++};
++struct xt_page {
++    _Atomic uint64_t lost;
++    struct xt_sample samples[XT_N];
++    _Atomic uint64_t dropped, ticket;
++    struct xt10_record records[XT10_N];
++};
++#if defined(XT_CLIENT) || defined(XT_SERVER)
++static inline uint64_t xt_tick(void) {
++#if defined(__aarch64__)
++    uint64_t t;
++    __asm__ volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(t) :: "memory");
++    return t;
++#else
++    struct timespec t;
++    clock_gettime(CLOCK_MONOTONIC, &t);
++    return (uint64_t)t.tv_sec * 1000000000 + t.tv_nsec;
++#endif
++}
++static inline uint64_t xt_freq(void) {
++#if defined(__aarch64__)
++    uint64_t f;
++    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
++    return f;
++#else
++    return 1000000000;
++#endif
++}
++// One reader per direction in this translation unit. The writer is serialized
++// by the existing xr_mu/wr_mu and never reads the reader's private sleep state.
++struct xt_nap { uint64_t t0,t1,ns; };
++static struct xt_nap xt_idle;
++static struct xt_sample *xt_out;
++static uint64_t xt_end;
++static inline void xt_publish(struct xr_lane *lane, uint64_t pos) {
++    if (!xt_out || pos!=xt_end) return;
++    uint64_t consumer=atomic_load_explicit(&lane->consumer,memory_order_acquire);
++#ifdef XT_CLIENT
++    uint64_t bytes=sizeof(uint64_t)*20; // v4 header + 5 scalar fields + 12-word plane
++    xt_out->v[XT_BQ]=pos >= consumer + bytes ? pos-consumer-bytes : 0;
++    xt_out->v[XT_TX]=xt_tick();
++#else
++    xt_out->v[XT_RQ]=pos >= consumer+24 ? pos-consumer-24 : 0;
++    xt_out->v[XT_REPLY]=xt_tick();
++#endif
++}
++#endif
++#endif
+diff --git a/source/xnulinux/gpu/xnu-cpu-metal/src/xnu-m2v-bridge/src/lib.rs b/source/xnulinux/gpu/xnu-cpu-metal/src/xnu-m2v-bridge/src/lib.rs
+--- a/source/xnulinux/gpu/xnu-cpu-metal/src/xnu-m2v-bridge/src/lib.rs
++++ b/source/xnulinux/gpu/xnu-cpu-metal/src/xnu-m2v-bridge/src/lib.rs
+@@ -3693,3 +3693,12 @@
+     })
+ }
+ }
++
++include!("host_probe.rs");
++include!("host_dma.rs");
++mod host_render;
++
++#[no_mangle]
++pub extern "C" fn yudi_xt10_id(cb: *const CommandBuffer) -> u64 {
++    get(cb).map(|b| b.object_id().get()).unwrap_or(0)
++}
+diff --git a/source/xnulinux/gpu/xnu-m2v-remote/build-host.sh b/source/xnulinux/gpu/xnu-m2v-remote/build-host.sh
+--- a/source/xnulinux/gpu/xnu-m2v-remote/build-host.sh
++++ b/source/xnulinux/gpu/xnu-m2v-remote/build-host.sh
+@@ -24,13 +24,13 @@
+         git apply --whitespace=error "$patch"
+     done
+     git apply --whitespace=error "$here/turnip-fragment-loops.patch"
++    git apply --whitespace=nowarn "$here/../../../../tools/gpu-b13/runtime.patch"
+ )
+ cp -R "$src/xnu-m2v-bridge" "$job/"
+ bridge="$job/xnu-m2v-bridge"
+ mkdir "$job/wire"
+ python3 "$here/gen.py" "$bridge/include/xnu_m2v.h" "$job/wire"
+ cp "$here/host_probe.rs" "$here/host_dma.rs" "$here/host_render.rs" "$job/wire/gen_render.rs" "$bridge/src/"
+-printf '\ninclude!("host_probe.rs");\ninclude!("host_dma.rs");\nmod host_render;\n' >> "$bridge/src/lib.rs"
+ export CARGO_TARGET_DIR="$out/target" CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+ flags=()
+ target_dir=$CARGO_TARGET_DIR
