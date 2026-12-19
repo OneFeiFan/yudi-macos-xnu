@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Reads xnu_m2v.h and writes the regular functions' two ends: gen_client.inc (the call as a message) and gen_server.inc
 # (the message as a call). What it cannot do by rule is listed in MANUAL and written by hand in client.c / server.c.
-import os, re, sys
+import hashlib, os, re, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 # usage: gen.py [xnu_m2v.h [output-directory]]; defaults to writing beside itself
 src = open(sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, '../xnu-cpu-metal/src/xnu-m2v-bridge/include/xnu_m2v.h')).read()
@@ -69,6 +69,8 @@ if missing:
     sys.exit('missing yudi bridge declarations: ' + ', '.join(sorted(missing)))
 ops, cl, sv, manual, names = [], [], [], [], []
 fixed = []
+render = []
+results = {"BUFFER_SHARED": "Xm2vBuffer"}
 def parse_param(p):
     p = ' '.join(p.split())
     # Only a hand-written
@@ -85,6 +87,8 @@ for ret, name, params in protos:
     ret = ' '.join(ret.split()); names.append(name)
     ps = [] if params.strip() in ('', 'void') else [parse_param(p) for p in params.split(',')]
     ops.append(name)
+    obj_type = ret.removesuffix('*').strip()
+    if obj_type in HANDLES and ret.endswith('*'): results[name] = obj_type
     if name in MANUAL: manual.append(name); continue
     kinds = []; ok = True
     for t, n, arr in ps:
@@ -117,10 +121,17 @@ for ret, name, params in protos:
             c += ['    bool v;', f'    if (f && xr_cap_lookup(OP_{name}, (uint64_t){cap}, &v)) {{']
         c += [f'        xr_hit(f, OP_{name}); xr_unlock(); return v;', '    }', '#endif']
     if isnew: c.append(f'    struct xh *nh = xr_new(K_{rbase}, {"(struct xh *)" + first[2] if first else "0"});')
-    c.append(f'    uint8_t *m = xr_begin(OP_{name}, {"xr_req()" if sync else "0"});')
+    is_render = name.startswith('xm2v_render_encoder_')
+    if is_render:
+        if sync or ret != 'bool' or not first or first[1] != 'Xm2vRenderEncoder' or any(k not in ('h','s') for k,_,_ in kinds):
+            sys.exit(f'unsupported direct render signature: {name}')
+        render.append((len(ops), name, kinds, end))
+        c.append(f'    uint8_t *m = xr_render_begin(OP_{name}, XID({first[2]}));')
+    else:
+        c.append(f'    uint8_t *m = xr_begin(OP_{name}, {"xr_req()" if sync else "0"});')
     if sync: c.append('    uint64_t req = xr_cur_req;')
     if isnew: c.append('    m = xr_u64(m, nh->id);')
-    for k, base, n in kinds:
+    for k, base, n in (kinds[1:] if is_render else kinds):
         if k == 'h':
             c.append(f'    m = xr_u64(m, XID({n}));')
             if base == 'Xm2vBuffer' and first and first[1] in ('Xm2vComputeEncoder', 'Xm2vRenderEncoder', 'Xm2vBlitEncoder', 'Xm2vCommandBuffer'):
@@ -135,7 +146,7 @@ for ret, name, params in protos:
         elif k == 'z': c.append(f'    m = xr_str(m, {n});')
         elif base in ('float', 'double'): c.append(f'    m = xr_f64(m, {n});')
         else: c.append(f'    m = xr_u64(m, (uint64_t){n});')
-    c.append('    xr_end(m);')
+    c.append('    xr_render_end(m);' if is_render else '    xr_end(m);')
     if isnew and rbase == 'Xm2vTexture':   # its pixel format, for the size of its regions' rows
         desc = [n for k, base, n in kinds if k == 'b' and base == 'Xm2vTextureDesc']
         if desc: c.append(f'    nh->fmt = {desc[0]}->pixel_format;')
@@ -206,4 +217,57 @@ with open('gen_ops.h', 'a') as out:
     out.write('    };\n    return op < OP_COUNT ? size[op] : 0;\n}\n#endif\n')
 open('gen_client.inc', 'w').write('\n'.join(cl) + '\n')
 open('gen_server.inc', 'w').write('\n'.join(sv) + '\n')
+# Only the Linux host consumes these files. The two native components
+# may be upgraded separately, so bind op numbers, kinds and signatures
+# together without changing any guest protocol constants or record sizes.
+schema = hashlib.sha256(repr((HANDLES, render)).encode()).hexdigest()[:16]
+compact = hashlib.sha256(repr(('render8-v1', HANDLES, render)).encode()).hexdigest()[:16]
+with open('gen_ops.h', 'a') as out:
+    out.write(f'#ifdef XR_RING\n#define XR_RENDER8_SCHEMA UINT64_C(0x{compact})\n#endif\n')
+with open('gen_render.h', 'w') as out:
+    out.write(f'#define XR_RENDER_SCHEMA UINT64_C(0x{schema})\n')
+    out.write('static inline bool xr_is_render(uint32_t op) {\n    switch (op) {\n')
+    for _, name, _, _ in render:
+        out.write(f'    case OP_{name}:\n')
+    out.write('        return true;\n    default: return false;\n    }\n}\n')
+    out.write('static inline uint8_t xr_result_kind(uint32_t op) {\n')
+    out.write('    static const uint8_t kinds[OP_COUNT] = {\n')
+    for name, kind in results.items():
+        out.write(f'        [OP_{name}] = K_{kind},\n')
+    out.write('    };\n    return op < OP_COUNT ? kinds[op] : K_NONE;\n}\n')
+with open('gen_render.rs', 'w') as out:
+    out.write(f'const SCHEMA: u64 = 0x{schema};\n')
+    out.write(f'#[no_mangle]\npub static yudi_host_render8_schema: u64 = 0x{compact};\n')
+    out.write('fn render_bytes(op: u32) -> Option<usize> {\n    match op {\n')
+    for op, _, kinds, _ in render:
+        out.write(f'        {op} => Some({len(kinds)*8}),\n')
+    out.write('        _ => None,\n    }\n}\n')
+    out.write('unsafe fn execute(input: &mut Input, op: u32, len: u64) -> Option<i32> {\n')
+    out.write('    let ok = match (op, len) {\n')
+    for op, name, kinds, end in render:
+        out.write(f'        ({op}, {8*len(kinds)}) => {{\n')
+        args = []
+        for i, (kind, base, _) in enumerate(kinds):
+            read = f'input.word({i})'
+            if kind == 'h':
+                tag = HANDLES.index(base) + 1
+                if i == 0:
+                    if end: out.write('            let id0 = input.id;\n')
+                    out.write(f'            let Some(a0) = input.encoder({tag}) else {{ return Some(1) }};\n')
+                else:
+                    out.write(f'            let Some(a{i}) = input.object({read}, {tag}, true) else {{ return Some({i+1}) }};\n')
+                args.append(f'a{i}.cast()')
+            else:
+                scalar = {'uint64_t':'u64','uint32_t':'u32','int64_t':'i64','uint8_t':'u8','size_t':'usize'}
+                if base in ('float', 'double'):
+                    read = f'f64::from_bits({read})' + (' as f32' if base == 'float' else '')
+                elif base == 'bool':
+                    read += ' != 0'
+                elif base != 'uint64_t':
+                    read += f' as {scalar[base]}'
+                out.write(f'            let a{i} = {read};\n')
+                args.append(f'a{i}')
+        if end: out.write('            input.ended = id0;\n')
+        out.write(f'            input.release();\n            super::{name}::run({", ".join(args)})\n        }}\n')
+    out.write('        _ => return None,\n    };\n    Some(if ok { 0 } else { -1 })\n}\n')
 print(len(ops), 'functions,', len(cl), 'generated,', len(manual), 'by hand:', ' '.join(m[5:] for m in manual))

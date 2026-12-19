@@ -21,6 +21,7 @@ host=(hostcall.c server.c xnu-map.c)
 if [[ ${3:-} == --model ]]; then
     common+=(-DXR_MAP_TEST)
     "$cc" "${common[@]}" -DXR_TEST_HOST "${host[@]}" test-xnu.c "${link[@]}" -lxnu_m2v -o "$out/xm2v-model"
+    "$cc" "${common[@]}" -DXR_TEST_HOST check-ring-render.c xnu-map.c test-xnu.c "${link[@]}" -lxnu_m2v -o "$out/check-ring-render"
     "$cc" "${common[@]}" -fPIC -shared client.c xnu-view.c test-xnu.c -Wl,-z,defs -o "$out/libxnu_m2v_remote.so"
     for probe in surface release; do
         "$cc" "${common[@]}" "$probe.c" "${link[@]}" -lxnu_m2v_remote -o "$out/$probe-remote"

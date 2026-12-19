@@ -2461,8 +2461,27 @@ pub extern "C" fn xm2v_render_encoder_new_with_target(
     })
 }
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_set_pipeline(
+// Share one checked implementation between the public Metal C ABI and the
+// Linux ring decoder. The decoder uses a private Rust call (no exported
+// symbol per command). In particular, do not duplicate enum checks, error
+// handling or ownership of end_encoding in the wire decoder.
+macro_rules! render_command {
+    (fn $name:ident($($arg:ident: $ty:ty),* $(,)?) -> bool $body:block) => {
+        mod $name {
+            use super::*;
+            #[inline]
+            pub(super) fn run($($arg: $ty),*) -> bool $body
+        }
+
+        #[no_mangle]
+        pub extern "C" fn $name($($arg: $ty),*) -> bool {
+            $name::run($($arg),*)
+        }
+    };
+}
+
+render_command! {
+fn xm2v_render_encoder_set_pipeline(
     enc: *mut RenderCommandEncoder,
     pso: *mut RenderPipelineState,
 ) -> bool {
@@ -2473,9 +2492,10 @@ pub extern "C" fn xm2v_render_encoder_set_pipeline(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_set_depth_stencil(
+render_command! {
+fn xm2v_render_encoder_set_depth_stencil(
     enc: *mut RenderCommandEncoder,
     ds: *mut DepthStencilState,
 ) -> bool {
@@ -2487,9 +2507,10 @@ pub extern "C" fn xm2v_render_encoder_set_depth_stencil(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_set_color_store_action(
+render_command! {
+fn xm2v_render_encoder_set_color_store_action(
     enc: *mut RenderCommandEncoder,
     action: u64, index: u32,
 ) -> bool {
@@ -2500,9 +2521,10 @@ pub extern "C" fn xm2v_render_encoder_set_color_store_action(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_set_depth_store_action(
+render_command! {
+fn xm2v_render_encoder_set_depth_store_action(
     enc: *mut RenderCommandEncoder,
     action: u64,
 ) -> bool {
@@ -2513,9 +2535,10 @@ pub extern "C" fn xm2v_render_encoder_set_depth_store_action(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_set_stencil_store_action(
+render_command! {
+fn xm2v_render_encoder_set_stencil_store_action(
     enc: *mut RenderCommandEncoder,
     action: u64,
 ) -> bool {
@@ -2526,9 +2549,10 @@ pub extern "C" fn xm2v_render_encoder_set_stencil_store_action(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_set_stencil_reference_values(
+render_command! {
+fn xm2v_render_encoder_set_stencil_reference_values(
     enc: *mut RenderCommandEncoder,
     front: u32,
     back: u32,
@@ -2538,9 +2562,10 @@ pub extern "C" fn xm2v_render_encoder_set_stencil_reference_values(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_set_blend_color(
+render_command! {
+fn xm2v_render_encoder_set_blend_color(
     enc: *mut RenderCommandEncoder,
     r: f32,
     g: f32,
@@ -2552,9 +2577,10 @@ pub extern "C" fn xm2v_render_encoder_set_blend_color(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_set_viewport(
+render_command! {
+fn xm2v_render_encoder_set_viewport(
     enc: *mut RenderCommandEncoder,
     x: f64,
     y: f64,
@@ -2577,9 +2603,10 @@ pub extern "C" fn xm2v_render_encoder_set_viewport(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_set_scissor(
+render_command! {
+fn xm2v_render_encoder_set_scissor(
     enc: *mut RenderCommandEncoder,
     x: u64,
     y: u64,
@@ -2597,6 +2624,7 @@ pub extern "C" fn xm2v_render_encoder_set_scissor(
             .map_err(|e| format!("set_scissor_rect: {e:?}"))?;
         Ok(true)
     })
+}
 }
 
 // The active Metal runtime accepts up to 16 viewport indices.
@@ -2671,8 +2699,8 @@ pub extern "C" fn xm2v_render_encoder_set_scissor_rects(
     })
 }
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_set_cull_mode(
+render_command! {
+fn xm2v_render_encoder_set_cull_mode(
     enc: *mut RenderCommandEncoder,
     mode: u64,
 ) -> bool {
@@ -2681,9 +2709,10 @@ pub extern "C" fn xm2v_render_encoder_set_cull_mode(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_set_front_facing_winding(
+render_command! {
+fn xm2v_render_encoder_set_front_facing_winding(
     enc: *mut RenderCommandEncoder,
     winding: u64,
 ) -> bool {
@@ -2692,9 +2721,10 @@ pub extern "C" fn xm2v_render_encoder_set_front_facing_winding(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_set_vertex_buffer(
+render_command! {
+fn xm2v_render_encoder_set_vertex_buffer(
     enc: *mut RenderCommandEncoder,
     buf: *mut Buffer,
     offset: u64,
@@ -2707,6 +2737,7 @@ pub extern "C" fn xm2v_render_encoder_set_vertex_buffer(
             .map_err(|e| format!("set_vertex_buffer: {e:?}"))?;
         Ok(true)
     })
+}
 }
 
 #[no_mangle]
@@ -2729,8 +2760,8 @@ pub extern "C" fn xm2v_render_encoder_set_vertex_bytes(
     })
 }
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_set_vertex_texture(
+render_command! {
+fn xm2v_render_encoder_set_vertex_texture(
     enc: *mut RenderCommandEncoder,
     tex: *mut Texture,
     index: u32,
@@ -2743,9 +2774,10 @@ pub extern "C" fn xm2v_render_encoder_set_vertex_texture(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_set_vertex_sampler(
+render_command! {
+fn xm2v_render_encoder_set_vertex_sampler(
     enc: *mut RenderCommandEncoder,
     samp: *mut SamplerState,
     index: u32,
@@ -2758,9 +2790,10 @@ pub extern "C" fn xm2v_render_encoder_set_vertex_sampler(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_set_fragment_buffer(
+render_command! {
+fn xm2v_render_encoder_set_fragment_buffer(
     enc: *mut RenderCommandEncoder,
     buf: *mut Buffer,
     offset: u64,
@@ -2773,6 +2806,7 @@ pub extern "C" fn xm2v_render_encoder_set_fragment_buffer(
             .map_err(|e| format!("set_fragment_buffer: {e:?}"))?;
         Ok(true)
     })
+}
 }
 
 #[no_mangle]
@@ -2795,8 +2829,8 @@ pub extern "C" fn xm2v_render_encoder_set_fragment_bytes(
     })
 }
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_set_fragment_texture(
+render_command! {
+fn xm2v_render_encoder_set_fragment_texture(
     enc: *mut RenderCommandEncoder,
     tex: *mut Texture,
     index: u32,
@@ -2809,9 +2843,10 @@ pub extern "C" fn xm2v_render_encoder_set_fragment_texture(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_set_vertex_sampler_lod(
+render_command! {
+fn xm2v_render_encoder_set_vertex_sampler_lod(
     enc: *mut RenderCommandEncoder,
     samp: *mut SamplerState,
     lod_min: f32,
@@ -2828,9 +2863,10 @@ pub extern "C" fn xm2v_render_encoder_set_vertex_sampler_lod(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_set_fragment_sampler(
+render_command! {
+fn xm2v_render_encoder_set_fragment_sampler(
     enc: *mut RenderCommandEncoder,
     samp: *mut SamplerState,
     index: u32,
@@ -2843,9 +2879,10 @@ pub extern "C" fn xm2v_render_encoder_set_fragment_sampler(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_set_fragment_sampler_lod(
+render_command! {
+fn xm2v_render_encoder_set_fragment_sampler_lod(
     enc: *mut RenderCommandEncoder,
     samp: *mut SamplerState,
     lod_min: f32,
@@ -2862,9 +2899,10 @@ pub extern "C" fn xm2v_render_encoder_set_fragment_sampler_lod(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_use_buffer(
+render_command! {
+fn xm2v_render_encoder_use_buffer(
     enc: *mut RenderCommandEncoder,
     buf: *mut Buffer,
     usage: u64,
@@ -2879,9 +2917,10 @@ pub extern "C" fn xm2v_render_encoder_use_buffer(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_use_texture(
+render_command! {
+fn xm2v_render_encoder_use_texture(
     enc: *mut RenderCommandEncoder,
     tex: *mut Texture,
     usage: u64,
@@ -2896,9 +2935,10 @@ pub extern "C" fn xm2v_render_encoder_use_texture(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_draw_primitives(
+render_command! {
+fn xm2v_render_encoder_draw_primitives(
     enc: *mut RenderCommandEncoder,
     prim: u64,
     vertex_start: u64,
@@ -2920,9 +2960,10 @@ pub extern "C" fn xm2v_render_encoder_draw_primitives(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_draw_indexed_primitives(
+render_command! {
+fn xm2v_render_encoder_draw_indexed_primitives(
     enc: *mut RenderCommandEncoder,
     prim: u64,
     index_count: u64,
@@ -2951,9 +2992,10 @@ pub extern "C" fn xm2v_render_encoder_draw_indexed_primitives(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_memory_barrier_scope(
+render_command! {
+fn xm2v_render_encoder_memory_barrier_scope(
     enc: *mut RenderCommandEncoder,
     scope: u64,
     after_stages: u64,
@@ -2966,6 +3008,7 @@ pub extern "C" fn xm2v_render_encoder_memory_barrier_scope(
         get_mut(enc)?.memory_barrier_with_scope(scope, after, before);
         Ok(true)
     })
+}
 }
 
 #[repr(C)]
@@ -3013,8 +3056,8 @@ pub extern "C" fn xm2v_render_encoder_memory_barrier_resources(
     })
 }
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_update_fence(
+render_command! {
+fn xm2v_render_encoder_update_fence(
     enc: *mut RenderCommandEncoder,
     fence: *mut Fence,
     after_stages: u64,
@@ -3027,9 +3070,10 @@ pub extern "C" fn xm2v_render_encoder_update_fence(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_wait_fence(
+render_command! {
+fn xm2v_render_encoder_wait_fence(
     enc: *mut RenderCommandEncoder,
     fence: *mut Fence,
     before_stages: u64,
@@ -3042,15 +3086,17 @@ pub extern "C" fn xm2v_render_encoder_wait_fence(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_end(enc: *mut RenderCommandEncoder) -> bool {
+render_command! {
+fn xm2v_render_encoder_end(enc: *mut RenderCommandEncoder) -> bool {
     guard(false, || {
         take_box(enc)?
             .end_encoding()
             .map_err(|e| format!("render end_encoding: {e:?}"))?;
         Ok(true)
     })
+}
 }
 
 /* ---- Blit Encoder ---- */
@@ -3550,8 +3596,8 @@ pub extern "C" fn xm2v_device_supports_texture_sample_count(dev: *const Device, 
     })
 }
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_draw_indexed_primitives_indirect(
+render_command! {
+fn xm2v_render_encoder_draw_indexed_primitives_indirect(
     enc: *mut RenderCommandEncoder,
     prim: u64,
     index_type: u64,
@@ -3569,9 +3615,10 @@ pub extern "C" fn xm2v_render_encoder_draw_indexed_primitives_indirect(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_draw_primitives_indirect(
+render_command! {
+fn xm2v_render_encoder_draw_primitives_indirect(
     enc: *mut RenderCommandEncoder,
     prim: u64,
     indirect: *mut Buffer,
@@ -3585,9 +3632,10 @@ pub extern "C" fn xm2v_render_encoder_draw_primitives_indirect(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_set_depth_bias(
+render_command! {
+fn xm2v_render_encoder_set_depth_bias(
     enc: *mut RenderCommandEncoder,
     depth_bias: f32,
     slope_scale: f32,
@@ -3600,9 +3648,10 @@ pub extern "C" fn xm2v_render_encoder_set_depth_bias(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_set_depth_clip_mode(
+render_command! {
+fn xm2v_render_encoder_set_depth_clip_mode(
     enc: *mut RenderCommandEncoder,
     mode: u64,
 ) -> bool {
@@ -3613,9 +3662,10 @@ pub extern "C" fn xm2v_render_encoder_set_depth_clip_mode(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_set_triangle_fill_mode(
+render_command! {
+fn xm2v_render_encoder_set_triangle_fill_mode(
     enc: *mut RenderCommandEncoder,
     mode: u64,
 ) -> bool {
@@ -3626,9 +3676,10 @@ pub extern "C" fn xm2v_render_encoder_set_triangle_fill_mode(
         Ok(true)
     })
 }
+}
 
-#[no_mangle]
-pub extern "C" fn xm2v_render_encoder_set_visibility_result_mode(
+render_command! {
+fn xm2v_render_encoder_set_visibility_result_mode(
     enc: *mut RenderCommandEncoder,
     mode: u64,
     offset: u64,
@@ -3640,4 +3691,5 @@ pub extern "C" fn xm2v_render_encoder_set_visibility_result_mode(
             .map_err(|e| format!("set_visibility_result_mode: {e:?}"))?;
         Ok(true)
     })
+}
 }

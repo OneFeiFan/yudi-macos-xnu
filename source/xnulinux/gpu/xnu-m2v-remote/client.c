@@ -43,6 +43,9 @@ struct xh {
     uint8_t *mem; uint64_t len; uint64_t *hash; uint64_t opts; bool mapped, shared;
 #ifdef XR_XNU_MAP
     struct xr_view view;
+#ifdef XR_RING
+    struct xr_window_key *window;
+#endif
 #endif
     struct xh *last_cb; uint32_t last_idx;
     uint64_t cached[2]; bool have[2];	// gpu address / resource id
@@ -59,6 +62,7 @@ struct xh {
 static pthread_mutex_t xr_mu = PTHREAD_MUTEX_INITIALIZER;	// the stream out, the handles
 #ifdef XR_RING
 static struct xr_view command_view;
+static _Atomic unsigned xr_plane_sampling;
 static pthread_t reader_thread, flusher_thread;
 static bool has_reader, has_flusher, xr_push_capable;
 static bool xr_connected(void) { return command_view.base != NULL; }
@@ -81,7 +85,7 @@ static unsigned long xr_page_bytes_in, xr_shared_grants;
 unsigned long xm2v_remote_answers, xm2v_remote_bytes_out, xm2v_remote_bytes_in, xm2v_remote_buffer_bytes, xm2v_remote_hashed;
 
 enum reply_kind { XR_NORMAL, XR_SCHEDULE, XR_TERMINAL };
-struct waiter { enum reply_kind push; uint64_t started; uint32_t sample_op; int backing; bool expects_fd, retire; uint64_t req; uint8_t *data; uint64_t len; bool done; pthread_cond_t cv; struct waiter *next; uint64_t status_of, status_serial; };	// status_of: nobody waits, the answer is the status of the command buffer with that id and serial
+struct waiter { enum reply_kind push; uint64_t started, received, lock_begin, lock_end; uint32_t sample_op; int backing; bool expects_fd, retire; uint64_t req; uint8_t *data; uint64_t len; bool done; pthread_cond_t cv; struct waiter *next; uint64_t status_of, status_serial; };	// status_of: nobody waits, the answer is the status of the command buffer with that id and serial
 static pthread_mutex_t rp_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct waiter *rp_waiters;
 // Only the existing flusher takes xr_mu for asynchronous replies. The sole
@@ -142,11 +146,9 @@ static void xr_stage_tail(struct xr_ring *r) {
     xr_batch.staged = xr_outn;
 }
 
-static uint8_t *xr_reserve(uint32_t op) {
-    size_t payload = xr_fixed_bytes(op);
-    if (!payload || xr_dead) return NULL;
+static uint8_t *xr_reserve(size_t n) {
+    if (xr_dead) return NULL;
     struct xr_ring *r = command_view.base;
-    size_t n = sizeof(struct xr_hdr) + payload;
     if (!xr_batch.staged) {
         xr_batch.pos = atomic_load_explicit(&r->lane[0].producer, memory_order_relaxed);
         xr_batch.room = xr_ring_available(r, &r->lane[0], xr_batch.pos, true, false);
@@ -220,6 +222,9 @@ static void xr_free(struct xh *h) {
         else if (h->mapped) munmap(h->mem, (h->len + 16383) & ~16383ull);
         else free(h->mem);
     }
+#if defined(XR_XNU_MAP) && defined(XR_RING)
+    free(h->window);
+#endif
     free(h->hash); free(h->ref); free(h->refw); free(h->err);
     h->id = 0; h->kind = 0;
     free(h);
@@ -256,6 +261,16 @@ static bool xr_cap_lookup(uint32_t op, uint64_t key, bool *v) {
 static bool xr_cap_reply(uint64_t req, uint32_t op, uint64_t key);
 #endif
 
+static inline void xr_start_record(void) {
+    if (xr_outn + XR_ROOM > XR_OUT) xr_flush();
+    if (!xr_outn) {
+        pthread_mutex_lock(&rp_mu);
+        rp_dirty = true;
+        pthread_cond_signal(&xr_pending);
+        pthread_mutex_unlock(&rp_mu);
+    }
+}
+
 static uint8_t *xr_begin(uint32_t op, uint64_t req) {
 #ifdef XR_RING
     if (req && op < OP_COUNT && command_view.base) {
@@ -271,15 +286,10 @@ static uint8_t *xr_begin(uint32_t op, uint64_t req) {
         }
     }
 #endif
-    if (xr_outn + XR_ROOM > XR_OUT) xr_flush();
-    if (!xr_outn) {
-        pthread_mutex_lock(&rp_mu);
-        rp_dirty = true;
-        pthread_cond_signal(&xr_pending);
-        pthread_mutex_unlock(&rp_mu);
-    }
+    xr_start_record();
 #ifdef XR_RING
-    xr_msg = xr_reserve(op);
+    size_t size = xr_fixed_bytes(op);
+    xr_msg = size ? xr_reserve(sizeof(struct xr_hdr) + size) : NULL;
     if (!xr_msg)
 #endif
         xr_msg = xr_out + xr_outn;
@@ -314,6 +324,40 @@ static void xr_end_raw(uint8_t *m, const void *raw, uint64_t n) {	// the message
     xr_flush(); xr_write(raw, n);
 }
 static void xr_end(uint8_t *m) { xr_end_raw(m, 0, 0); }
+// A compact render record occupies the same bytes as the old payload.
+// Replace the first (encoder) word with op and id, then write the remaining
+// arguments in place. No compact record can wrap, spill or be split by a
+// publication. A private suffix or an older host uses the full v4 header.
+static inline uint8_t *xr_render_begin(uint32_t op, uint64_t encoder) {
+#ifdef XR_RING
+    struct xr_ring *r = command_view.base;
+    if (encoder <= UINT32_MAX && xr_ring_supports(r, XR_CAP_RENDER8) &&
+        atomic_load_explicit(&r->render_schema, memory_order_relaxed) == XR_RENDER8_SCHEMA) {
+        xr_start_record();
+        uint8_t *p = xr_reserve(xr_fixed_bytes(op));
+        if (p) {
+            uint32_t fields[2] = {XR_RENDER8 | op, (uint32_t)encoder};
+            memcpy(p, fields, sizeof fields);
+            xr_msg = NULL;
+            return p + sizeof fields;
+        }
+    }
+#endif
+    return xr_u64(xr_begin(op, 0), encoder);
+}
+static inline void xr_render_end(uint8_t *m) {
+#ifdef XR_RING
+    if (!xr_msg) {
+        struct xr_ring *r = command_view.base;
+        size_t off = (xr_batch.pos + xr_outn) & (XR_CHANNEL - 1);
+        if (m != r->bytes[0] + off + (xr_batch.staged - xr_outn)) abort();
+        xr_outn = xr_batch.staged;
+        return;
+    }
+#endif
+    xr_end(m);
+}
+
 static uint64_t xr_request(bool expects_fd) {
     struct waiter *w = calloc(1, sizeof *w);
     w->backing = -1;
@@ -327,12 +371,49 @@ static uint64_t xr_request(bool expects_fd) {
 }
 static uint64_t xr_req(void) { return xr_request(false); }
 // Sends what is written, lets go of the stream and waits for the answer. The answer is the caller's to free.
-static uint8_t *xr_collect(uint64_t req, uint64_t *len, int *backing) {
-    xr_flush(); xr_unlock();
+struct xr_plane_time { uint64_t entered, locked, mapping, mapped; };
+static uint8_t *xr_collect(uint64_t req, uint64_t *len, int *backing, const struct xr_plane_time *timing) {
+#ifdef XR_RING
+    if (timing) atomic_fetch_add_explicit(&xr_plane_sampling, 1, memory_order_relaxed);
+#endif
+    xr_flush();
+#ifdef XR_RING
+    const uint64_t sent = timing ? xr_clock_us() : 0;
+#else
+    (void)timing;
+#endif
+    xr_unlock();
     pthread_mutex_lock(&rp_mu);
     struct waiter **pw = &rp_waiters, *w;
     while ((w = *pw) && w->req != req) pw = &w->next;
     while (!w->done && !xr_dead) pthread_cond_wait(&w->cv, &rp_mu);
+#ifdef XR_RING
+    if (timing) atomic_fetch_sub_explicit(&xr_plane_sampling, 1, memory_order_relaxed);
+    // Only a complete successful pair contributes to the guest breakdown.
+    // Keep timestamps in the guest monotonic domain. An immediate reply
+    // may already have reached the reader before xr_flush returns.
+    if (timing && w->received && w->data && w->len == 8) {
+        uint64_t ack;
+        memcpy(&ack, w->data, 8);
+        struct xr_ring *r = command_view.base;
+        if (ack && r) {
+            const uint64_t resumed = xr_clock_us();
+            const uint64_t published = sent < w->received ? sent : w->received;
+            const uint64_t map = timing->mapped - timing->mapping;
+            atomic_fetch_add_explicit(&r->plane_lock_us, timing->locked - timing->entered, memory_order_relaxed);
+            atomic_fetch_add_explicit(&r->plane_map_us, map, memory_order_relaxed);
+            atomic_fetch_add_explicit(&r->plane_send_us, published - timing->locked - map, memory_order_relaxed);
+            atomic_fetch_add_explicit(&r->plane_rx_us, w->received - published, memory_order_relaxed);
+            // This overlaps rx_us. Exclude time before flush returned.
+            uint64_t begin = w->lock_begin < published ? published : w->lock_begin;
+            if (w->lock_end > begin)
+                atomic_fetch_add_explicit(&r->plane_reader_lock_us, w->lock_end - begin, memory_order_relaxed);
+            atomic_fetch_add_explicit(&r->plane_wake_us, resumed - w->received, memory_order_relaxed);
+            atomic_fetch_add_explicit(&r->plane_us, resumed - timing->entered, memory_order_relaxed);
+            atomic_fetch_add_explicit(&r->plane_calls, 1, memory_order_relaxed);
+        }
+    }
+#endif
     for (pw = &rp_waiters; *pw != w; pw = &(*pw)->next) ;
     *pw = w->next; xr_nwait--;
     pthread_mutex_unlock(&rp_mu);
@@ -343,7 +424,7 @@ static uint8_t *xr_collect(uint64_t req, uint64_t *len, int *backing) {
     return d;
 }
 static uint8_t *xr_wait(uint64_t req, uint64_t *len) {
-    return xr_collect(req, len, NULL);
+    return xr_collect(req, len, NULL, NULL);
 }
 #ifdef XR_RING
 static bool xr_cap_reply(uint64_t req, uint32_t op, uint64_t key) {
@@ -414,7 +495,15 @@ static void *xr_reader(void *unused) {
         if (a.len > XR_MAX_MSG || (a.req == XR_CALLBACK && a.len != 16)) break;
         uint8_t *d = malloc(a.len + 8);
         if (!d || !xr_read(d, a.len)) { free(d); break; }
+#ifdef XR_RING
+        // Only time short replies while a traced joint creation is in flight.
+        uint64_t before_lock = a.len == 8 && atomic_load_explicit(&xr_plane_sampling, memory_order_relaxed)
+                                   ? xr_clock_us() : 0;
+#endif
         pthread_mutex_lock(&rp_mu);
+#ifdef XR_RING
+        uint64_t after_lock = before_lock ? xr_clock_us() : 0;
+#endif
         if (a.req == XR_CALLBACK) {
             uint64_t token, value; memcpy(&token, d, 8); memcpy(&value, d + 8, 8); free(d);
             struct notify **pn = &rp_notifies, *n;
@@ -426,8 +515,11 @@ static void *xr_reader(void *unused) {
 #ifdef XR_RING
             if (w && w->started) {
                 struct xr_ring *r = command_view.base;
+                w->lock_begin = before_lock;
+                w->lock_end = after_lock;
+                w->received = xr_clock_us();
                 atomic_fetch_add_explicit(&r->facts.queries[w->sample_op].wait_us,
-                                          xr_clock_us() - w->started, memory_order_relaxed);
+                                          w->received - w->started, memory_order_relaxed);
             }
 #endif
             if (w && w->status_of) {
@@ -559,11 +651,31 @@ static void xr_take_ranges(const uint8_t *d, const uint8_t *end, struct xh *only
 // A grant is a Linux descriptor (v2) or a confirmed map token (v3). Do not expose a handle
 // until the local mapping is valid. A refused import is never silently retried
 // as a different allocation with the same wire ID.
-static Xm2vBuffer *xr_new_shared(Xm2vDevice *dev, struct xh *b, const void *bytes) {
+struct xr_plane_request {
+    const Xm2vTextureDesc *desc;
+    uint64_t pitch;
+    struct xh *texture;
+    struct xr_plane_time *timing;
+};
+static Xm2vBuffer *xr_make_shared(Xm2vDevice *dev, struct xh *b, const void *bytes, struct xr_plane_request *plane) {
+#if defined(XR_RING) && defined(XR_XNU_MAP)
+    if (plane && plane->timing) plane->timing->mapping = xr_clock_us();
+#else
+    (void)plane;
+#endif
 #ifdef XR_XNU_MAP
-    if (!xr_view_map(xr_guest_connection(), b->len, &b->view)) {
+    if (!b->view.token && !xr_view_map(xr_guest_connection(), b->len, &b->view)) {
         xr_free(b); xr_unlock(); return NULL;
     }
+#ifdef XR_RING
+    if (plane) {
+        if (plane->timing) plane->timing->mapped = xr_clock_us();
+        struct xh *t = plane->texture = xr_new(K_Xm2vTexture, b);
+        t->fmt = plane->desc->pixel_format;
+        t->buf = b;
+        xr_retain(b); // identical to the generated plane constructor
+    }
+#endif
     uint64_t req = xr_req();
 #else
     uint64_t req = xr_request(true);
@@ -573,16 +685,33 @@ static Xm2vBuffer *xr_new_shared(Xm2vDevice *dev, struct xh *b, const void *byte
     m = xr_u64(m, b->len); m = xr_u64(m, b->opts);
 #ifdef XR_XNU_MAP
     m = xr_u64(m, b->view.token);
+#ifdef XR_RING
+    if (plane) {
+        m = xr_u64(m, plane->texture->id);
+        m = xr_u64(m, plane->pitch);
+        m = xr_bytes(m, plane->desc, sizeof *plane->desc);
+    }
+#endif
     xr_end(m);
-    if (xr_wait_u64(req) != b->view.token) {
-        xr_lock(); xr_free(b); xr_unlock();
+    uint64_t length, ack = 0;
+    uint8_t *answer = xr_collect(req, &length, NULL, plane ? plane->timing : NULL);
+    if (answer && length == sizeof ack) memcpy(&ack, answer, sizeof ack);
+    if (answer && (length != sizeof ack || (ack && ack != b->view.token))) {
+        errno = EPROTO;
+        xr_die("shared grant");
+    }
+    free(answer);
+    if (ack != b->view.token) {
+        xr_lock();
+        if (plane) xr_free(plane->texture); // unpublished: undo the retain only
+        xr_free(b); xr_unlock();
         return NULL;
     }
     b->mem = b->view.base;
 #else
     xr_end(m);
     int backing = -1;
-    free(xr_collect(req, NULL, &backing)); // drops xr_mu
+    free(xr_collect(req, NULL, &backing, NULL)); // drops xr_mu
     if (backing < 0) {
         xr_lock(); xr_free(b); xr_unlock();
         return NULL;
@@ -600,6 +729,44 @@ static Xm2vBuffer *xr_new_shared(Xm2vDevice *dev, struct xh *b, const void *byte
     if (bytes) memcpy(b->mem, bytes, b->len);
     return (Xm2vBuffer *)b;
 }
+
+static Xm2vBuffer *xr_new_shared(Xm2vDevice *dev, struct xh *b, const void *bytes) {
+    return xr_make_shared(dev, b, bytes, NULL);
+}
+
+#if defined(XR_RING) && defined(XR_XNU_MAP)
+// A local BGRA mirror always needs the same shared buffer and a plane
+// at offset zero. Keep the v4 two-request sequence only for an older host.
+Xm2vTexture *xr_new_shared_plane(Xm2vDevice *dev, uint64_t length, const Xm2vTextureDesc *desc,
+                                 uint64_t pitch, Xm2vBuffer **out) {
+    if (!out) return NULL;
+    *out = NULL;
+    if (!dev || !desc || !pitch || !xr_map_eligible(length, 0)) return NULL;
+    struct xr_plane_time timing = { .entered = xr_clock_us() };
+    xr_lock();
+    struct xr_ring *r = command_view.base;
+    if (xr_dead || !xr_ring_valid(r, command_view.token)) { xr_unlock(); return NULL; }
+    if (!xr_ring_supports(r, XR_CAP_SHARED_PLANE)) {
+        xr_unlock();
+        Xm2vBuffer *mapped = xm2v_buffer_new(dev, length, 0, NULL);
+        if (!mapped) return NULL;
+        Xm2vTexture *texture = xm2v_buffer_new_iosurface_plane(mapped, desc, 0, pitch, false);
+        if (!texture) { xm2v_buffer_release(mapped); return NULL; }
+        *out = mapped;
+        return texture;
+    }
+    struct xr_plane_request p = { .desc = desc, .pitch = pitch };
+    if (r->facts.trace) {
+        timing.locked = xr_clock_us();
+        p.timing = &timing;
+    }
+    struct xh *b = xr_new(K_Xm2vBuffer, NULL);
+    b->len = length;
+    *out = xr_make_shared(dev, b, NULL, &p);
+    return *out ? (Xm2vTexture *)p.texture : NULL;
+}
+#include "xr-window-client.h"
+#endif
 
 static Xm2vBuffer *xr_buffer_new(Xm2vDevice *dev, uint64_t length, uint64_t opts, const void *bytes, uint64_t aligned) {
     if (!dev || !length || length > (4ull << 30)) return 0;
@@ -651,7 +818,17 @@ static void xr_drop_buffer(struct xh *b) {
     if (!b || --b->owners) return;
     uint8_t *m = xr_begin(OP_xm2v_buffer_release, 0);
     m = xr_u64(m, b->id);
+#if defined(XR_XNU_MAP) && defined(XR_RING)
+    if (b->window) {
+        m = xr_u64(m, XR_WINDOW_RELEASE);
+        xr_window_retire(b);
+    }
+#endif
     xr_end(m);
+#if defined(XR_XNU_MAP) && defined(XR_RING)
+    // A retiring window must not sit behind the next application draw.
+    if (b->window) xr_flush();
+#endif
     xr_free(b);
 }
 void xm2v_buffer_release(Xm2vBuffer *buf) {

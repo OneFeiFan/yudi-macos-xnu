@@ -25,8 +25,11 @@ cp -R "$src/m2v-vendor-local/." "$job/m2v-vendor-local/"
     done
 )
 cp -R "$src/xnu-m2v-bridge" "$job/"
-cp "$here/host_probe.rs" "$here/host_dma.rs" "$job/xnu-m2v-bridge/src/"
-printf '\ninclude!("host_probe.rs");\ninclude!("host_dma.rs");\n' >> "$job/xnu-m2v-bridge/src/lib.rs"
+bridge="$job/xnu-m2v-bridge"
+mkdir "$job/wire"
+python3 "$here/gen.py" "$bridge/include/xnu_m2v.h" "$job/wire"
+cp "$here/host_probe.rs" "$here/host_dma.rs" "$here/host_render.rs" "$job/wire/gen_render.rs" "$bridge/src/"
+printf '\ninclude!("host_probe.rs");\ninclude!("host_dma.rs");\nmod host_render;\n' >> "$bridge/src/lib.rs"
 export CARGO_TARGET_DIR="$out/target" CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
 flags=()
 target_dir=$CARGO_TARGET_DIR

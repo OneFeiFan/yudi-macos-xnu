@@ -45,6 +45,13 @@
 #include "scanout-fingerprint.h"
 #include "composition-witness.h"
 #include "iosurface-bgra-patch.h"
+#ifdef XR_RING
+#include "xr-window-handoff.h"
+#ifdef XR_XNU_MAP
+extern "C" Xm2vTexture *xr_new_shared_plane(Xm2vDevice *, uint64_t, const Xm2vTextureDesc *,
+                                             uint64_t, Xm2vBuffer **);
+#endif
+#endif
 
 @interface IOGPUMetalDevice : NSObject
 @end
@@ -319,6 +326,9 @@ static BOOL xcmRangeIsFullyWritable(void *ptr, size_t len) {
     BOOL _fallbackAliased;
     BOOL _fallbackReadOnly;
     BOOL _contentsAccessed;
+#ifdef XCM_WINDOW_HANDOFF
+    std::unique_ptr<XcmWindowPublication> _windowPublication;
+#endif
 }
 - (instancetype)initWithHandle:(Xm2vBuffer *)h device:(id)dev options:(MTLResourceOptions)opts;
 - (void)syncFromFallbackHostMemory;
@@ -349,7 +359,14 @@ static BOOL xcmRangeIsFullyWritable(void *ptr, size_t len) {
         }
         _fallbackAliased = NO;
     }
+#ifdef XCM_WINDOW_HANDOFF
+    // Last texture, view and submitted command have relinquished this backing.
+    const bool offered = _windowPublication && _windowPublication->offer(_handle);
+#endif
     if (_handle) { xm2v_buffer_release(_handle); _handle = nullptr; }
+#ifdef XCM_WINDOW_HANDOFF
+    if (offered) _windowPublication->announce();
+#endif
     if (_fallbackDeallocator) {
         void (^d)(void *, NSUInteger) = _fallbackDeallocator;
         _fallbackDeallocator = nil;
@@ -436,6 +453,9 @@ static MTLTextureSwizzle xcmParentSwizzleChannel(MTLTextureSwizzleChannels paren
 #ifdef XR_RING
     // Not an MTLBuffer view: the backing is private to this texture and its views.
     XcmBuffer *_ringBacking;
+#ifdef XCM_WINDOW_HANDOFF
+    __weak XcmTexture *_windowSample;
+#endif
 #endif
     NSUInteger _bufferOffset;
     NSUInteger _bufferBytesPerRow;
@@ -1508,6 +1528,24 @@ static void xcmSeededIOSurfaceRead(IOSurfaceRef surface, MTLRegion region, size_
             const bool unlocked = IOSurfaceUnlock(_iosurface, 0, &publishedSeed) == kIOReturnSuccess;
             const bool synced = written && unlocked &&
                 [self recordIOSurfaceFreshnessAtSeed:publishedSeed generation:generation];
+#ifdef XCM_WINDOW_HANDOFF
+            // Views share the backing. Replace any earlier offer at the same
+            // point at which the CPU-visible version becomes authoritative.
+            if (_ringBacking && !xcmWindowServerProcess()) {
+                @synchronized(_ringBacking) {
+                    _ringBacking->_windowPublication.reset();
+                    if (synced && !_iosurfacePlane && [self usesOrdinaryBGRAMirror] &&
+                        xcmIsIdentitySwizzle(_swizzle) && bpr == _bufferBytesPerRow &&
+                        bpr && _height && _width && _width <= UINT32_MAX &&
+                        bpr <= UINT32_MAX && _height <= UINT32_MAX &&
+                        _ringBacking->_length == uint64_t(bpr) * _height) {
+                        _ringBacking->_windowPublication.reset(new (std::nothrow)
+                            XcmWindowPublication(_iosurface, publishedSeed, generation,
+                                                 _pixelFormat, _width, _height, bpr));
+                    }
+                }
+            }
+#endif
             xcmCompositionReportSurface(witness, "mirror-write", publishedSeed, synced);
             if (terminal) xcmFinishTerminalProbe(*terminal, synced, unlocked ? publishedSeed : terminal->seed);
         }
@@ -1706,6 +1744,7 @@ static void xcmSeededIOSurfaceRead(IOSurfaceRef surface, MTLRegion region, size_
         view->_seededIOSurfaceBacking = _seededIOSurfaceBacking;
 #ifdef XR_RING
         view->_ringBacking = _ringBacking;
+        if (_ringBacking) view->_bufferBytesPerRow = _bufferBytesPerRow;
 #endif
         if (_iosurfaceIsYCbCrBacking)
             [view setIOSurfaceYCbCrBackingGeneration:_iosurfaceBackingGeneration];
@@ -1775,6 +1814,66 @@ static void xcmFillTextureDesc(MTLTextureDescriptor *desc, Xm2vTextureDesc &td) 
     td.resource_options = (uint64_t)desc.resourceOptions;
     td.usage = (uint64_t)desc.usage;
 }
+
+static Xm2vDevice *gXm2vDevice = nullptr;
+#ifdef XCM_WINDOW_HANDOFF
+static bool xcmWindowReadUsage(uint64_t usage) {
+    return (usage & ~uint64_t(MTLTextureUsagePixelFormatView)) == MTLTextureUsageShaderRead;
+}
+
+// Offers that arrive after the root texture was created can still be used
+// by a fragment read. They never replace a live texture's backing.
+static XcmTexture *xcmWindowFragment(XcmTexture *source) {
+    if (!source->_ringBacking || !source->_iosurface || !xcmWindowServerProcess() ||
+        source->_iosurfacePlane || source->_textureType != MTLTextureType2D ||
+        source->_mipLevels != 1 || source->_arrayLength != 1 || source->_sampleCount != 1 ||
+        !xcmWindowReadUsage(source->_usage) ||
+        ![source usesOrdinaryBGRAMirror] || !xcmIsIdentitySwizzle([source swizzle])) return nil;
+    auto surface = source->_iosurface;
+    xcmFlushIOSurfaceWriter(surface);
+    @synchronized(source) {
+        const auto generation = xcmIOSurfaceRecoveryGeneration();
+        const auto seed = IOSurfaceGetSeed(surface);
+        // Reuse a still-retained immutable sample, but never retain a stale
+        // mapping on a persistent source texture or overwrite its A6 state.
+        auto previous = source->_windowSample;
+        if (previous && [previous isIOSurfaceFreshAtSeed:seed generation:generation]) return previous;
+        // Already flushed the writer. The caller retains the original texture.
+        if ([source isIOSurfaceFreshAtSeed:seed generation:generation]) return source;
+        XcmWindowRecord record{};
+        Xm2vBuffer *raw = xcmConsumeWindow(gXm2vDevice, surface, source->_pixelFormat,
+                                          source->_width, source->_height,
+                                          source->_bufferBytesPerRow, record);
+        if (!raw) return nil;
+        auto *backing = [[XcmBuffer alloc] initWithHandle:raw device:source->_device
+                                                   options:MTLResourceStorageModeShared];
+        if (!backing) { xm2v_buffer_release(raw); return nil; }
+        auto *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:source->_pixelFormat
+                                   width:record.width height:record.height mipmapped:NO];
+        if (!desc) return nil;
+        desc.storageMode = MTLStorageModeShared;
+        desc.usage = MTLTextureUsageShaderRead;
+        Xm2vTextureDesc native{};
+        xcmFillTextureDesc(desc, native);
+        auto *plane = xm2v_buffer_new_iosurface_plane(raw, &native, 0, record.pitch, false);
+        if (!plane) return nil;
+        auto *sample = [[XcmTexture alloc] initWithHandle:plane device:source->_device descriptor:desc];
+        if (!sample) { xm2v_texture_release(plane); return nil; }
+        sample->_ringBacking = backing;
+        sample->_bufferBytesPerRow = record.pitch;
+        if (IOSurfaceGetSeed(surface) != record.seed ||
+            ![sample recordIOSurfaceFreshnessAtSeed:record.seed generation:record.generation]) return nil;
+        source->_windowSample = sample;
+        static std::atomic<uint64_t> hits{0};
+        const auto hit = hits.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (hit <= 8 || !(hit % 128))
+            os_log(OS_LOG_DEFAULT, "YUDI_WINDOW_SAMPLE count=%llu sid=%u seed=%u bytes=%llu",
+                   (unsigned long long)hit, record.sid, record.seed,
+                   (unsigned long long)(record.row() * record.height));
+        return sample;
+    }
+}
+#endif
 
 @implementation XcmBuffer (LinearTextures)
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)desc offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bytesPerRow {
@@ -3037,8 +3136,16 @@ static void xcmReportColorStore(XcmCommandBuffer *cb, XcmTexture *texture, NSUIn
     Xm2vTexture *th = nullptr;
     if (texture && [texture isKindOfClass:[XcmTexture class]]) {
         [_cmdBuf retainResource:texture];
-        [(XcmTexture *)texture syncFromIOSurfaceIfNeeded];
-        th = ((XcmTexture *)texture)->_handle;
+#ifdef XCM_WINDOW_HANDOFF
+        if (XcmTexture *sample = xcmWindowFragment((XcmTexture *)texture)) {
+            if (sample != (XcmTexture *)texture) [_cmdBuf retainResource:sample];
+            th = sample->_handle;
+        } else
+#endif
+        {
+            [(XcmTexture *)texture syncFromIOSurfaceIfNeeded];
+            th = ((XcmTexture *)texture)->_handle;
+        }
     }
     if (xcmTraceOn() && index < 32) { if (th) _tFtexMask |= (1u << index); else _tFtexMask &= ~(1u << index); }
     const bool accepted = xm2v_render_encoder_set_fragment_texture(_handle, th, (uint32_t)index);
@@ -4222,7 +4329,6 @@ static bool xcmIsAbandonedRenderError(const char *error) {
 
 /* ======================== Dynamic _MTLDevice Subclass ======================== */
 
-static Xm2vDevice *gXm2vDevice = nullptr;
 static Xm2vDevice *xcmWallpaperProbeDevice() { return gXm2vDevice; }
 static uint64_t xcmIOSurfaceRecoveryGeneration() {
     return xm2v_device_recovery_generation(gXm2vDevice);
@@ -4572,28 +4678,55 @@ static XcmTexture *xcmNewSeededBGRAIOSurfaceTexture(id device, MTLTextureDescrip
     const auto layout = xcmSeededBGRALayout(surface, desc.width, desc.height);
     if (!xcmEndSeededIOSurfaceAccess(surface, false) || !layout.base) return nil;
 
+    MTLTextureDescriptor *copy = [desc copy];
+    if (!copy) return nil;
+    copy.storageMode = MTLStorageModeShared;
+    Xm2vTextureDesc nativeDesc;
+    xcmFillTextureDesc(copy, nativeDesc);
 #ifdef XR_RING
-    // Guest IOSurface ownership stays with the existing mirror logic. Only
-    // pixel rows cross the local IOSurface/DMA16 boundary, under its lock.
     const size_t bytes = layout.pitch * desc.height;
     if (!bytes || bytes > (64u << 20)) return nil;
-    auto *mapped = xm2v_buffer_new(gXm2vDevice, bytes, MTLResourceStorageModeShared, nullptr);
-    if (!mapped) return nil;
+    Xm2vBuffer *mapped = nullptr;
+    Xm2vTexture *handle = nullptr;
+#ifdef XCM_WINDOW_HANDOFF
+    // A one-use, retired allocation is exclusively ours. Adopt it before
+    // allocating a local mirror, never by rebinding an existing texture.
+    XcmWindowRecord record{};
+    if (xcmWindowServerProcess() && xcmWindowReadUsage(desc.usage) &&
+        IOSurfaceGetPixelFormat(surface) == kXcmPlainBGRAIOSurface && !IOSurfaceGetPlaneCount(surface))
+        mapped = xcmConsumeWindow(gXm2vDevice, surface, desc.pixelFormat,
+                                  desc.width, desc.height, layout.pitch, record);
+    const bool transferred = mapped != nullptr;
+#endif
+    if (mapped) {
+        handle = xm2v_buffer_new_iosurface_plane(mapped, &nativeDesc, 0, layout.pitch, false);
+    } else {
+#ifdef XR_XNU_MAP
+        handle = xr_new_shared_plane(gXm2vDevice, bytes, &nativeDesc, layout.pitch, &mapped);
+#else
+        mapped = xm2v_buffer_new(gXm2vDevice, bytes, MTLResourceStorageModeShared, nullptr);
+        if (mapped)
+            handle = xm2v_buffer_new_iosurface_plane(mapped, &nativeDesc, 0, layout.pitch, false);
+#endif
+    }
+    if (!handle) {
+        if (mapped) xm2v_buffer_release(mapped);
+        return nil;
+    }
     XcmBuffer *backing = [[XcmBuffer alloc] initWithHandle:mapped device:device options:MTLResourceStorageModeShared];
-    if (!backing) { xm2v_buffer_release(mapped); return nil; }
+    if (!backing) {
+        xm2v_texture_release(handle);
+        xm2v_buffer_release(mapped);
+        return nil;
+    }
 #else
     const bool retainMapping = IOSurfaceGetPixelFormat(surface) == kXcmPlainBGRAIOSurface &&
                                IOSurfaceGetPlaneCount(surface) == 0;
     XcmBuffer *backing = xcmSeededBackingForSurface(device, surface, layout.base, layout.length, retainMapping);
     if (!backing) return nil;
-#endif
-
-    MTLTextureDescriptor *copy = [desc copy];
-    copy.storageMode = MTLStorageModeShared;
-    Xm2vTextureDesc nativeDesc;
-    xcmFillTextureDesc(copy, nativeDesc);
     Xm2vTexture *handle = xm2v_buffer_new_iosurface_plane(backing->_handle, &nativeDesc, 0, layout.pitch, false);
     if (!handle) return nil;
+#endif
 
     XcmTexture *texture = [[XcmTexture alloc] initWithHandle:handle device:device descriptor:copy];
     if (!texture) {
@@ -4605,6 +4738,19 @@ static XcmTexture *xcmNewSeededBGRAIOSurfaceTexture(id device, MTLTextureDescrip
 #ifdef XR_RING
     texture->_ringBacking = backing;
     texture->_bufferBytesPerRow = layout.pitch;
+#ifdef XCM_WINDOW_HANDOFF
+    // If the IOSurface changed during plane creation, keep the allocation
+    // but not the old contents. First use takes the normal locked refresh.
+    if (transferred && IOSurfaceGetSeed(surface) == record.seed &&
+        [texture recordIOSurfaceFreshnessAtSeed:record.seed generation:record.generation]) {
+        static std::atomic<uint64_t> roots{0};
+        const auto n = roots.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 8 || !(n % 128))
+            os_log(OS_LOG_DEFAULT, "YUDI_WINDOW_ROOT count=%{public}llu sid=%{public}u seed=%{public}u bytes=%{public}llu",
+                   (unsigned long long)n, record.sid, record.seed,
+                   (unsigned long long)(record.row() * record.height));
+    }
+#endif
     if (xcmTraceOn())
         fprintf(stderr, "XCM ring IOSurface sid=%u width=%lu height=%lu pitch=%zu\n",
                 IOSurfaceGetID(surface), (unsigned long)desc.width, (unsigned long)desc.height, layout.pitch);

@@ -23,6 +23,7 @@
 #include <sys/errno.h>
 #include <libkern/copyio.h>
 #include "../../gpu/xnu-drm/xnudrm_proto.h"
+#include "../../gpu/xnu-m2v-remote/xr-window-abi.h"
 
 extern "C" long linux64_hostcall(const void *req, unsigned long len, void *reply, unsigned long max);
 
@@ -164,6 +165,12 @@ IOReturn AGXDeviceUserClient::doMap(IOExternalMethodArguments *a)
 		IOLockUnlock(gCallLock);
 		IOLog("XnuDrm: map of handle %llu failed (%ld, %d)\n", handle, n, n < 0 ? 0 : r->status);
 		return kIOReturnNoMemory;
+	}
+	if (handle == XR_SURFACE_MAP && n == (long)sizeof(*r) && !r->arg0 &&
+	    r->arg1 == size && !r->payload_len && r->op == XNUDRM_MAP && r->client == fClient) {
+		// A completed lookup with no backing is a local mirror fallback.
+		IOLockUnlock(gCallLock);
+		return kIOReturnNotFound;
 	}
 	uint64_t id = r->arg0;
 	size_t avail = (size_t)n - sizeof(xnudrm_hdr);

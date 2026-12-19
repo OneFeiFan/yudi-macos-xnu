@@ -36,6 +36,10 @@ bool xr_view_map(uint32_t connection, uint64_t bytes, struct xr_view *v) {
 }
 
 #ifdef XR_RING
+#include "ring.h"
+bool xr_view_window(uint32_t connection, uint64_t bytes, struct xr_view *v) {
+    return map_view(connection, XR_SURFACE_MAP, xr_map_size(bytes), v);
+}
 #ifdef XR_MAP_TEST
 extern uint32_t xr_test_open(void);
 extern void xr_test_close(uint32_t);

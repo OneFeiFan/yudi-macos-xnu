@@ -24,15 +24,17 @@
 extern bool yudi_probe_placement(const Xm2vDevice *, bool);
 extern void yudi_probe_backing(const Xm2vBuffer *, uint64_t);
 
-struct sbuf { Xm2vBuffer *buf; uint8_t *mem; uint64_t len, opts, *hash; int refs; bool released, shared; };	// what the client has of a buffer
+struct sbuf { struct backing *mapping; Xm2vBuffer *buf; uint8_t *mem; uint64_t len, opts, *hash; int refs; bool released, shared; };	// what the client has of a buffer
 struct sarg { uint64_t buf_id, base; };	// an argument encoder's argument buffer
 
 #ifdef XR_RING
+#include "gen_render.h"
 static struct xr_ring *command_ring;
 static int grants_fd;
 _Static_assert((unsigned)OP_COUNT <= XR_QUERY_SLOTS, "query slots");
 extern bool yudi_host_recovery_mirror(const void *, _Atomic uint64_t *) __attribute__((weak));
-static bool mirror_bound;
+static bool mirror_bound, render8_enabled;
+static bool supports_render8(void);
 static void publish_device(Xm2vDevice *dev, bool tracing) {
     struct xr_facts *f = &command_ring->facts;
     f->max_buffer = xm2v_device_max_buffer_length(dev);
@@ -43,6 +45,11 @@ static void publish_device(Xm2vDevice *dev, bool tracing) {
     f->trace = tracing;
     mirror_bound = yudi_host_recovery_mirror && yudi_host_recovery_mirror(dev, &f->generation);
     f->has_generation = mirror_bound;
+    render8_enabled = supports_render8();
+    atomic_store_explicit(&command_ring->render_schema, render8_enabled ? XR_RENDER8_SCHEMA : 0,
+                          memory_order_relaxed);
+    atomic_store_explicit(&command_ring->capabilities, XR_CAP_TAG | XR_CAP_SHARED_PLANE |
+                          (render8_enabled ? XR_CAP_RENDER8 : 0), memory_order_release);
     atomic_store_explicit(&f->tag, XR_FACTS_V1, memory_order_release);
 }
 
@@ -121,20 +128,103 @@ static void sv_unpin(void) {
     pinned = false;
 }
 
-static uint8_t *sv_front(struct xr_hdr *h) {
+// The C renderer owns all object lifetimes, including the retirement of
+// the last encoder in a run. Rust borrows the table only until it returns.
+static uint8_t *object_kind;
+static uint8_t result_kind;
+static void sv_set(uint64_t, void *);
+static void sv_null(uint32_t, int);
+static void sv_fail(uint32_t);
+struct render_run {
+    struct xr_hdr header;
+    uint64_t bytes, calls, ended;
+    int32_t error;
+    uint32_t progress; // bit 0: pending v4 header, high bits: render8 command count
+};
+_Static_assert(sizeof(struct render_run) == 56 && offsetof(struct render_run, bytes) == 24,
+               "render run ABI");
+extern void yudi_host_render_v1(uint64_t schema, struct render_run *, const uint8_t *, size_t,
+                                uint64_t, _Atomic uint64_t *, _Atomic uint32_t *,
+                                void *const *, const uint8_t *, size_t) __attribute__((weak));
+extern const uint64_t yudi_host_render8_schema __attribute__((weak));
+static bool supports_render8(void) {
+    return yudi_host_render_v1 && &yudi_host_render8_schema &&
+           yudi_host_render8_schema == XR_RENDER8_SCHEMA;
+}
+static uint64_t render_runs, render_calls, render_compact;
+static uint64_t header_bytes(uint64_t calls, uint64_t compact) {
+    return (calls - compact) * sizeof(struct xr_hdr) + compact * 8;
+}
+// Only an acquired, contiguous region can contain this negotiated form.
+// A malformed short command has no v4 length to skip. Do not resynchronize
+// by interpreting its arguments as another command.
+static void reject_render8(void) {
+    fputs("invalid compact render record\n", stderr);
+    xr_ring_stop(command_ring);
+    _exit(2);
+}
+
+static uint8_t *sv_front(struct xr_hdr *h, bool ready) {
     struct xr_lane *lane = &command_ring->lane[0];
+again:
+    ;
     uint64_t pos = atomic_load_explicit(&lane->consumer, memory_order_relaxed);
     size_t available = xr_ring_available(command_ring, lane, pos, false, true);
     if (!available) _exit(0);
     size_t off = pos & (XR_CHANNEL - 1);
     if (available > XR_CHANNEL - off) available = XR_CHANNEL - off;
-    if (available < sizeof *h) {
-        rd(h, sizeof *h);
+    if (available < 8) {
+        rd(h, 8);
+        if (h->op & XR_RENDER8) reject_render8();
+        rd((uint8_t *)h + 8, sizeof *h - 8);
         return NULL;
     }
     uint8_t *p = command_ring->bytes[0] + off;
-    memcpy(h, p, sizeof *h);
+    memcpy(h, p, 8);
+    if (h->op & XR_RENDER8) {
+        if (!ready || !render8_enabled || !xr_is_render(h->op & ~XR_RENDER8)) reject_render8();
+        h->len = h->req = 0;
+    } else {
+        if (available < sizeof *h) {
+            atomic_store_explicit(&lane->consumer, pos + 8, memory_order_release);
+            st_bytes += 8;
+            rd((uint8_t *)h + 8, sizeof *h - 8);
+            return NULL;
+        }
+        memcpy((uint8_t *)h + 8, p + 8, sizeof *h - 8);
+    }
     atomic_signal_fence(memory_order_acq_rel);
+    // No ABI call per command: Rust advances the consumer and executes
+    // each complete, asynchronous render record in this contiguous span.
+    // Legacy libraries have no such entry point. A different schema
+    // consumes zero bytes, preserving the old decoder and its replies.
+    if (ready && yudi_host_render_v1 && !h->req && xr_is_render(h->op & ~XR_RENDER8)) {
+        struct render_run run = { .header = *h };
+        uint64_t schema = render8_enabled ? XR_RENDER8_SCHEMA : XR_RENDER_SCHEMA;
+        yudi_host_render_v1(schema, &run, p, available, pos, &lane->consumer,
+                            &command_ring->stopped, obj, object_kind, nobj);
+        if (run.calls) {
+            st_msgs += run.calls;
+            st_bytes += run.bytes;
+            direct_calls += run.calls;
+            uint64_t compact = run.progress >> 1;
+            render_compact += compact;
+            direct_rx += run.bytes - header_bytes(run.calls, compact);
+            render_runs++;
+            render_calls += run.calls;
+            if (run.ended) sv_set(run.ended, NULL);
+            if (run.error > 0) sv_null(run.header.op, run.error - 1);
+            if (run.error < 0) sv_fail(run.header.op);
+            if (!(run.progress & 1)) goto again;
+            // Rust already took this header snapshot before it stopped.
+            // Its slot is still owned by us, including on a short body.
+            *h = run.header;
+            pos += run.bytes;
+            available -= run.bytes;
+            p += run.bytes;
+        }
+    }
+    if (h->op & XR_RENDER8) reject_render8();
     st_bytes += sizeof *h;
     size_t n = xr_fixed_bytes(h->op);
     if (!n || n != h->len || n > available - sizeof *h) {
@@ -243,8 +333,17 @@ static void sv_set(uint64_t id, void *p) {
         size_t n = nobj ? nobj : 4096; while (n <= id) n *= 2;
         obj = realloc(obj, n * sizeof *obj); sbufs = realloc(sbufs, n * sizeof *sbufs); sargs = realloc(sargs, n * sizeof *sargs);
         memset(obj + nobj, 0, (n - nobj) * sizeof *obj); memset(sbufs + nobj, 0, (n - nobj) * sizeof *sbufs); memset(sargs + nobj, 0, (n - nobj) * sizeof *sargs);
+#ifdef XR_RING
+        uint8_t *kinds = realloc(object_kind, n);
+        if (!kinds) _exit(2);
+        object_kind = kinds;
+        memset(object_kind + nobj, 0, n - nobj);
+#endif
         nobj = n;
     }
+#ifdef XR_RING
+    object_kind[id] = p ? result_kind : K_NONE;
+#endif
     obj[id] = p;
     sargs[id] = (struct sarg){0};
 }
@@ -589,17 +688,73 @@ static void sv_unmap_shared(void *ptr, uint64_t len, void *ctx) {
         fprintf(stderr, "shared unmap token=%lu len=%lu\n", (unsigned long)(uintptr_t)ctx, (unsigned long)len);
 }
 
-static void sv_new_shared(uint64_t req, uint64_t id, uint64_t dev, uint64_t len, uint64_t opts, uint64_t token) {
+#ifdef XR_RING
+// Optional suffix on OP_BUFFER_SHARED. The descriptor is copied once before
+// checking or importing anything. A successful token grants both objects.
+struct sv_plane {
+    uint64_t id, pitch;
+    Xm2vTextureDesc desc;
+};
+_Static_assert(sizeof(struct sv_plane) == 12 * 8, "shared plane v1");
+static bool sv_plane_valid(const struct sv_plane *p, uint64_t id, uint64_t len, uint64_t opts) {
+    const Xm2vTextureDesc *d = &p->desc;
+    return xr_ring_supports(command_ring, XR_CAP_SHARED_PLANE) &&
+           p->id > 1 && p->id != id && p->id < SV_MAX_ID && !sv_obj(p->id) &&
+           !opts && !(d->resource_options & 0xf0) && d->texture_type == 2 &&
+           (d->pixel_format == 80 || d->pixel_format == 81) && d->depth == 1 &&
+           d->mipmap_level_count == 1 && d->sample_count == 1 && d->array_length == 1 &&
+           d->width && d->height && p->pitch && !(p->pitch & 3) &&
+           d->width <= p->pitch / 4 && d->height <= len / p->pitch && d->height * p->pitch == len;
+}
+// Decoder-local totals for successful fused imports only. No shared clock
+// assumption: host wall and guest intervals are reported independently.
+static struct {
+    unsigned long calls, grant, bind, create, reply, service, peak;
+} plane_times;
+static void report_plane(unsigned long now) {
+    if (!plane_times.calls) return;
+#define PT(name) ((unsigned long)atomic_load_explicit(&command_ring->plane_##name, memory_order_relaxed))
+    fprintf(stderr, "m2v_plane pid=%d mono_us=%lu calls=%lu grant_us=%lu bind_us=%lu create_us=%lu reply_us=%lu service_us=%lu peak_us=%lu guest_calls=%lu guest_us=%lu lock_us=%lu map_us=%lu send_us=%lu rx_us=%lu wake_us=%lu reader_lock_us=%lu\n",
+            getpid(), now, plane_times.calls, plane_times.grant, plane_times.bind, plane_times.create,
+            plane_times.reply, plane_times.service, plane_times.peak,
+            PT(calls), PT(us), PT(lock_us), PT(map_us), PT(send_us), PT(rx_us), PT(wake_us), PT(reader_lock_us));
+#undef PT
+}
+#endif
+
+static void sv_new_shared(uint64_t req, uint64_t id, uint64_t dev, uint64_t len, uint64_t opts, uint64_t token
+#ifdef XR_RING
+                          , const struct sv_plane *plane
+#endif
+) {
     if (!req || !id || id >= SV_MAX_ID || sv_obj(id) || dev != 1 || !sv_obj(dev) || !xr_shareable(len, opts)) {
         sv_answer_u64(req, 0);
         return;
     }
+#ifdef XR_RING
+    if (plane && !sv_plane_valid(plane, id, len, opts)) { sv_answer_u64(req, 0); return; }
+    const bool timed = plane && trace;
+    unsigned long start = timed ? now_us() : 0;
+    Xm2vTexture *texture = NULL;
+#endif
     struct sbuf *s = calloc(1, sizeof *s);
 #ifdef XR_XNU_MAP
     void *base = NULL;
     if (!xr_map_eligible(len, opts) || !s) goto refused;
 #ifdef XR_RING
-    s->buf = xr_bind_file(take_backing(token, len), sv_obj(dev), token, len, &base);
+    int fd = take_backing(token, len);
+    unsigned long grant = timed ? now_us() : 0;
+    s->buf = xr_bind_file(fd, sv_obj(dev), token, len, &base, &s->mapping);
+    unsigned long bound = timed ? now_us() : 0;
+    if (plane && s->buf) {
+        texture = xm2v_buffer_new_iosurface_plane(s->buf, &plane->desc, 0, plane->pitch, false);
+        if (!texture) {
+            sv_fail(OP_xm2v_buffer_new_iosurface_plane);
+            xm2v_buffer_release(s->buf);
+            goto refused; // no object has been published yet
+        }
+    }
+    unsigned long created = timed ? now_us() : 0;
 #else
     s->buf = xr_maps_bind(session_maps, sv_obj(dev), token, len, &base);
 #endif
@@ -627,10 +782,31 @@ static void sv_new_shared(uint64_t req, uint64_t id, uint64_t dev, uint64_t len,
     if (getenv("YUDI_M2V_TRACE")) yudi_probe_backing(s->buf, token ? token : req);
     sv_set(id, s->buf);
     sbufs[id] = s;
+#ifdef XR_RING
+    if (texture) {
+        sv_set(plane->id, texture);
+        object_kind[plane->id] = K_Xm2vTexture;
+    }
+#endif
     if (getenv("YUDI_M2V_TRACE"))
         fprintf(stderr, "shared map token=%lu len=%lu\n", (unsigned long)(token ? token : req), (unsigned long)len);
 #ifdef XR_XNU_MAP
+#ifdef XR_RING
+    unsigned long queued = timed ? now_us() : 0;
+#endif
     sv_answer_u64(req, token);
+#ifdef XR_RING
+    if (timed) {
+        unsigned long complete = now_us();
+        ++plane_times.calls;
+        plane_times.grant += grant - start;
+        plane_times.bind += bound - grant;
+        plane_times.create += created - bound;
+        plane_times.reply += complete - queued;
+        plane_times.service += complete - start;
+        if (complete - start > plane_times.peak) plane_times.peak = complete - start;
+    }
+#endif
 #else
     answer_parts(req, NULL, 0, NULL, 0, backing);
     close(backing);
@@ -656,7 +832,15 @@ static void report_queries(uint32_t op, bool drain) {
             getpid(), (unsigned long)now,
             (unsigned long)atomic_load_explicit(&command_ring->lane[0].producer, memory_order_acquire),
             (unsigned long)atomic_load_explicit(&command_ring->direct_tx, memory_order_relaxed),
-            st_bytes, (unsigned long)(st_msgs * sizeof(struct xr_hdr)), (unsigned long)direct_rx, (unsigned long)direct_calls);
+            st_bytes, (unsigned long)header_bytes(st_msgs, render_compact), (unsigned long)direct_rx, (unsigned long)direct_calls);
+    if (render_runs)
+        fprintf(stderr, "m2v_render pid=%d mono_us=%lu runs=%lu calls=%lu\n",
+                getpid(), (unsigned long)now, (unsigned long)render_runs, (unsigned long)render_calls);
+    if (render8_enabled)
+        fprintf(stderr, "m2v_render8 pid=%d mono_us=%lu compact=%lu saved=%lu\n",
+                getpid(), (unsigned long)now, (unsigned long)render_compact,
+                (unsigned long)(render_compact * sizeof(struct xr_hdr)));
+    report_plane(now);
     next = now + 2000000;
     if (push_submitted)
         fprintf(stderr, "m2v_push pid=%d mono_us=%lu submitted=%lu scheduled=%lu terminal=%lu\n",
@@ -684,7 +868,8 @@ static void serve(void) {
     for (;;) {
         struct xr_hdr h;
 #ifdef XR_RING
-        uint8_t *m = sv_front(&h);
+        uint8_t *m = sv_front(&h, ready);
+        result_kind = xr_result_kind(h.op);
 #else
         rd(&h, sizeof h);
         uint8_t *m = NULL;
@@ -763,8 +948,16 @@ static void serve(void) {
 #ifdef XR_XNU_MAP
             token = sv_u64(&m);
 #endif
+#ifdef XR_RING
+            struct sv_plane plane;
+            bool pair = sv_left(m) == sizeof plane;
+            if (pair) memcpy(&plane, sv_blob(&m, sizeof plane), sizeof plane);
+            if (sv_bad || sv_left(m) || !h.req) _exit(2);
+            sv_new_shared(h.req, id, dev, len, opts, token, pair ? &plane : NULL);
+#else
             if (sv_bad || sv_left(m) || !h.req) _exit(2);
             sv_new_shared(h.req, id, dev, len, opts, token);
+#endif
             break; }
         case OP_xm2v_buffer_new: {
             uint64_t nid = sv_u64(&m), dev = sv_u64(&m), len = sv_u64(&m), opts = sv_u64(&m), aligned = sv_u64(&m), has = sv_u64(&m);
@@ -791,6 +984,11 @@ static void serve(void) {
                     next_placement = now + 2000000;
                 }
             }
+#ifdef XR_RING
+            if (s->mapping && !sv_bad && !h.req && sv_left(m) == 8 &&
+                sv_u64(&m) == XR_WINDOW_RELEASE)
+                xr_release_window(s->mapping, grants_fd);
+#endif
             pthread_mutex_lock(&buf_mu); s->released = true; sbuf_unref(s); pthread_mutex_unlock(&buf_mu);
             sbufs[id] = 0; sv_set(id, 0); break; }
         case OP_BUFFER_WRITE: {

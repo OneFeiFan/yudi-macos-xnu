@@ -31,6 +31,28 @@ struct xr_facts {
     _Alignas(128) _Atomic uint64_t generation;
     _Alignas(128) struct xr_query_stats queries[XR_QUERY_SLOTS];
 };
+// Optional extension of v4. One synchronous MAP/UNMAP under the guest client lock.
+// A capability names one immutable published generation, never a guest address.
+#define XR_WINDOW_V1 UINT32_C(0x59484f31)
+#define XR_WINDOW_RELEASE UINT64_C(0x59484f31)
+#include "xr-window-abi.h"
+struct xr_window_key { uint64_t hi, lo, row, pitch, height; };
+struct xr_window_box {
+    _Atomic uint64_t token;
+    struct xr_window_key key;
+    _Atomic uint32_t version;
+};
+static inline bool xr_window_valid(const struct xr_window_key *key, uint64_t bytes) {
+    return key->hi && key->lo && key->row && !(key->row & 3) &&
+           key->row <= key->pitch && key->height && bytes && bytes <= (16u << 20) &&
+           key->pitch <= bytes / key->height && key->pitch * key->height == bytes;
+}
+// Optional v4 capabilities in the reserved tail. The host publishes the
+// tagged mask after OPEN. A legacy endpoint has no matching tag.
+#define XR_CAP_SHARED_PLANE UINT64_C(1)
+#define XR_CAP_RENDER8 UINT64_C(2)
+#define XR_CAP_TAG UINT64_C(0x5944434150310000)
+#define XR_RENDER8 UINT32_C(0x80000000)
 struct xr_ring {
     uint64_t magic, token;
     _Atomic uint32_t stopped;
@@ -38,7 +60,11 @@ struct xr_ring {
     struct xr_facts facts;
     // Trace only. Older peers ignore this word in the reserved page.
     _Atomic uint64_t direct_tx;
-    unsigned char reserved[16384 - 128 - 2 * sizeof(struct xr_lane) - sizeof(struct xr_facts) - sizeof(_Atomic uint64_t)];
+    struct xr_window_box window;
+    _Atomic uint64_t capabilities, render_schema;
+    _Atomic uint64_t plane_calls, plane_us, plane_lock_us, plane_map_us;
+    _Atomic uint64_t plane_send_us, plane_wake_us, plane_rx_us, plane_reader_lock_us;
+    unsigned char reserved[16384 - 10 * sizeof(_Atomic uint64_t) - sizeof(struct xr_window_box) - 128 - 2 * sizeof(struct xr_lane) - sizeof(struct xr_facts) - sizeof(_Atomic uint64_t)];
     unsigned char bytes[2][XR_CHANNEL];
 };
 _Static_assert(sizeof(struct xr_ring) == XR_RING_BYTES && offsetof(struct xr_ring, bytes) == 16384, "ring ABI");
@@ -52,6 +78,18 @@ static inline void xr_ring_init(struct xr_ring *r, uint64_t token) {
         atomic_init(&r->lane[i].consumer, 0);
     }
     atomic_init(&r->direct_tx, 0);
+    atomic_init(&r->capabilities, 0);
+    atomic_init(&r->render_schema, 0);
+    atomic_init(&r->plane_calls, 0);
+    atomic_init(&r->plane_us, 0);
+    atomic_init(&r->plane_lock_us, 0);
+    atomic_init(&r->plane_map_us, 0);
+    atomic_init(&r->plane_send_us, 0);
+    atomic_init(&r->plane_wake_us, 0);
+    atomic_init(&r->plane_rx_us, 0);
+    atomic_init(&r->plane_reader_lock_us, 0);
+    atomic_init(&r->window.token, 0);
+    atomic_init(&r->window.version, XR_WINDOW_V1);
     atomic_init(&r->facts.tag, 0);
     atomic_init(&r->facts.generation, UINT64_MAX);
     for (unsigned i = 0; i < XR_QUERY_SLOTS; ++i) {
@@ -63,6 +101,11 @@ static inline void xr_ring_init(struct xr_ring *r, uint64_t token) {
 static inline bool xr_ring_valid(struct xr_ring *r, uint64_t token) {
     return r && token && r->magic == XR_RING_MAGIC && r->token == token &&
            !atomic_load_explicit(&r->stopped, memory_order_acquire);
+}
+static inline bool xr_ring_supports(struct xr_ring *r, uint64_t capability) {
+    if (!r || atomic_load_explicit(&r->stopped, memory_order_acquire)) return false;
+    uint64_t flags = atomic_load_explicit(&r->capabilities, memory_order_acquire);
+    return (flags & ~UINT64_C(0xffff)) == XR_CAP_TAG && (flags & capability) == capability;
 }
 static inline void xr_ring_stop(struct xr_ring *r) {
     if (r) atomic_store_explicit(&r->stopped, 1, memory_order_release);
