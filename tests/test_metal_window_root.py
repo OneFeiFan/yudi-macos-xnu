@@ -189,7 +189,12 @@ class WindowRoot(unittest.TestCase):
             headers = subprocess.check_output(["gcc", "-print-file-name=include"], text=True).strip()
             if not (Path(headers) / "objc/runtime.h").is_file():
                 self.skipTest("GNU Objective-C runtime headers required")
-            flags += ["-I", headers, "-fobjc-exceptions"]
+            # Clang can default to a newer GCC installation than the one
+            # providing the GNU Objective-C headers on Ubuntu runners.
+            runtime = subprocess.check_output(["gcc", "-print-file-name=libobjc.so"], text=True).strip()
+            self.assertTrue(Path(runtime).is_absolute() and Path(runtime).is_file(),
+                            "Install the Objective-C development library matching gcc")
+            flags += ["-I", headers, "-L", str(Path(runtime).parent), "-fobjc-exceptions"]
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "root"
             subprocess.run([compiler, "-std=c++20", "-I", str(plugin), *flags, "-x", "objective-c++",
