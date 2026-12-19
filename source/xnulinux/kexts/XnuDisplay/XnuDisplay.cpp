@@ -604,7 +604,8 @@ IOReturn XnuDisplay::swap_begin_gated()
         return kIOReturnNotReady;
     fVBL->cancelTimeout();
     uint64_t frames = fFrames;
-    if (fRetry.swap)
+    const bool retrying = fRetry.swap != nullptr;
+    if (retrying)
         retryShared_gated(false);
     while (clean_queue_gated()) {
         IOMFBSwapIORequest *swap = at<IOMFBSwapIORequest *>(this, kSwapQueueFirst);
@@ -674,6 +675,13 @@ IOReturn XnuDisplay::swap_begin_gated()
         fFlushes = fFlushNs = fFlushMaxNs = fHitches = fFrameGapMaxNs = 0;
         fWakeLate = fWakeMaxNs = fVBLLate = fVBLLateMaxNs = 0;
         fCopies = fCopyNs = fCopyMaxNs = fPrepareNs = fReadNs = fConvertNs = fWriteNs = 0;
+    }
+    // Yield the gate after a rejected copy, without adding an entire
+    // refresh interval on the first retry. A retry never rearms itself
+    // immediately, even if another swap was dequeued on this turn.
+    if (!retrying && fRetry.swap) {
+        fVBLDue = mach_absolute_time();
+        return fVBL->setTimeoutUS(1);
     }
     uint64_t period;
     nanoseconds_to_absolutetime(1000000000ULL / fRefreshHz, &period);
