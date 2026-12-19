@@ -1,0 +1,34 @@
+#!/bin/sh
+set -eu
+w=$(cd "$(dirname "$0")" && pwd)
+player=$w/YudiPlayback.app/Contents/MacOS/yudi-video-playback
+gui() { /bin/launchctl asuser @UID@ /usr/bin/sudo -u @LOGIN@ "$@"; }
+case "$1" in
+prepare)
+ test -x "$player"
+ test -s "$w/nasa-iss-earth-main10.mp4"
+ /bin/df -k /System/Volumes/Data
+ printf 'YUDI_COMBO_ASSETS_READY\n'
+ ;;
+video-before|video-after)
+ label=${1#video-}
+ /usr/bin/install -d -o @LOGIN@ -g staff -m 0755 "$w/$label"
+ gui /bin/sh -c 'echo $$ > "$1/pid"; exec "$2" "$3" --observe-output --log "$1/playback.log"' yudi "$w/$label" "$player" "$w/nasa-iss-earth-main10.mp4" >"$w/$label/run.log" 2>&1 </dev/null &
+ printf 'YUDI_COMBO_VIDEO_START label=%s\n' "$label"
+ ;;
+progress-before|progress-after)
+ label=${1#progress-}
+ for f in playback.log run.log; do
+  test ! -s "$w/$label/$f" || /usr/bin/grep -E 'YUDI_PLAYBACK_|error' "$w/$label/$f" | /usr/bin/tail -n 12 | /usr/bin/sed "s/^/YUDI_COMBO_PLAYBACK $label /" || :
+ done
+ ;;
+stop-before|stop-after)
+ label=${1#stop-}
+ if test -s "$w/$label/pid"; then
+  p=$(cat "$w/$label/pid")
+  if /bin/ps -p "$p" -o command= | /usr/bin/grep -Fq -- "$w/$label/playback.log"; then /bin/kill -TERM "$p"; fi
+ fi
+ printf 'YUDI_COMBO_VIDEO_STOP label=%s\n' "$label"
+ ;;
+*) exit 2;;
+esac

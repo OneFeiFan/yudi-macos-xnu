@@ -50,6 +50,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--repo', default='OneFeiFan/yudi-macos-xnu')
     p.add_argument('--branch', default='main')
+    p.add_argument('--graphics', choices=('legacy', 'b13'), default='legacy')
     p.add_argument('--run', type=int)
     p.add_argument('--output', type=Path, default=Path('yudi-kit'))
     args = p.parse_args()
@@ -60,9 +61,10 @@ def main():
           re.fullmatch('[A-Za-z0-9_./-]+', args.branch), 'Invalid repo or branch')
     run_id = args.run
     if not run_id:
-        path = 'workflows/install-kit.yml/runs?status=success&branch=' + args.branch + '&per_page=10'
+        path = 'workflows/install-kit.yml/runs?status=success&branch=' + args.branch + '&per_page=50'
         runs = json.loads(api(args.repo, path))['workflow_runs']
-        run_id = next((r['id'] for r in runs if r['event'] in ('push', 'workflow_dispatch')), None)
+        run_id = next((r['id'] for r in runs if r['event'] in ('push', 'workflow_dispatch')
+                       and (r.get('display_title') == 'Yudi install kit · b13') == (args.graphics == 'b13')), None)
     check(run_id, 'No successful installation kit run for this branch')
     run = json.loads(api(args.repo, f'runs/{run_id}'))
     check(run['conclusion'] == 'success' and run['head_branch'] == args.branch and
@@ -81,6 +83,8 @@ def main():
         extract(package, folder/'kit', asset['digest'])
         check(json.loads((folder/'kit/REVISIONS.json').read_text())['installer'] == run['head_sha'],
               'Installer revision mismatch')
+        manifest = json.loads((folder/'kit/guest/release/MANIFEST.json').read_text())
+        check(manifest.get('graphics', 'legacy') == args.graphics, 'Unexpected graphics profile')
         (folder/'kit').rename(args.output)
     print('Verified', run['html_url'], asset['digest'], args.output)
 

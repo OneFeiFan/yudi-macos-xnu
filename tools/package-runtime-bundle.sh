@@ -6,8 +6,7 @@
 # HOST_COMPONENTS_DIR is the output of tools/build-host-display.sh. The bundle
 # carries everything the host display chain needs without a chroot: the
 # programs, the glibc loader and every shared library resolved on this build
-# machine, and Debian's mesa-vulkan-drivers (Turnip), the build the device was
-# validated with (25.0.7-2+deb13u1).
+# machine, and the pinned Android-compatible Mesa Turnip driver below.
 set -euo pipefail
 
 if [[ $# -lt 2 || $# -gt 4 ]]; then
@@ -21,7 +20,12 @@ out=$(cd "$2" && pwd)
 revision=${3:-}
 launch_dir=${4:-}
 
-for file in vgpu-daemon-m2v-fence display-bridge libvirglrenderer.so.1 libdisplay_producer.so; do
+case "${YUDI_GRAPHICS:-legacy}" in
+    legacy) endpoint=vgpu-daemon-m2v-fence; backend=libvirglrenderer.so.1;;
+    b13) endpoint=xm2v-hostcall; backend=libxnu_m2v.so;;
+    *) echo 'Unknown graphics profile' >&2; exit 2;;
+esac
+for file in "$endpoint" display-bridge "$backend" libdisplay_producer.so; do
     [[ -f $host/$file ]] || { echo "Missing host component: $file" >&2; exit 1; }
 done
 
@@ -31,20 +35,22 @@ trap 'rm -rf "$work"' EXIT
 
 rm -rf "$runtime"
 mkdir -p "$runtime/bin" "$runtime/lib" "$runtime/share"
-install -m755 "$host/vgpu-daemon-m2v-fence" "$host/display-bridge" "$runtime/bin/"
-install -m644 "$host/libvirglrenderer.so.1" "$host/libdisplay_producer.so" "$runtime/lib/"
+install -m755 "$host/$endpoint" "$host/display-bridge" "$runtime/bin/"
+install -m644 "$host/$backend" "$host/libdisplay_producer.so" "$runtime/lib/"
 
 # The glibc loader the programs ask for, under the name the launch scripts use.
-loader=$(readelf -l "$runtime/bin/vgpu-daemon-m2v-fence" |
+loader=$(readelf -l "$runtime/bin/$endpoint" |
          awk '/Requesting program interpreter/ { print $NF }' | tr -d ']')
 [[ -n $loader && -f $loader ]] || { echo "Cannot resolve the program interpreter" >&2; exit 1; }
 cp -L "$loader" "$runtime/lib/ld-linux-aarch64.so.1"
 
 # Every shared library the programs and the renderer need, resolved here, ships
 # at the soname the binaries reference.
-queue=("$runtime/bin/vgpu-daemon-m2v-fence" "$runtime/bin/display-bridge"
-       "$runtime/lib/libvirglrenderer.so.1" "$runtime/lib/libdisplay_producer.so")
-declare -A carried=()
+queue=("$runtime/bin/$endpoint" "$runtime/bin/display-bridge"
+       "$runtime/lib/$backend" "$runtime/lib/libdisplay_producer.so")
+# Both files were already installed and queued above. The loader reports
+# these same paths via LD_LIBRARY_PATH, so copying them again would fail.
+declare -A carried=(["$backend"]=1 [libdisplay_producer.so]=1)
 while ((${#queue[@]})); do
     file=${queue[0]}
     queue=("${queue[@]:1}")
@@ -54,7 +60,7 @@ while ((${#queue[@]})); do
         carried[$name]=1
         cp -L "$dependency" "$runtime/lib/$name"
         queue+=("$runtime/lib/$name")
-    done < <(ldd "$file" 2>/dev/null |
+    done < <(LD_LIBRARY_PATH="$runtime/lib" ldd "$file" 2>/dev/null |
              awk '$2 == "=>" && $3 ~ /^\// { print $3 }')
 done
 
@@ -96,10 +102,11 @@ cat > "$runtime/share/freedreno_icd.json" <<'JSON'
 JSON
 
 # No entry may leave a dependency unresolved inside the bundle.
-for file in "$runtime"/bin/* "$runtime"/lib/libvirglrenderer.so.1 "$runtime"/lib/libvulkan_freedreno.so; do
-    if LD_LIBRARY_PATH="$runtime/lib" ldd "$file" 2>/dev/null | grep -q 'not found'; then
+for file in "$runtime"/bin/* "$runtime"/lib/$backend "$runtime"/lib/libvulkan_freedreno.so; do
+    deps=$(LD_LIBRARY_PATH="$runtime/lib" ldd "$file")
+    if grep -q 'not found' <<<"$deps"; then
         echo "Unresolved dependency: $file" >&2
-        LD_LIBRARY_PATH="$runtime/lib" ldd "$file" | grep 'not found' >&2
+        grep 'not found' <<<"$deps" >&2
         exit 1
     fi
 done
@@ -115,6 +122,11 @@ if [[ -n $launch_dir ]]; then
     done
 fi
 
+if [[ $endpoint = xm2v-hostcall ]]; then
+    test -s "$runtime/lib/libvulkan.so.1"
+    printf 'b13\n' >"$runtime/GRAPHICS"
+    if readelf -d "$runtime/bin/$endpoint" "$runtime/lib/$backend" | grep -Ei 'NEEDED.*(virgl|virtgpu)'; then exit 1; fi
+fi
 [[ -n $revision ]] && printf '%s\n' "$revision" > "$runtime/SOURCE-REVISION"
 
 tar -czf "$out/yudi-host-runtime-linux-arm64.tar.gz" -C "$runtime" .

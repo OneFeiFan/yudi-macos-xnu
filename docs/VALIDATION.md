@@ -1,5 +1,7 @@
 # 复现实机基线验收
 
+B13 请先读[组合验收操作与独立依赖](B13-DELIVERY.md)。默认套件的实机记录按各自版本保留。
+
 目标硬件为 yudi Android ARM64 平板，宿主使用相容的 Android FKI、原厂 KGSL、16 KiB 共享页组分配器和 Anland 显示桥。准备可独立启动的 macOS 测试访客、现役配套的测试工具，以及能够正常登录该访客的测试账号。
 
 ## 2026 年 12 月 19 日 A5 开发构建
@@ -17,7 +19,7 @@ export YUDI_GPU_DIAG_TRACE_KB=12288
 export YUDI_GPU_DIAG_READER="$READER_PATH"
 ~~~
 
-`RUNTIME_DIR` 是当前会话挂载的运行目录，`READER_PATH` 是配套的只读显示采样工具。该外部工具及自动视频播放程序尚未纳入本仓库。缺少读端时，像素自检会记录 `reader_unavailable`，此时不能声称验证了共享源像素。采集器按运行时脚本生成压缩日志程序并核对摘要，无需把某一轮的内容和路径写进源码。
+`RUNTIME_DIR` 是当前会话挂载的运行目录，`READER_PATH` 是配套的只读显示采样工具。[B13 验收工具](B13-DELIVERY.md#单独构建验收工具)提供读端与视频播放器的替代源码、构建入口和版本核对。缺少读端时，像素自检会记录 `reader_unavailable`，此时不能声称验证了共享源像素。采集器按运行时脚本生成压缩日志程序并核对摘要，无需把某一轮的内容和路径写进源码。
 
 确认 `probes.log` 包含上屏监测记录，并查看 `pixel-preflight/status.log` 中的面板和源槽完成标记。缺少会话 kernel.log 的旧版仅提供部分覆盖。监视器要求日志追加写入。换文件、消失、长度回退和短读按采集失效处理。同一个文件在两次轮询间截短并重新增长到原长度以上仍可能漏检。持续无进展只在 active 阶段按满八秒判定。新的上屏拒绝、重取放弃和宿主错误触发首故障。单纯重取成功或锁屏静置不触发。
 
@@ -77,10 +79,10 @@ python3 tools/build.py image --download \
 ffmpeg -ss 12 -i ISS_Crew_Earth_Observations_2160p.mp4 -t 22 -an \
   -vf 'fps=24,format=yuv420p10le' -c:v libx265 -preset ultrafast -crf 24 \
   -x265-params 'pools=12:log-level=error' -tag:v hvc1 -movflags +faststart \
-  iss-earth-main10.mp4
+  nasa-iss-earth-main10.mp4
 ffprobe -v error -select_streams v:0 \
   -show_entries stream=codec_name,profile,width,height,pix_fmt,avg_frame_rate,duration \
-  -of default=nw=1 iss-earth-main10.mp4
+  -of default=nw=1 nasa-iss-earth-main10.mp4
 ```
 
 如需看编解码条件是否一致，用 `ffprobe` 核对格式。视频文件摘要只在使用相同编解码器版本和设置时用于逐字节比较。

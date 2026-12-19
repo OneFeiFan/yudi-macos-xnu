@@ -56,6 +56,8 @@ AND subsystem == "com.apple.coreanimation" AND category == "Render"
 AND eventMessage BEGINSWITH "fence tx observer " AND eventMessage CONTAINS "timed out after ")
 OR (process == "WindowServer" AND (eventMessage CONTAINS "AccessRevoked"
 OR (subsystem == "com.apple.coreanimation" AND eventMessage CONTAINS "timed out fence")
+OR eventMessage BEGINSWITH "YUDI_WINDOW_ROOT "
+OR eventMessage BEGINSWITH "YUDI_WINDOW_SAMPLE "
 OR eventMessage BEGINSWITH "YUDI_SCANOUT_WRITE "
 OR eventMessage BEGINSWITH "YUDI_RENDER_ARRAY "
 OR eventMessage BEGINSWITH "YUDI_RENDER_TARGET "
@@ -189,6 +191,12 @@ function stream_ready(source) {
     else if (process ~ /^WindowServer\[/ && match($0, /timed out fence (0x)?[[:xdigit:]]+/)) {
         event = "ca_fence_timeout"
         detail = " fence=" substr($0, RSTART + 16, RLENGTH - 16)
+    } else if (process ~ /^WindowServer\[/ && match($0, /YUDI_WINDOW_ROOT count=[0-9]+ sid=[0-9]+ seed=[0-9]+ bytes=[0-9]+$/)) {
+        event = "window_root"
+        detail = " " substr($0,RSTART,RLENGTH)
+    } else if (process ~ /^WindowServer\[/ && match($0, /YUDI_WINDOW_SAMPLE count=[0-9]+ sid=[0-9]+ seed=[0-9]+ bytes=[0-9]+$/)) {
+        event = "window_sample"
+        detail = " " substr($0,RSTART,RLENGTH)
     } else if (process ~ /^WindowServer\[/ && match($0, /YUDI_SCANOUT_WRITE sid=[0-9]+ seed=[0-9]+ t=[0-9]+\/[0-9]+ fp=[[:xdigit:]]+ lit=[0-9]+ w=[0-9]+ h=[0-9]+ pitch=[0-9]+ ok=[01]$/)) {
         event = "scanout_write"
         detail = " " substr($0, RSTART, RLENGTH)
@@ -210,7 +218,7 @@ function stream_ready(source) {
     terminal = (process ~ /^WindowServer\[/ && event == "recovery_failed")
     if (terminal) {
         if (terminal_seen++) next
-    } else if (event == "command_upload" || event == "scanout_write" || event == "surface_handoff" || event == "bomap" || event == "pressure_trim") {
+    } else if (event == "command_upload" || event == "scanout_write" || event == "window_root" || event == "window_sample" || event == "surface_handoff" || event == "bomap" || event == "pressure_trim") {
         wall_second = $1 "T" substr($2, 1, 8)
         bucket = event == "bomap" && process ~ /^mediaanalysisd\[/ ? "media_bomap" : event
         if (wall_second != last_second[bucket]) { last_second[bucket] = wall_second; this_second[bucket] = 0 }
@@ -336,6 +344,12 @@ function compare_sample(row, reading, stamp,   a,t,seed,n,k,shape,slot,fields_co
     } else if (message ~ /^event guest_seq=[0-9]+ guest_wall=[-0-9]+T[:.0-9]+([+-][0-9][0-9][0-9][0-9]|Z)? guest_process=(WindowServer|com[.]apple[.]WebKit[.]GPU|mediaanalysisd|Dock|WindowManager|CursorUIViewService|loginwindow|Finder)\[[[:xdigit:]]+:[[:xdigit:]]+\] guest_event=[a-z_]+( |$)/) {
         field_count = split(message, fields, " ")
         if (fields[4] ~ /^guest_process=mediaanalysisd\[/ && fields[5] !~ /^guest_event=(bomap|pressure_trim|submit_loss|ib_lineage|cs_access|command_published|pipeline_companion|grow_witness|pipeline_witness|bomap_witness|local_submit_validation_lost)$/) next
+        if (fields[5]=="guest_event=window_root" &&
+            (fields[4] !~ /^guest_process=WindowServer\[/ || field_count!=10 ||
+             message !~ / YUDI_WINDOW_ROOT count=[1-9][0-9]* sid=[1-9][0-9]* seed=[0-9]+ bytes=[1-9][0-9]*$/)) next
+        if (fields[5]=="guest_event=window_sample" &&
+            (fields[4] !~ /^guest_process=WindowServer\[/ || field_count!=10 ||
+             message !~ / YUDI_WINDOW_SAMPLE count=[1-9][0-9]* sid=[1-9][0-9]* seed=[0-9]+ bytes=[1-9][0-9]*$/)) next
         # Clients can expire before WindowServer, or without a server timeout.
         # Do not let unrelated client messages advance the stream sequence.
         client = fields[4] ~ /^guest_process=(Dock|WindowManager|CursorUIViewService)\[/

@@ -7,6 +7,8 @@
 
 ## 1. 取得安装包并检查版本
 
+B13 为可选实验套件。手动运行 **Build yudi installation kit** 并选 `graphics = b13`。在新包中确认 `guest/release/MANIFEST.json` 的 `graphics` 为 `b13`。保留旧安装目录和升级前的工作盘备份。旧式手工部署缺少安装器的版本记录，不能直接使用原地升级。此流程保留原有 macOS 版本及数据。
+
 在 x86_64 Linux 或 WSL2 准备 Python 3.10 或更新版本和 ADB。开启平板 USB 调试并允许 ADB 使用 root。选一种方式获取新包。
 
 - **Actions**　从 [Build yudi installation kit](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/install-kit.yml) 选择 `main` 上的成功构建，下载 **yudi-install-kit** 并解压到新目录。旧包缺少 `updates.py` 时也用此方式。
@@ -33,7 +35,8 @@ cd "../$tag"
 
 ```bash
 rev=$(python3 -c 'import json; print(json.load(open("REVISIONS.json"))["installer"])')
-state="$HOME/.local/share/yudi-kit/upgrade-$rev"
+profile=$(python3 -c 'import json; print(json.load(open("guest/release/MANIFEST.json")).get("graphics","legacy"))')
+state="$HOME/.local/share/yudi-kit/upgrade-$profile-$rev"
 python3 -B yudi.py upgrade --state "$state"
 ```
 
@@ -89,6 +92,6 @@ python3 -B yudi.py app-update --state "$HOME/.local/share/yudi-kit/current"
 
 ## 维护者发布
 
-在目标提交完成 **Build yudi installation kit** 并确认实机适用后，再推送指向该提交的标签。正式版示例为 `runtime-v1.2.3`，预发布示例为 `runtime-v1.2.3-beta.1`。
+在目标提交完成 **Build yudi installation kit** 并确认实机适用后，再推送指向该提交的标签。正式版示例为 `runtime-v1.2.3`，旧套件预发布示例为 `runtime-v1.2.3-beta.1`。B13 使用 `runtime-v1.2.3-b13.1` 这类预发布标签。发布流程按提交和套件选择成功记录并核对索引中的 `graphics`。找不到匹配记录会停止。示例标签仅用于说明命名。
 
 **Publish yudi runtime** 从同仓库、同提交的成功构建取得 `yudi-release-assets`，核对 26B123 清单和摘要，发布整包、启动模块、八个组件组和 JSON 清单。产物过期时先重新构建。请勿发布私有状态、配套 ZIP 或磁盘。

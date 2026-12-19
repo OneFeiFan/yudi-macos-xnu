@@ -66,7 +66,7 @@ src="$decoder/lzfse-$lzfse_rev"
 test "$(uname -m)" = x86_64
 cc -O2 -DNDEBUG "$src"/src/*.c -o "$dest/kernel/lzfse-linux-x86_64"
 cp "$src/LICENSE" "$dest/kernel/LZFSE-LICENSE"
-# Rebuild the exact four-component guest pair in disposable storage.
+# Rebuild the exact selected guest pair in disposable storage.
 # Only public metadata and the installer recipe are included in the ZIP.
 python3 -I -B "$dest/guest_pair.py"
 test -s "$dest/guest/release/trustcache-manifest.json"

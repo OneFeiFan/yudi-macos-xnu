@@ -4,6 +4,11 @@ set -eu
 test "$#" = 2
 root=$1
 disk=$2
+endpoint=bin/vgpu-daemon-m2v-fence
+if test -f "$root/GRAPHICS"; then
+    test "$(cat "$root/GRAPHICS")" = b13
+    endpoint=bin/xm2v-hostcall
+fi
 test "$(id -u)" = 0
 test "$(cat /sys/module/xnu/parameters/disk)" = "$disk"
 test "$(cat /sys/module/xnu/parameters/console_in)" = "$disk.yudi/console"
@@ -43,7 +48,7 @@ if test -f "$b.net.pid" && worker net network/runtime.sh; then
     done
 fi
 if worker bridge bin/display-bridge; then kill -TERM "$pid"; fi
-if worker host bin/vgpu-daemon-m2v-fence; then kill -TERM "$pid"; fi
+if worker host "$endpoint"; then kill -TERM "$pid"; fi
 for m in xnu yudi_scanout yudi_dma16;do
     test -d "/sys/module/$m" || continue
     for i in $(seq 1 15);do test "$(cat "/sys/module/$m/refcnt")" = 0 && break; sleep 1;done

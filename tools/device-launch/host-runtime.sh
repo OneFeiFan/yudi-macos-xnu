@@ -27,6 +27,16 @@ if [ -r /sys/class/misc/fki-carve/dev ]; then
 fi
 
 cd "$RUN"
+if [ -f "$P/GRAPHICS" ]; then
+    test "$(cat "$P/GRAPHICS")" = b13
+    test -c /dev/xnu-hostcall && test -c /dev/yudi-dma16 || exit 2
+    export YUDI_M2V_MULTI=1 YUDI_M2V_LD="$LIB/ld-linux-aarch64.so.1" YUDI_M2V_LIB="$LIB"
+    export VK_DRIVER_FILES="$P/share/freedreno_icd.json"
+    export MESA_SHADER_CACHE_DIR="$RUN" XDG_RUNTIME_DIR="$RUN" HOME="$RUN"
+    export METAL2VULKAN_ENCODER_TIMES=yudi YUDI_M2V_TRACE=1
+    exec "$YUDI_M2V_LD" --library-path "$LIB" "$P/bin/xm2v-hostcall" \
+        "$LIB/libvulkan.so.1" "$VK_DRIVER_FILES" "$RUN"
+fi
 export YUDI_KGSL_NATIVE_BO=1 YUDI_KGSL_PUBLISH_GUEST_IBS=1 YUDI_KGSL_GUARD_GUEST_IBS=1
 export YUDI_KGSL_PREEMPT_STYLE=ringbuffer
 export VIRGL_FKI_GROUP_FAST_FALLBACK=1 VIRGL_FKI_HEAP=/dev/yudi-dma16
