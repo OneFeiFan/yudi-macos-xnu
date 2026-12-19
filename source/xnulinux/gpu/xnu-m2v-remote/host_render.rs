@@ -49,6 +49,7 @@ struct Input {
     count: usize,
     consumer: *const AtomicU64,
     next: u64,
+    published: u64,
     ended: u64,
 }
 
@@ -80,8 +81,20 @@ impl Input {
         Some(encoder)
     }
 
-    unsafe fn release(&self) {
-        (*self.consumer).store(self.next, Ordering::Release);
+    // Ordinary render calls consume only this acquired prefix, never a
+    // streamed tail or a reply. Return space in chunks (1/64 of lane 0),
+    // before ending the encoder, and before control returns to C.
+    #[inline]
+    unsafe fn release(&mut self) {
+        if self.ended != 0 || self.next.wrapping_sub(self.published) >= 4096 {
+            self.publish(self.next);
+        }
+    }
+
+    #[inline]
+    unsafe fn publish(&mut self, end: u64) {
+        (*self.consumer).store(end, Ordering::Release);
+        self.published = end;
     }
 }
 
@@ -120,6 +133,7 @@ pub unsafe extern "C" fn yudi_host_render_v1(
         count,
         consumer,
         next: pos,
+        published: pos,
         ended: 0,
     };
     while available - run.bytes as usize >= 8 {
@@ -181,5 +195,10 @@ pub unsafe extern "C" fn yudi_host_render_v1(
             run.header.op = op;
             break;
         }
+    }
+    // A header held for C or a short body is not part of run.bytes.
+    let consumed = pos.wrapping_add(run.bytes);
+    if input.published != consumed {
+        input.publish(consumed);
     }
 }
