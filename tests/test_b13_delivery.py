@@ -104,7 +104,8 @@ class Delivery(unittest.TestCase):
         (parts / "peers.versions").write_text("")
         (parts / "Module.symvers").write_text(rows)
         for name in ("xnu", "yudi_scanout", "yudi_dma16"):
-            (parts / (name + ".ko")).write_text(name)
+            profile = "\0yudi_profile=b13\0" if name == "yudi_dma16" else ""
+            (parts / (name + ".ko")).write_text(name + profile)
             (parts / (name + ".ko.versions")).write_text(rows)
         self.inventory()
 
@@ -188,6 +189,16 @@ class Delivery(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Graphics profile mismatch"):
             CHANNEL["rebuild"](dict(meta, graphics="legacy"), updated, self.parent / "bad", download)
         self.assertFalse((self.parent / "bad").exists())
+
+    def test_reject_legacy_dma_module_in_direct_kit(self):
+        (self.kit / "modules/yudi_dma16.ko").write_bytes(b"legacy")
+        self.inventory()
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", self.kit / "prepare.py", "--check"],
+            cwd=self.parent, capture_output=True, text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("DMA16 module and graphics profile", result.stdout + result.stderr)
 
     def test_wrong_kernel_revision(self):
         self.inventory("b" * 40)

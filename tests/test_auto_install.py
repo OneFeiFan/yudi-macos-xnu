@@ -147,6 +147,26 @@ class Installer(unittest.TestCase):
             dev.preflight()
         dev.shell.assert_called_once_with('getprop ro.product.device')
 
+    def test_direct_heap_required_for_start_but_not_recovery(self):
+        with patch.dict(os.environ, ADB='adb'):
+            dev = yudi.Device('test')
+        with tempfile.TemporaryDirectory() as tmp, patch.object(yudi, 'KIT', Path(tmp)):
+            meta = Path(tmp)/'guest/release/MANIFEST.json'
+            meta.parent.mkdir(parents=True)
+            meta.write_text('{"graphics":"b13"}')
+            common = ['yudi', '5.10.272', '0']
+            tail = ['', '', '', 'package:' + yudi.LEGACY]
+            dev.shell = Mock(side_effect=common + ['missing'])
+            with self.assertRaisesRegex(ValueError, 'dma_heap/system'):
+                dev.preflight(graphics=True)
+            dev.shell = Mock(side_effect=common + ['ok'] + tail)
+            self.assertEqual(dev.preflight(graphics=True), yudi.LEGACY)
+            dev.shell = Mock(side_effect=common + tail)
+            self.assertEqual(dev.preflight(), yudi.LEGACY)
+            meta.write_text('{"graphics":"legacy"}')
+            dev.shell = Mock(side_effect=common + tail)
+            self.assertEqual(dev.preflight(graphics=True), yudi.LEGACY)
+
     def test_preflight_guards_and_reuses_existing_app(self):
         with patch.dict(os.environ, ADB='adb'):
             dev = yudi.Device('test')

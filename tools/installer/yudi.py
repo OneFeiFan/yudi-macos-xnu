@@ -354,10 +354,17 @@ class Device:
         print(answer)
         return answer
 
-    def preflight(self, install=False, preferred=None):
+    def preflight(self, install=False, preferred=None, *, graphics=False):
         need(self.shell('getprop ro.product.device') == 'yudi', 'Wrong tablet')
         need(self.shell('uname -r') == '5.10.272', 'Expected yudi FKI 5.10.272')
         need(self.shell('id -u', True) == '0', 'Android root required')
+        if graphics:
+            profile = json.loads((KIT/'guest/release/MANIFEST.json').read_bytes()).get('graphics')
+            if profile == 'b13':
+                # Check before staging or stopping an existing guest. Status,
+                # restore and rollback must remain usable if the heap is absent.
+                need(self.shell('test -c /dev/dma_heap/system && test -r /dev/dma_heap/system && echo ok || echo missing', True) == 'ok',
+                     'B13 requires a readable /dev/dma_heap/system')
         for sym in ('fki_file_sync', 'fki_net_recv', 'fki_net_send'):
             self.shell('grep -qw ' + sym + ' /proc/kallsyms || { echo "Missing ' + sym + '" >&2; exit 1; }', True)
         if install:
@@ -855,7 +862,7 @@ def main():
             need(dev.serial == record['serial'] and record['kit'] == sha(KIT/'SHA256SUMS'), 'Wrong device or kit')
             if args.action in ('apply','rollback','confirm'):
                 import runtime_update
-                dev.preflight(preferred=record['app'])
+                dev.preflight(preferred=record['app'], graphics=args.action == 'apply')
                 return runtime_update.run(dev,path,record,args)
             if record.get('upgrade'):
                 need(args.action in ('status','start'), 'Use apply, confirm or rollback for this upgrade')
@@ -865,7 +872,8 @@ def main():
                 need(dev.shell('getprop ro.product.device') == 'yudi', 'Wrong tablet')
                 target(record)
                 return dev.helper('select-kit.sh', 'restore', record['launcher'])
-            dev.preflight(install=args.action == 'finish', preferred=record['app'])
+            dev.preflight(install=args.action == 'finish', preferred=record['app'],
+                          graphics=args.action in ('finish', 'start', 'select'))
             if args.action == 'finish':
                 need(record['stage'] == 'staged', 'Expected an uninstalled staged release')
                 return finish(dev, path, record, args.no_start)
@@ -904,7 +912,7 @@ def main():
             need(not args.disk and not args.raw_sha256 and not args.output,
                  'Use reuse without a local disk')
             dev = Device(args.serial)
-            app = dev.preflight(preferred=args.consumer)
+            app = dev.preflight(preferred=args.consumer, graphics=True)
             src, _ = inputs_for(args, state)
             fw = firmware(src.resolve(), state, args.stock_kc, args.offline)
             if args.action == 'upgrade':
@@ -932,7 +940,7 @@ def main():
                 need(not preferred or session['app'] == preferred, 'Existing session uses another client.')
                 if session['stage'] != 'new':
                     preferred = session['app']
-            app = dev.preflight(install=args.action == 'install', preferred=preferred)
+            app = dev.preflight(install=args.action == 'install', preferred=preferred, graphics=True)
             if not app:
                 tool('keytool')
                 tool('apksigner')

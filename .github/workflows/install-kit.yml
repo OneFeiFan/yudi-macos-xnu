@@ -45,6 +45,8 @@ jobs:
   modules:
     if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/fki-modules.yml
+    with:
+      graphics: ${{ inputs.graphics }}
   kernel:
     if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/hosted-kernel.yml

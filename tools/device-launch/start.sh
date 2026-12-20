@@ -97,6 +97,10 @@ trap finish EXIT
 record "event=launcher_start pid=$$ boot_id=$(cat /proc/sys/kernel/random/boot_id)"
 require 'xnu module is already loaded' test ! -d /sys/module/xnu
 require 'session start file already exists' test ! -e "$base.start"
+if [ "$endpoint" = xm2v-hostcall ]; then
+    require 'B13 system DMA heap is absent' test -c /dev/dma_heap/system
+    require 'B13 system DMA heap is unreadable' test -r /dev/dma_heap/system
+fi
 if [ ! -d /sys/module/yudi_dma16 ]; then
     insmod "$modules_dir/yudi_dma16.ko" || fail 'display module yudi_dma16 failed to load'
 fi

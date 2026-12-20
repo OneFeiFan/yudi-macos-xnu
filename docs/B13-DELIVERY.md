@@ -1,8 +1,10 @@
 # B13 安装与验收
 
-**适用范围**为 yudi、兼容的 Android FKI、macOS 27.2（26B123）和 Anland。B13 使用带采样的直接渲染组合。旧工作盘有实机记录，新套件目前只有离线装配与脚本测试。默认安装包仍使用 `legacy`。
+**适用范围**为 yudi、兼容的 Android FKI、macOS 27.2（26B123）和 Anland。B13 使用带采样的直接渲染组合。默认安装包仍使用 `legacy`。
 
-## 访客关机检查
+**版本边界。** [688268e 的安装包](https://github.com/OneFeiFan/yudi-macos-xnu/actions/runs/50527972505)在已有 FKI 与 Anland 的平板上验证了备份副本安装、原地升级以及停机后的离线回退。运行中回退曾在访客关机时发生内核崩溃。没有正常关机回执时，保留原盘和状态目录，不要强行切换。以下只供显示使用的 DMA16 新模块尚未进行整机验收。
+
+### 访客关机检查
 
 `0031-linux64-decline-shutdown-stackshots.patch` 只在 hosted XNU 已进入关机时拒绝新的用户态栈快照。此时可能少一份卡顿报告。内核发起的诊断、已有报告读取、启动记录和 APFS 卸载保持原流程。只换宿主程序不会改变正在运行的访客内核。
 
@@ -12,10 +14,16 @@
 2. `numMountedAPFSVolumes 0` 与 `vfs_unmountall(system) end`。
 3. `guest halted, run ended`、当前加载器退出及安装器回执 `YUDI_GUEST_HALTED`。出现 panic 或丢失关机回执时停止切换。
 
+### 新版 B13 的设备要求
+
+- 安卓需要可读的 `/dev/dma_heap/system`。普通数据和命令环从这里分配。安装器在准备安装、升级和发起切换前检查该设备，缺失时中止。恢复旧版与查看状态仍可使用。
+- 显示桥保留 `/dev/yudi-dma16`。同次工作流按 `graphics` 选择外部模块。手工编译需在调用 `tools/build-kmods.sh` 时设置 `YUDI_GRAPHICS=b13`。用 `modinfo -F yudi_profile yudi_dma16.ko` 核对输出为 `b13`。旧套件请保留整组模块和启动器用于恢复。
+- [视频尺寸分配检查](../tools/on-device/video-group-check.c)增加 `--system` 选项，在平板上同时持有三份 26.39 MiB 缓冲再关闭。不带参数仍是旧 DMA16 的对照用例。该检查不涉及 GPU 导入或实际播放。
+
 ## 取得配套版本
 
 1. 在 [Build yudi installation kit](../.github/workflows/install-kit.yml) 选择目标分支，手动运行并选 `graphics = b13`。等待所有子任务通过。下载同一次运行的 `yudi-install-kit`。需要验收时另取同一次运行的 `yudi-source` 和 `yudi-b13-helpers`。解开源码包里的 `yudi-source.tar.gz`。工具包单独解压到空目录。
-2. 在 Linux x86_64 或 WSL2 的空目录解包。也可从源码根运行 `python3 -B tools/get-yudi-kit.py --graphics b13 --branch main --run "$RUN_ID" --output "$HOME/yudi-b13-kit"`。将分支和运行编号改成实际值。省略 `--run` 时只找所选套件的成功运行。
+2. 在 Linux x86_64 或 WSL2 的空目录解包。也可从源码根运行 `python3 -B tools/get-yudi-kit.py --graphics b13 --branch codex/gpu-b13-source --run "$RUN_ID" --output "$HOME/yudi-b13-kit"`。将分支和运行编号改成实际值。省略 `--run` 时只找所选套件的成功运行。
 3. 进入含 `yudi.py` 的目录核对整包。下列命令不会连接平板。
 
 ~~~bash

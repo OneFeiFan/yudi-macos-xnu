@@ -63,6 +63,10 @@
     "30470b6c487fcba9fdbd5512bba1a19a21bc9481d8e1f56163b45b5bbedfe3ad",
     "1f93c3268e06d50026d3d22886c6a46f970f86d76be4bc909eb6505082574f9c"
   ],
+  "source/xnulinux/gpu/xnu-m2v-remote/xnu-map.h": [
+    "677e21284f9b5bf96387e5d525da5c7921a0872985ffbefeeca92bd2e1da4e82",
+    "677e21284f9b5bf96387e5d525da5c7921a0872985ffbefeeca92bd2e1da4e82"
+  ],
   "source/xnulinux/gpu/xnu-m2v-remote/xr-clock-probe.h": [
     null,
     "69f252b85c2d24f8e27e34c3db46b9ee28bb83480f7ac653162a92d35576d90b"

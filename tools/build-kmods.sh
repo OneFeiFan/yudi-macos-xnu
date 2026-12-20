@@ -22,7 +22,12 @@ args=(-C "$kernel" ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu-
 dma="$stage/graphics/host"
 scanout="$stage/graphics/scanout-provider/yudi-scanout"
 writer="$stage/xnulinux/xnu-ko"
-PATH="$ACK_BIN:$PATH" make "${args[@]}" M="$dma" modules
+case "${YUDI_GRAPHICS:-legacy}" in
+    legacy) dma_args=() ;;
+    b13) dma_args=(KCFLAGS=-DYUDI_SCANOUT_ONLY=1) ;;
+    *) echo "Unknown graphics profile" >&2; exit 2 ;;
+esac
+PATH="$ACK_BIN:$PATH" make "${args[@]}" M="$dma" "${dma_args[@]}" modules
 PATH="$ACK_BIN:$PATH" make "${args[@]}" M="$scanout" KBUILD_EXTRA_SYMBOLS="$dma/Module.symvers" modules
 PATH="$llvm14:$PATH" make "${args[@]}" M="$writer" CC=clang AS=clang GCC_TOOLCHAIN=/ ccflags-remove-y= \
     KCFLAGS=-Wno-unused-but-set-variable KBUILD_EXTRA_SYMBOLS="$dma/Module.symvers $scanout/Module.symvers" modules

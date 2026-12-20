@@ -61,6 +61,15 @@ awk '{print $0 "\t"}' "$abi" > "$out/Module.symvers"
 grep -qw fki_file_sync "$out/Module.symvers"
 bash tools/build-kmods.sh "$out" "$root/out/kmods"
 cp out/kmods/{yudi_dma16,yudi_scanout,xnu}.ko "$dist/"
+if [[ ${YUDI_GRAPHICS:-legacy} == b13 ]]; then
+    test "$(modinfo -F yudi_profile "$dist/yudi_dma16.ko")" = b13
+    aarch64-linux-gnu-nm "$dist/yudi_dma16.ko" > "$out/yudi-dma16-symbols"
+    grep -qw __crc_yudi_import_guest_groups "$out/yudi-dma16-symbols"
+    if grep -Eq 'register_shrinker|yudi_fast_ioctl|yudi_refill_workfn' "$out/yudi-dma16-symbols"; then
+        echo 'Unexpected legacy DMA allocator in B13' >&2
+        exit 1
+    fi
+fi
 cp "$out/Module.symvers" "$dist/"
 cp "$out/.config" "$dist/kernel.config"
 cd "$dist"

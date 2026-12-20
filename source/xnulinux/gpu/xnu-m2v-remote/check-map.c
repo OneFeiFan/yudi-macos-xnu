@@ -39,7 +39,7 @@ int xr_test_translate(int hc, int fd, size_t bytes, uint64_t *pages) {
         if (failure == 9) pages[3] = 1ull << 44;  // outside guest physical space
         if (failure == 10) pages[2] = 0x12000;    // merge only 1 and 2
     }
-    if (failure == 3) pages[2] += 4096;
+    if (failure == 3) pages[2] += 1; // invalid 4 KiB alignment
     if (failure == 4) pages[0] = 0;
     if (failure == 5) pages[0] = 1ull << 44;
     return 0;
@@ -79,7 +79,7 @@ static uint64_t create(struct xr_maps *s, uint64_t bytes, int cap, int expect) {
     return h.arg0;
 }
 static void check_scatter(void) {
-    struct xr_maps *s = xr_maps_open(3,6,8,7);
+    struct xr_maps *s = xr_maps_open(3,8,7);
     struct xnudrm_range out[4];
     CHECK(s && allocations == freed);
     expected_heap = 8;
@@ -115,8 +115,8 @@ static void check_scatter(void) {
     puts("PASS system heap: four disjoint frames, ordered coalescing, invalid frames, no fallback");
 }
 int main(void) {
-    struct xr_maps *s = xr_maps_open(3,6,-1,7), *other = xr_maps_open(4,6,-1,7);
-    CHECK(s && other && !xr_maps_open(0,6,-1,7));
+    struct xr_maps *s = xr_maps_open(3,6,7), *other = xr_maps_open(4,6,7);
+    CHECK(s && other && !xr_maps_open(0,6,7) && !xr_maps_open(3,-1,7) && !xr_maps_open(3,6,-1));
     CHECK(!xr_map_size(0) && !xr_map_size(UINT64_MAX) && !xr_map_size(XR_MAP_MAX+1ull));
     CHECK(xr_map_size(XR_MAP_MAX) == XR_MAP_MAX && xr_map_size(4096) == 16384);
     CHECK(xr_map_eligible(XR_MAP_MAX, 0) && !xr_map_eligible(XR_MAP_MAX+1ull,0));

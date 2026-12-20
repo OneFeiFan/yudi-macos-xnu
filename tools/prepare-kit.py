@@ -111,6 +111,11 @@ def prepare(args):
         versions = json.loads((kit / 'REVISIONS.json').read_text())
         if (runtime/'GRAPHICS').exists() and not all(versions[k] == rev for k in ('installer', 'components', 'modules', 'kernel')):
             raise ValueError('B13 requires one revision for installer, modules, guest kernel and graphics')
+        # Check the module itself. A legacy kit must never inherit B13's
+        # scanout-only ioctl surface when rebuilding from shared assets.
+        scanout_only = b'yudi_profile=b13\0' in (modules / 'yudi_dma16.ko').read_bytes()
+        if scanout_only != (runtime / 'GRAPHICS').exists():
+            raise ValueError('DMA16 module and graphics profile do not match')
         for part, folder in [('modules', modules), ('kernel', kernel)]:
             if (folder / 'SOURCE-REVISION').read_text().strip() != versions[part]:
                 raise ValueError(f'Unexpected source revision for {part}')

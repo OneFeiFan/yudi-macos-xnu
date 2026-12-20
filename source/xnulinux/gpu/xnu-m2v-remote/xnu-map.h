@@ -12,7 +12,7 @@
 #define XR_RING_MAP UINT64_C(0x594d325700000000)
 #define XR_RING_BYTES (33u * 16384u)
 #define XR_MAP_PAGE 16384u
-#define XR_MAP_MAX (64u << 20)  // yudi_dma16 MAX_BUFFER
+#define XR_MAP_MAX (64u << 20)  // Per-request bound, independent of the backing heap
 static inline size_t xr_map_size(uint64_t bytes) {
     if (!bytes || bytes > XR_MAP_MAX) return 0;
     return (bytes + XR_MAP_PAGE - 1) & ~(uint64_t)(XR_MAP_PAGE - 1);
@@ -28,9 +28,8 @@ static inline bool xr_map_eligible(uint64_t bytes, uint64_t opts) {
 // OPEN by the dispatcher, never from the M2V command stream. The dispatcher
 // serializes MAP/UNMAP/CLOSE. Binding and GPU retirement run independently.
 // Pass a borrowed system heap only after OPEN confirmed XNUDRM_OPEN_ALIAS_16K.
-// A negative descriptor preserves the strict DMA16 contract.
 struct xr_maps;
-struct xr_maps *xr_maps_open(uint32_t owner, int dma16, int system_heap, int hostcall);
+struct xr_maps *xr_maps_open(uint32_t owner, int system_heap, int hostcall);
 int xr_maps_dispatch(struct xr_maps *, struct xnudrm_hdr *, struct xnudrm_range *, size_t capacity);
 void xr_maps_close(struct xr_maps *); // after guest slot teardown and command worker join
 struct Xm2vDevice;

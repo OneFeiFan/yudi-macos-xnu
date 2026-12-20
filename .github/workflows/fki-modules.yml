@@ -2,6 +2,10 @@ name: Build yudi FKI modules
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      graphics:
+        type: string
+        default: legacy
   push:
     branches: [main]
     paths:
@@ -15,6 +19,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 160
     env:
+      YUDI_GRAPHICS: ${{ inputs.graphics || 'legacy' }}
       FKI_REVISION: 82bdfaa2874b02ff07b61e857a7db7f73cc58c2d
       CLANG_REVISION: 6e3223f76384455acde43affde3df0ea9df66c0d
     steps:

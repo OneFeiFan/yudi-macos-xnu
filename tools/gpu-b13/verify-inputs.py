@@ -62,6 +62,10 @@ def verify_source():
     if required - listed:
         raise ValueError(f"Unlisted B13 inputs: {sorted(required - listed)}")
 
+    # The archived B13 header had a second, host-only DMA16 argument.
+    # Pin the current shared header in the overlay without rewriting the record.
+    header = "source/xnulinux/gpu/xnu-m2v-remote/xnu-map.h"
+    manifest["guest_input_sha256"][header] = overlay[header][1]
     # Keep the original B13 record intact. The current guest elides repeated state.
     plugin_path = next(k for k in manifest["guest_input_sha256"] if k.endswith("/XnuCpuMetalPlugin.mm"))
     manifest["guest_input_sha256"][plugin_path] = overlay[normpath(plugin_path)][1]

@@ -63,7 +63,15 @@
 
 static unsigned int budget_mib = 1568;
 static unsigned int scanout_budget_mib = 32;
+/* B13 uses dma_heap/system for both data and control. Only the display
+ * bridge and XNU's borrowed page export need this module. Keep the legacy
+ * build for existing kits that still use the general allocation ioctl. */
+#ifdef YUDI_SCANOUT_ONLY
+MODULE_INFO(yudi_profile, "b13");
+static const unsigned int recycle_mib;
+#else
 static unsigned int recycle_mib = 16;
+#endif
 static bool normal_group_retry;
 static bool normal_reclaim_burst;
 static bool normal_group_wait;
@@ -71,6 +79,7 @@ module_param(budget_mib, uint, 0444);
 MODULE_PARM_DESC(budget_mib, "Total active DMA-BUF budget shared by all classes (MiB)");
 module_param(scanout_budget_mib, uint, 0444);
 MODULE_PARM_DESC(scanout_budget_mib, "Logical floor protected for scanout within the shared budget (MiB)");
+#ifndef YUDI_SCANOUT_ONLY
 module_param(recycle_mib, uint, 0444);
 MODULE_PARM_DESC(recycle_mib, "Maximum shared, reclaimable idle page-group cache (MiB)");
 module_param(normal_group_retry, bool, 0644);
@@ -79,6 +88,8 @@ module_param(normal_reclaim_burst, bool, 0644);
 MODULE_PARM_DESC(normal_reclaim_burst, "Allow a short reclaim burst for normal and video buffers at least 4 MiB");
 module_param(normal_group_wait, bool, 0644);
 MODULE_PARM_DESC(normal_group_wait, "Let normal buffers from 1 to 8 MiB wait briefly for page groups");
+
+#endif
 
 static atomic64_t yudi_pressure_epoch;
 static DEFINE_SPINLOCK(yudi_pressure_lock);
@@ -1418,6 +1429,8 @@ static long yudi_allocate_ioctl(unsigned int cmd, unsigned long arg, bool fast)
 	size_t size;
 	int fd;
 
+	if (IS_ENABLED(YUDI_SCANOUT_ONLY) && (fast || cmd != YUDI_DMA16_IOCTL_SCANOUT_ALLOC))
+		return -ENOTTY;
 	if (cmd != DMA_HEAP_IOCTL_ALLOC && (fast || cmd != YUDI_DMA16_IOCTL_SCANOUT_ALLOC))
 		return -ENOTTY;
 	if (copy_from_user(&request, user, sizeof(request)))
@@ -1509,6 +1522,8 @@ static int __init yudi_init(void)
 	    scanout_budget_mib > MAX_SCANOUT_FLOOR_MIB || scanout_budget_mib > budget_mib ||
 	    recycle_mib > MAX_IDLE_CACHE_MIB || recycle_mib > budget_mib)
 		return -EINVAL;
+	if (IS_ENABLED(YUDI_SCANOUT_ONLY))
+		return misc_register(&yudi_device);
 	if (recycle_mib) {
 		yudi_recycle_cap = (recycle_mib * SZ_1M) / GROUP_BYTES;
 		yudi_recycled_groups = kcalloc(yudi_recycle_cap,
@@ -1541,6 +1556,11 @@ static void __exit yudi_exit(void)
 {
 	struct page *group;
 
+	if (IS_ENABLED(YUDI_SCANOUT_ONLY)) {
+		misc_deregister(&yudi_device);
+		cancel_work_sync(&yudi_pressure_work);
+		return;
+	}
 	if (yudi_fast_registered)
 		misc_deregister(&yudi_fast_device);
 	misc_deregister(&yudi_device);

@@ -1,6 +1,7 @@
 /* Measure one burst of 4K x420 DMA-BUF allocations on the Android host.
  * No mappings, KGSL submissions, guest commands or sysfs writes.
  * Hold the successful allocations until the end, like a decoder queue.
+ * --system checks three simultaneous B13 buffers without opening DMA16.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -20,16 +21,24 @@ static double time_ms(void)
     return ts.tv_sec * 1000.0 + ts.tv_nsec / 1000000.0;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     int queue[SLOTS], count = 0, error = 0;
-    int heap = open("/dev/yudi-dma16", O_RDONLY | O_CLOEXEC);
-    if (heap < 0) {
-        perror("open yudi-dma16");
+    int direct = argc == 2 && !strcmp(argv[1], "--system");
+    if (argc != 1 && !direct) {
+        fprintf(stderr, "usage: %s [--system]\n", argv[0]);
         return 2;
     }
+    const char *path = direct ? "/dev/dma_heap/system" : "/dev/yudi-dma16";
+    const int slots = direct ? 3 : SLOTS;
+    int heap = open(path, O_RDONLY | O_CLOEXEC);
+    if (heap < 0) {
+        perror(path);
+        return 2;
+    }
+    if (direct) printf("heap=%s\n", path);
     double start = time_ms();
-    for (; count < SLOTS; count++) {
+    for (; count < slots; count++) {
         struct dma_heap_allocation_data req = {
             .len = VIDEO_BYTES, .fd_flags = O_RDWR | O_CLOEXEC
         };
@@ -47,8 +56,9 @@ int main(void)
         if (close(queue[i]) < 0 && !error)
             error = errno;
     }
-    close(heap);
+    if (close(heap) < 0 && !error)
+        error = errno;
     printf("slots=%d requested=%d bytes_each=%d allocation_ms=%.3f error=%s\n",
-           count, SLOTS, VIDEO_BYTES, end - start, error ? strerror(error) : "none");
+           count, slots, VIDEO_BYTES, end - start, error ? strerror(error) : "none");
     return error ? 1 : 0;
 }

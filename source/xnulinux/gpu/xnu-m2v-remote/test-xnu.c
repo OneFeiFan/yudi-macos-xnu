@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Linux-only IOKit / DMA16 stand-in. XR_MODEL_FD stands for the test kernel.
+// Linux-only IOKit / DMA heap stand-in. XR_MODEL_FD stands for the test kernel.
 // In ring mode it is the only socket. Never link it into a device build.
 #define _GNU_SOURCE
 #ifndef XR_MAP_TEST
@@ -90,7 +90,7 @@ static void *model(void *arg) {
 }
 struct xr_maps *xr_test_start(void) {
     if (channel() < 0) return NULL;
-    struct xr_maps *s = xr_maps_open(TEST_OWNER, 0, -1, 1);
+    struct xr_maps *s = xr_maps_open(TEST_OWNER, 0, 1);
     pthread_t t;
     if (!s || pthread_create(&t, NULL, model, s)) { xr_maps_close(s); return NULL; }
     pthread_detach(t);

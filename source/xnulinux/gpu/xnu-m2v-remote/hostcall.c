@@ -121,7 +121,7 @@ static void *hold_mappings(void *opaque) {
 }
 
 // A renderer inherits just the ring and its private grant socket at 3 and
-// 4. In particular no other client's DMA16 or FKI descriptor can leak in.
+// 4. In particular no other client's DMA-BUF or FKI descriptor can leak in.
 static int renderer_main(char **args) {
     if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != strtol(args[0], NULL, 10)) return 2;
     if (lseek(3, 0, SEEK_END) != XR_RING_BYTES || fcntl(4, F_SETFD, FD_CLOEXEC)) return 2;
@@ -181,7 +181,7 @@ static int start_renderer(struct session *s, char **argv) {
     return 0;
 }
 
-static int dispatch(int hc, int heap, int system_heap, struct frame *msg, ssize_t size, struct session **which) {
+static int dispatch(int hc, int system_heap, struct frame *msg, ssize_t size, struct session **which) {
     struct xnudrm_hdr *h = &msg->h;
     if (size != HEADER || h->magic != XNUDRM_MAGIC || h->status || h->pad || h->payload_len)
         return -EINVAL;
@@ -199,7 +199,7 @@ static int dispatch(int hc, int heap, int system_heap, struct frame *msg, ssize_
         if (!s) return -ENOMEM;
         s->grants = -1;
         s->owner = ++last_owner;
-        s->maps = xr_maps_open(s->owner, heap, system_heap, hc);
+        s->maps = xr_maps_open(s->owner, system_heap, hc);
         if (!s->maps) { free(s); return -ENOMEM; }
         atomic_init(&s->refs, 1);
         pthread_mutex_lock(&retire_lock);
@@ -230,13 +230,11 @@ int main(int argc, char **argv) {
     struct frame *msg = calloc(1, sizeof *msg);
     if (!msg) return 2;
 #ifdef XR_MAP_TEST
-    int hc = xr_test_channel(), heap = hc, system_heap = 0;
+    int hc = xr_test_channel(), system_heap = 0;
     signal(SIGPIPE, SIG_IGN);
 #else
-    int heap = open("/dev/yudi-dma16", O_RDONLY | O_CLOEXEC);
-    if (heap < 0) { perror("yudi-dma16"); return 2; }
     int system_heap = open("/dev/dma_heap/system", O_RDONLY | O_CLOEXEC);
-    if (system_heap < 0) perror("system heap unavailable, using DMA16 groups");
+    if (system_heap < 0) { perror("dma_heap/system"); return 2; }
     int hc = open("/dev/xnu-hostcall", O_RDWR | O_CLOEXEC);
 #endif
     if (hc < 0) { perror("hostcall"); return 2; }
@@ -255,7 +253,7 @@ int main(int argc, char **argv) {
         if (n < HEADER) memset(h, 0, sizeof *h);
         bool control = h->op == XNUDRM_MAP && h->arg0 == XR_RING_MAP;
         struct session *s = NULL;
-        int rc = dispatch(hc, heap, system_heap, msg, n, &s);
+        int rc = dispatch(hc, system_heap, msg, n, &s);
         h->magic = XNUDRM_MAGIC;
         h->status = rc;
         if (rc) h->payload_len = 0;
@@ -278,9 +276,9 @@ int main(int argc, char **argv) {
                     alias = true; break;
                 }
             }
-            fprintf(stderr, "m2v_map client=%u token=%lu bytes=%lu heap=%s ranges=%zu alias=%d role=%s\n",
+            fprintf(stderr, "m2v_map client=%u token=%lu bytes=%lu heap=system ranges=%zu alias=%d role=%s\n",
                     h->client, (unsigned long)h->arg0, (unsigned long)h->arg1,
-                    system_heap >= 0 ? "system" : "dma16", nr, alias, control ? "control" : "data");
+                    nr, alias, control ? "control" : "data");
         }
         if (err == ESTALE) {
             // No XNU slot took ownership of an expired reply.
@@ -317,7 +315,7 @@ int main(int argc, char **argv) {
     // not recycle physical pages while XNU may still hold their mappings.
     if (active) {
         for (struct session *s = active; s; s = s->next) stop_session(s);
-        fprintf(stderr, "hostcall lost before CLOSE, retaining DMA16 mappings until guest teardown\n");
+        fprintf(stderr, "hostcall lost before CLOSE, retaining DMA-BUF mappings until guest teardown\n");
         for (;;) pause();
     }
 #else

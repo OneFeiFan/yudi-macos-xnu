@@ -42,7 +42,7 @@ struct backing {
 };
 struct xr_maps {
     uint32_t owner;
-    int heap, system_heap, hc;
+    int system_heap, hc;
     pthread_mutex_t lock;
     struct backing *head;
 #ifdef XR_RING
@@ -71,12 +71,11 @@ static int translate(int hc, const struct backing *b, uint64_t *frames) {
 }
 #endif
 
-struct xr_maps *xr_maps_open(uint32_t owner, int dma16, int system_heap, int hostcall) {
-    if (!owner || dma16 < 0 || hostcall < 0) return NULL;
+struct xr_maps *xr_maps_open(uint32_t owner, int system_heap, int hostcall) {
+    if (!owner || system_heap < 0 || hostcall < 0) return NULL;
     struct xr_maps *s = calloc(1, sizeof *s);
     if (!s || pthread_mutex_init(&s->lock, NULL)) { free(s); return NULL; }
     s->owner = owner;
-    s->heap = dma16;
     s->system_heap = system_heap;
     s->hc = hostcall;
     return s;
@@ -126,10 +125,9 @@ void xr_maps_close(struct xr_maps *s) {
 }
 
 // Return physical runs in buffer order. XnuDrm builds aliases only for
-// runs that cannot be mapped directly as guest pages. Verify the stronger
-// alignment guarantee separately for sessions using DMA16.
+// runs that cannot be mapped directly as guest pages.
 static int ranges_for(struct xr_maps *s, struct backing *b, struct xnudrm_range *out,
-                      size_t capacity, bool system) {
+                      size_t capacity) {
     size_t count = b->size / HOST_PAGE;
     uint64_t *frames = calloc(count, sizeof *frames);
     if (!frames) return -ENOMEM;
@@ -142,10 +140,6 @@ static int ranges_for(struct xr_maps *s, struct backing *b, struct xnudrm_range 
     for (size_t i = 0; !status && i < count; ++i) {
         uint64_t pa = frames[i];
         if (!pa || pa >= (UINT64_C(1) << 44) || (pa & (HOST_PAGE - 1))) {
-            status = -EINVAL; break;
-        }
-        if (!system && ((i % (XR_MAP_PAGE / HOST_PAGE)) ?
-                         pa != frames[i-1] + HOST_PAGE : (pa & (XR_MAP_PAGE - 1)) != 0)) {
             status = -EINVAL; break;
         }
         if (n && out[n-1].pa + out[n-1].len == pa) {
@@ -178,7 +172,6 @@ static int new_map(struct xr_maps *s, struct xnudrm_hdr *h, struct xnudrm_range 
     if (!b) return -ENOMEM;
     // OPEN negotiated 16 KiB aliases before passing a system heap. The
     // CPU-only control ring uses the same ordered pages as a data slot.
-    bool system = s->system_heap >= 0;
 #ifdef XR_RING
     b->ordinary = h->arg0 == XR_ALLOCATE_MAP;
     if (window) {
@@ -192,7 +185,7 @@ static int new_map(struct xr_maps *s, struct xnudrm_hdr *h, struct xnudrm_range 
     }
     else
 #endif
-        b->fd = allocate(system ? s->system_heap : s->heap, size);
+        b->fd = allocate(s->system_heap, size);
     if (b->fd < 0) { int err = b->fd; free(b); return err; }
     b->va = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, b->fd, 0);
     if (b->va == MAP_FAILED) { int err = errno; close(b->fd); free(b); return -err; }
@@ -201,7 +194,7 @@ static int new_map(struct xr_maps *s, struct xnudrm_hdr *h, struct xnudrm_range 
 #ifdef XR_RING
     if (window) xr_clear_padding(b->va, size, &key);
 #endif
-    int n = ranges_for(s, b, out, capacity, system);
+    int n = ranges_for(s, b, out, capacity);
     if (n <= 0) { put(b); return n ? n : -EINVAL; }
 
     // Never reuse a token in this process. The low word stays zero, so
