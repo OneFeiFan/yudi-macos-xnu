@@ -1,6 +1,6 @@
 # 在 yudi 上验证 Freedreno 和系统 OpenGL
 
-**直连最小用例和系统 CGL 兼容模式的硬件绘制均已通过。** 两条路径不同，完整的桌面 GL 兼容性仍在验证。 这是独立实验，不随 B13 的桌面安装包默认启用。
+**直连最小用例和系统 CGL 兼容模式的硬件绘制均已通过。** 两条路径不同，完整的桌面 GL 兼容性仍在验证。这是独立实验，不随 B13 的桌面安装包默认启用。
 
 | 入口 | 12 月 20 日的实机结果 |
 | --- | --- |
@@ -104,6 +104,33 @@ GLMARK2_PREVIEW_LEFT=1 ./run-glmark2.sh window -b build:use-vbo=true:duration=25
 单独验证可见窗口时可在构建机执行 `bash "$s/build-visual.sh" "$w/glmark-build"`，将 `cgl-visual` 传至测试访客，按普通桌面用户运行 `./cgl-visual --apple-metal`。程序绘制 640 × 480 的彩色旋转图案，最长 50 秒，逐帧读回并主动间隔 16 毫秒。这项检查只验证窗口显示，不计入 glmark2 分数。
 
 记录退出码时先单独换行打印标记，再输出日志末尾。不得仅靠有无总分判定成功，逐场检查素材错误、初始化失败、场景数、实际画面和 KGSL 完成情况。任何渲染进程异常退出都应锁存并停载。
+
+## macOS 窗口应用
+
+完成 `build-glmark2.sh` 后，在同一构建目录执行以下命令。输出为 `glmark2-app.tar.gz`，与命令行套件分开。程序直接在同一进程运行上游 glmark2，不需要浏览器。当前只适用于实验版访客，未做 macOS 公证。
+
+```bash
+bash "$s/build-app.sh" "$w/glmark-build"
+```
+
+将归档传到测试访客后，在普通桌面用户的终端进入文件所在目录。先确认没有同名应用。脚本不会替换已有安装。
+
+```bash
+(
+  set -eu
+  mkdir -p "$HOME/Applications"
+  dest="$HOME/Applications/glmark2.app"
+  test ! -e "$dest" && test ! -L "$dest" || exit 2
+  tar -xzf glmark2-app.tar.gz -C "$HOME/Applications"
+  "$dest/Contents/MacOS/glmark2" --check-kit
+  open "$dest"
+)
+```
+
+- **动画演示** 使用上游 `build:use-vbo=true`，运行 25 秒。**单项**从上游 `DefaultBenchmarks` 选择对应参数。**完整测试** 传入上游默认负载，共 33 项，约 6 分钟。右侧有安卓性能面板时保留默认的窗口位置即可。
+- 每轮在 `~/Library/Logs/yudi-glmark2/` 下建立独立目录。`run.log` 和 `results.xml` 是原始输出。正常返回后生成 `scenes.tsv` 与 `summary.txt`。单项只显示帧率和帧时间。窗口读回会计入这些数字。
+- 不用原始日志里的分数判断是否通过。提前退出、初始化失败、结果不全或无可用硬件标识的运行不计总分。完整测试结束后还须观察者确认画面。看见黑屏、缺图或闪烁时按 Esc 结束，保留现场。这些检查无法替代 KGSL、实际像素与桌面稳定性验收。
+- 12 月 20 日实机上，独立窗口版的马模型显示了 594 帧，耗时 25 秒，场景报告 24 FPS，平均 42.121 ms。该次 1,783 次 KGSL 提交均完成。此前的离屏素材权限错误和窗口深度模板接口缺失已经修正。纹理场景曾出现黑屏，整套成绩仍待验收。
 
 ## 同芯片项目中可以复用的部分
 

@@ -128,7 +128,7 @@ static void *xcmGLForM2V(void *llvm, void *ctx, void *module, uint8_t stage, Xcm
         dispose(module);
         return nullptr;
     }
-    if (!xcmGLReflectBuffers(text,stage,reflection)) {
+    if (!xcmGLReflectResources(text,stage,reflection)) {
         if (xcmTraceOn()) fprintf(stderr,"XCM GL unsupported resource reflection stage=%u\n",stage);
         dispose(module);
         return nullptr;

@@ -40,6 +40,11 @@
 static NSWindow *panel;
 static GLMarkPreview *preview;
 static int width, height;
+#ifdef GLMARK2_CGL_APP
+static bool endedEarly;
+bool previewEndedEarly() { return endedEarly; }
+void previewHide() { [panel orderOut:nil]; }
+#endif
 
 bool previewPump() {
     @autoreleasepool {
@@ -48,12 +53,18 @@ bool previewPump() {
                 untilDate:NSDate.distantPast inMode:NSDefaultRunLoopMode dequeue:YES];
             if (!e) break;
             if (e.type == NSEventTypeKeyDown && e.keyCode == 53) {
+#ifdef GLMARK2_CGL_APP
+                endedEarly=true;
+#endif
                 [panel close];
                 return false;
             }
             [NSApp sendEvent:e];
         }
         [NSApp updateWindows];
+#ifdef GLMARK2_CGL_APP
+        if (!panel.visible && !panel.miniaturized) endedEarly=true;
+#endif
         return panel.visible || panel.miniaturized;
     }
 }
@@ -61,9 +72,11 @@ bool previewPump() {
 bool previewOpen(int w, int h) {
     @autoreleasepool {
         if (panel) return w==width && h==height;
+#ifndef GLMARK2_CGL_APP
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         [NSApp finishLaunching];
+#endif
         NSScreen *screen = NSScreen.mainScreen;
         if (!screen) return false;
         NSRect work = screen.visibleFrame;
