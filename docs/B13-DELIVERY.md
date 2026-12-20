@@ -80,7 +80,7 @@ bash "$ctl/full.sh" setup
 bash "$ctl/full.sh" load
 ~~~
 
-`arm` 绑定已加载的宿主、桥和模块，检查首故障、跟踪及像素采集。`setup` 核对 WindowServer 使用的插件及窗口位置。`load` 执行 Safari 150 × 240 秒、多窗口、首段 4K、动态锁屏、静置和唤醒。看到密码框后执行 `unlock-start`。提交解锁前执行 `unlock-submit`，由操作者在设备上解锁。回到原 Safari 窗口再执行 `unlock-done`。三个动作都使用 `bash "$ctl/full.sh" 动作名`。
+`arm` 绑定已加载的宿主、桥和模块，检查首故障、跟踪及像素采集。`setup` 核对 WindowServer 使用的插件及窗口位置。`load` 执行 Safari 150 × 240 秒、多窗口、首段 4K、动态锁屏、静置和唤醒。看到密码框后执行 `unlock-start`。准备解锁时执行 `unlock-submit`。脚本会轻按 Shift 再唤醒一次，最多等约 6 秒。等到 `UNLOCK_FRAME_READY` 且密码框可见后，操作者立即在设备上解锁。静置时的重复上屏不算新帧。没有新帧时保留 `unlock-wake.log`，检查唤醒阶段，不记作密码提交失败。回到原 Safari 窗口再执行 `unlock-done`。三个动作都使用 `bash "$ctl/full.sh" 动作名`。
 
 ~~~bash
 bash "$ctl/full.sh" after

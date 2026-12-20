@@ -128,6 +128,12 @@ static int renderer_main(char **args) {
     struct xr_ring *r = mmap(NULL, XR_RING_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, 3, 0);
     close(3);
     if (r == MAP_FAILED || r->magic != XR_RING_MAGIC || !r->token) return 2;
+#ifdef XR_FDGL_PROBE
+    // Test build only. A fresh owner can select one offscreen GL session.
+    // A normal v4 OPEN remains untouched, including its first command.
+    extern bool xr_fdgl_try(struct xr_ring *);
+    if (xr_fdgl_try(r)) return 0;
+#endif
     xr_render(r, 4, args + 1);
     return 0;
 }

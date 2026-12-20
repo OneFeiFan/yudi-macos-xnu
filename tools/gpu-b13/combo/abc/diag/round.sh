@@ -9,6 +9,9 @@ s=@DISK@.yudi
 b=$s/visible-ab/@SESSION@
 test "$(id -u)" = 0 && test "$(getprop ro.product.device)" = yudi || exit 91
 (cd "$q" && sha256sum -c manifest >/dev/null)
+wake_lock() {
+    printf '\001\000\052\000\001\000\000\000\000\000\000\000\000\000\000\000\001\000\052\000\000\000\000\000\000\000\000\000\000\000\000\000' >> "$s/input"; sleep .16
+}
 case "$1" in
 arm)
 sh "$q/setup.sh" bind
@@ -119,7 +122,7 @@ sleep 33
 stamp idle
 tail -3 "$o/guest-events.log"|cut -c1-205
 sh "$q/setup.sh" phase lock-wake active
-printf '\001\000\052\000\001\000\000\000\000\000\000\000\000\000\000\000\001\000\052\000\000\000\000\000\000\000\000\000\000\000\000\000' >> "$s/input"; sleep .16
+wake_lock
 sleep 2; stamp wake
 sleep 3; stamp wake2
 sh "$q/setup.sh" phase lock-idle idle
@@ -133,17 +136,45 @@ grep -q '^lock-idle idle' "$o/phase"
 sh "$q/setup.sh" phase unlock-wait idle
 tail -1 "$b.frames.csv" >"$t/unlock-before.csv"
 cut -d' ' -f1 /proc/uptime >"$t/unlock.time"
-echo 'Operator login only. Run unlock-done after Safari is back in front.'
+echo 'Run unlock-submit immediately before operator login. Wait for UNLOCK_FRAME_READY.'
 ;;
 unlock-submit)
 ( . "$q/session.sh"; preflight )
 test -s "$t/unlock.time" && test ! -e "$t/unlocked.png" || exit 95
 grep -q '^unlock-wait idle' "$o/phase"
-tail -n 20 "$b.bridge.log" | awk '/^source=shared .*host_uploads=0 /{for(i=1;i<=NF;i++)if($i~/^presented=/)p=substr($i,11)}END{if(p+0<=0)exit 95;print p}' >"$t/unlock-presented"
+# The lock animation may have idled again during the operator wait. Do not
+# count bridge repeats or a stale shared line as evidence of a successful wake.
+presented() {
+    tail -n 20 "$b.bridge.log" | awk '
+        /^source=/ {
+            p=0
+            if ($1=="source=shared" && / host_uploads=0 /)
+                for(i=1;i<=NF;i++) if($i~/^presented=[0-9]+$/) p=substr($i,11)
+        }
+        END {if(p+0<=0)exit 95; print p}'
+}
+before=$(presented)
+sh "$q/setup.sh" phase unlock-wake idle
+echo "wake $(cut -d' ' -f1 /proc/uptime) presented=$before" >>"$t/unlock-wake.log"
+wake_lock
+for n in $(seq 1 24); do
+    test ! -e "$o/incident" && test ! -e "$o/guest-fault" && test ! -e "$o/finished" || exit 42
+    after=$(presented)
+    test "$after" -ge "$before" || exit 95
+    if test "$after" -gt "$before";then break;fi
+    sleep .25
+done
+if test "$after" -le "$before";then
+    echo "No new shared frame after wake. Do not enter credentials." | tee -a "$t/unlock-wake.log"
+    exit 95
+fi
+echo "ready $(cut -d' ' -f1 /proc/uptime) presented=$after" >>"$t/unlock-wake.log"
+echo "$after" >"$t/unlock-presented"
 tail -1 "$b.frames.csv" >"$t/unlock-before.csv"
 cut -d' ' -f1 /proc/uptime >"$t/unlock-submit.time"
 sh "$q/setup.sh" phase unlock active
 nohup setsid sh "$q/unlock-watch.sh" </dev/null >"$t/unlock-watch.log" 2>&1 & echo $! >"$t/unlock-watch.pid"
+echo "UNLOCK_FRAME_READY presented=$before->$after"
 ;;
 unlock-done)
 ( . "$q/session.sh"; preflight )

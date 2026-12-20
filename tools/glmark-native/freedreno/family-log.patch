@@ -1,0 +1,28 @@
+--- a/source/xnulinux/gpu/xnu-cpu-metal/src/xnu-cpu-metal-bundle/XnuCpuMetalPlugin.mm
++++ b/source/xnulinux/gpu/xnu-cpu-metal/src/xnu-cpu-metal-bundle/XnuCpuMetalPlugin.mm
+@@ -4540,5 +4540,5 @@
+ }
+ static BOOL xcmDev_supportsFeatureSet(id, SEL, NSUInteger) { return YES; }
+-static BOOL xcmDev_supportsFamily(id, SEL, MTLGPUFamily family) {
++static BOOL xcmBaseSupportsFamily(id, SEL, MTLGPUFamily family) {
+     if (gXm2vDevice && xm2v_device_supports_family(gXm2vDevice, (int64_t)family)) return YES;
+     // Report Apple1/Apple2, Mac1/Mac2, Common1..3 so QuartzCore enables framebuffer fetch (programmable blending)
+@@ -4552,3 +4552,18 @@
+             return NO;
+     }
++}
++// Diagnostic build only. Preserve every answer including the legacy fallbacks.
++static BOOL xcmDev_supportsFamily(id self, SEL sel, MTLGPUFamily family) {
++    BOOL answer = xcmBaseSupportsFamily(self, sel, family);
++    if (getenv("YUDI_CGL_CAP_LOG")) {
++        Dl_info info = {};
++        const char *caller = "unknown";
++        if (dladdr(__builtin_return_address(0), &info) && info.dli_fname) {
++            const char *base = strrchr(info.dli_fname, '/');
++            caller = base ? base + 1 : info.dli_fname;
++        }
++        fprintf(stderr, "YUDI_CGL_FAMILY pid=%d caller=%s family=%lld answer=%d\n",
++                getpid(), caller, (long long)family, (int)answer);
++    }
++    return answer;
+ }
