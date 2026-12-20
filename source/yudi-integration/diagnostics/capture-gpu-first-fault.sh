@@ -279,6 +279,17 @@ poll_logs() {
     fi
 }
 
+live_present_count() {
+    tail -n 20 "$session.bridge.log" | awk '
+        /^source=/ {
+            for (i = 1; i <= NF; i++) if ($i ~ /^presented=[0-9]+$/) {
+                value = $i
+                sub(/^presented=/, "", value)
+            }
+        }
+        END { print value }'
+}
+
 baseline=$(cat "$faultcount")
 bridge_meta=$(log_stat "$session.bridge.log")
 bridge_cursor=${bridge_meta##*:}
@@ -341,7 +352,7 @@ while :; do
     serial=$(printf '%s\n' "$frame" | cut -d , -f 2)
     # CSV is stdio-buffered. Only a valid increasing live present count
     # is additional progress; missing records do not reset the stall timer.
-    presented=$(tail -n 20 "$session.bridge.log" | awk '/^source=/ { for(i=1;i<=NF;i++) if($i ~ /^presented=[0-9]+$/) {value=$i; sub(/^presented=/,"",value)} } END {print value}')
+    presented=$(live_present_count)
     counter_regressed=0
     if [ -n "$presented" ]; then
         if [ -n "$last_presented" ] && [ "$presented" -lt "$last_presented" ]; then
@@ -393,7 +404,25 @@ while :; do
     elif [ "$ending" -eq 1 ]; then
         break
     elif [ "${phase##* }" = active ] && [ "$((tick - last_progress))" -ge 800 ]; then
-        reason=presentation_stalled
+        # Scanning logs can outlive the active phase. Recheck only a
+        # candidate stall, then resample immediately if its evidence is stale.
+        fresh_presented=$(live_present_count)
+        new_frame=$(tail -n 1 "$session.frames.csv" | awk -F, -v prev="$serial" '
+            NF == 5 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $2 + 0 > prev + 0 { print $2 }')
+        now=$(whole_uptime)
+        IFS= read -r fresh_phase < "$out/phase"
+        if [ -n "$fresh_presented" ] && [ -n "$last_presented" ] &&
+           [ "$fresh_presented" -lt "$last_presented" ]; then
+            reason=presentation_counter_regressed
+        elif [ -f "$out/guest-fault" ]; then
+            reason=guest_reported_fault
+        elif [ -f "$out/stop" ] || [ "$now" -ge "$deadline" ] ||
+             [ "$fresh_phase" != "$phase" ] || [ -n "$new_frame" ] ||
+             { [ -n "$fresh_presented" ] && [ "$fresh_presented" != "$last_presented" ]; }; then
+            continue
+        else
+            reason=presentation_stalled
+        fi
     elif [ "$(cat "$trace/tracing_on")" -ne 1 ]; then
         reason=unexpected_trace_stop
     fi

@@ -16,6 +16,16 @@
 <div><small>小米平板 6 Max 14</small><h1>运行环境更新</h1>
 <p id="local">正在读取当前版本</p></div>
 </section>
+<section id="device" class="results" hidden>
+<div class="device-head"><h2>设备状态</h2><button id="inspect">刷新状态</button></div>
+<dl aria-live="polite">
+<dt>macOS 显示</dt><dd id="display">—</dd>
+<dt>虚拟网卡</dt><dd id="traffic">—</dd>
+<dt>平板电量</dt><dd id="charge">—</dd>
+<dt>安卓可用内存</dt><dd id="ram">—</dd>
+</dl>
+<small id="sample"></small>
+</section>
 <div class="controls"><label><input type="checkbox" id="preview">包含预发布版</label><button id="refresh">检查更新</button></div>
 <section class="results" aria-live="polite"><small>GitHub Releases</small>
 <h2 id="state">尚未检查</h2><p id="desc">仅检查项目运行组件，不升级 macOS 或刷写 Android。</p>

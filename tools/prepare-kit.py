@@ -96,6 +96,25 @@ def inspect_core(root, runtime):
     return revision
 
 
+def stage_network(kit, runtime, policy):
+    """No networking by default. Keep auto in the release so the NIC can follow Android."""
+    if policy:
+        if policy == 'auto':
+            dns = 'auto'
+            if 'YUDI_AUTO_DNS_V1' not in (kit / 'network/runtime.sh').read_text():
+                raise ValueError('Automatic DNS needs a matching network package')
+        else:
+            dns = ipaddress.IPv4Address(policy)
+            if (dns.is_multicast or dns.is_unspecified or dns.is_loopback or dns.is_link_local
+                    or dns.is_reserved or dns in ipaddress.ip_network('192.168.77.0/24')):
+                raise ValueError('Choose a reachable external IPv4 DNS server')
+        network = runtime / 'network'
+        shutil.copytree(kit / 'network', network)
+        (network / 'dns').write_text(str(dns) + '\n')
+        for name in ('xnu-net', 'ld-linux-aarch64.so.1', 'runtime.sh'):
+            (network / name).chmod(0o700)
+
+
 def prepare(args):
     base = Path(__file__).resolve().parent
     kit = args.kit.resolve()
@@ -172,16 +191,7 @@ def prepare(args):
                 shutil.copyfile(src / name, runtime / sub / name)
         (runtime/'INSTALLER-REVISION').write_text(versions['installer'] + '\n')
         (runtime/'MACOS-BUILD').write_text('26B123\n')
-        if args.network_dns:
-            dns = ipaddress.IPv4Address(args.network_dns)
-            if (dns.is_multicast or dns.is_unspecified or dns.is_loopback or dns.is_link_local
-                    or dns.is_reserved or dns in ipaddress.ip_network('192.168.77.0/24')):
-                raise ValueError('Choose a reachable external IPv4 DNS server')
-            network = runtime / 'network'
-            shutil.copytree(kit / 'network', network)
-            (network / 'dns').write_text(str(dns) + '\n')
-            for name in ('xnu-net', 'ld-linux-aarch64.so.1', 'runtime.sh'):
-                (network / name).chmod(0o700)
+        stage_network(kit, runtime, args.network_dns)
         paired = runtime_files(runtime, json.loads((runtime/'guest/MANIFEST.json').read_text()), rev)
         manifest = dict(kc=dict(kc_sha256=info['result_sha256']), graphics_source=rev,
                         android_module_sha256={f.name: sha(f) for f in modules.glob('*.ko')},
@@ -222,7 +232,7 @@ if __name__ == '__main__':
     p.add_argument('--root-uuid')
     p.add_argument('--boot-uuid')
     p.add_argument('--preboot-uuid')
-    p.add_argument('--network-dns', help='Enable opt-in xnu0 networking using this IPv4 resolver')
+    p.add_argument('--network-dns', help='Enable xnu0 with Android DNS at launch (auto) or a fixed IPv4 resolver')
     p.add_argument('--consumer', default='com.anland.consumer')
     try:
         prepare(p.parse_args())

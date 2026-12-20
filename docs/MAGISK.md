@@ -33,6 +33,15 @@
 
 请保留旧运行目录、工作盘和对应的 keystore。`restore` 只恢复启动选择。需要撤销运行组件升级时用 [`rollback`](UPGRADE.md#4-出现问题时回退)。
 
+## 查看设备状态
+
+在支持 WebUI 的 KernelSU 管理器中打开本模块，点 **刷新状态** 即可查看最近一帧、虚拟网卡收发总量、平板电量和安卓可用内存。只在打开页面或点击刷新时读取本机信息，不上传数据。
+
+- **内核已加载** 表示 XNU 已加载，尚不能确定桌面是否可用。
+- **等待首帧** 表示匹配到本次启动的显示桥，还没有可读的帧记录。
+- **共享单拷贝** 只描述最近写入日志的那一帧。画面静止时帧号可以不变。仍需在平板上确认实际画面。
+- 虚拟网卡已启用只表示链路已打开。外网访问取决于[访客联网配置](DEVICE-KIT.md)和安卓网络。
+
 ## 检查更新
 
 支持 [WebUI](https://kernelsu.org/guide/module-webui.html) 的 KernelSU 管理器可打开 **Yudi macOS Launcher → WebUI → 检查更新**，按需勾选预发布版。此入口只查询 [GitHub Releases](https://github.com/OneFeiFan/yudi-macos-xnu/releases)，没有发布记录时可从 [Actions](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/install-kit.yml) 获取安装包。下载和升级在电脑上完成。

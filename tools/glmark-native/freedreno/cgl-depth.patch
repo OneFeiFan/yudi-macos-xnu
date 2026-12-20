@@ -1,0 +1,14 @@
+--- a/src/scene-shadow.cpp
++++ b/src/scene-shadow.cpp
+@@ -120,3 +120,9 @@
+                                        tex_, 0);
++#if GLMARK2_USE_CGL
++    // Desktop EXT FBOs retain color read/write targets even with only a depth attachment.
++    glDrawBuffer(GL_NONE);
++    glReadBuffer(GL_NONE);
++#endif
+     unsigned int status = GLExtensions::CheckFramebufferStatus(GL_FRAMEBUFFER);
++    GLExtensions::BindFramebuffer(GL_FRAMEBUFFER, canvas_fbo_);
+     if (status != GL_FRAMEBUFFER_COMPLETE) {
+@@ -126 +131,0 @@
+-    GLExtensions::BindFramebuffer(GL_FRAMEBUFFER, canvas_fbo_);

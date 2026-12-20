@@ -14,7 +14,8 @@ REQUIRED = ('kgsl_issueibcmds adreno_cmdbatch_submitted adreno_cmdbatch_retired 
 
 
 class CaptureSession(unittest.TestCase):
-    def collect(self, steps, *, kernel='', host='', custom=True, active=False, trace_kb=None):
+    def collect(self, steps, *, kernel='', host='', custom=True, active=False, trace_kb=None,
+                during_poll=''):
         # Drive the real state machine. Replace external Android resources and
         # wall-clock sleeps only in a disposable copy, never in the collector.
         directory = tempfile.TemporaryDirectory()
@@ -55,6 +56,14 @@ class CaptureSession(unittest.TestCase):
             hook += f'{n}) {actions} ;;\n'
         hook += '*) touch "$out/stop" ;;\nesac'
         code = code.replace('    sleep 1\n', hook + '\n').replace('    sleep 2\n', '')
+        if during_poll:
+            # A one-shot update after the first active sample has aged to the
+            # stall boundary, between the frame read and the fault decision.
+            anchor = '    poll_logs\n'
+            self.assertEqual(code.count(anchor), 1)
+            code = code.replace(anchor, anchor +
+                                '    if [ "$step" = 1 ] && [ -z "${updated:-}" ]; then\n'
+                                f'        updated=1; {during_poll}\n    fi\n')
         if active:
             code = code.replace('idle idle', 'visible active')
         script = root / 'collector.sh'
@@ -149,6 +158,44 @@ class CaptureSession(unittest.TestCase):
         self.assertEqual((out / 'incident').read_text(), '108.99 presentation_stalled\n')
         idle = self.collect(['echo 110.09 > "$root/uptime"'])
         self.assertFalse((idle / 'incident').exists())
+
+    def test_stall_rechecks_phase_progress_and_stop(self):
+        for update, next_sample in [
+                ('echo "desktop idle" > "$out/phase"', 'phase="desktop idle"'),
+                ('echo "11,2,shared,1,0" >> "$session.frames.csv"', 'frame=11,2,shared'),
+                ('echo "source=shared presented=2" >> "$session.bridge.log"', 'visible active'),
+                ('touch "$out/stop"', 'visible active'),
+                ('echo 220.00 > "$root/uptime"', '220.00 phase=')]:
+            with self.subTest(update=update):
+                out = self.collect(['echo 108.99 > "$root/uptime"'], active=True,
+                                   during_poll=update)
+                self.assertFalse((out / 'incident').exists())
+                samples = (out / 'samples.log').read_text().splitlines()
+                self.assertIn('108.99 phase="visible active"', samples[1])
+                self.assertIn(next_sample, samples[2])
+
+    def test_late_frame_starts_a_new_eight_second_interval(self):
+        out = self.collect(['echo 108.99 > "$root/uptime"', 'echo 116.98 > "$root/uptime"',
+                            'echo 116.99 > "$root/uptime"'], active=True,
+                           during_poll='echo "11,2,shared,1,0" >> "$session.frames.csv"')
+        self.assertEqual((out / 'incident').read_text(), '116.99 presentation_stalled\n')
+
+    def test_stall_recheck_does_not_hide_faults_or_accept_bad_progress(self):
+        for update, reason in [
+                ('echo "source=shared presented=0" >> "$session.bridge.log"',
+                 'presentation_counter_regressed'),
+                ('echo "desktop idle" > "$out/phase"; touch "$out/guest-fault"',
+                 'guest_reported_fault'),
+                ('echo "desktop idle" > "$out/phase"; echo "Hits: 1" > "$trace/events/kgsl/adreno_gpu_fault/hist"',
+                 'kgsl_fault'),
+                ('echo "source=shared presented=bad" >> "$session.bridge.log"',
+                 'presentation_stalled'),
+                ('echo "11,2" >> "$session.frames.csv"', 'presentation_stalled'),
+                ('echo "11,0,shared,1,0" >> "$session.frames.csv"', 'presentation_stalled')]:
+            with self.subTest(update=update):
+                out = self.collect(['echo 108.99 > "$root/uptime"'], active=True,
+                                   during_poll=update)
+                self.assertEqual((out / 'incident').read_text(), f'108.99 {reason}\n')
 
     def test_invalid_settings_rejected_before_device_access(self):
         for key, value in [('YUDI_GPU_DIAG_TRACE_KB', '0'), ('YUDI_GPU_DIAG_TRACE_KB', '4096x'),

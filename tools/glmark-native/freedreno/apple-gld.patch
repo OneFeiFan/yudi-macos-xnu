@@ -62,23 +62,46 @@
  }
 +#include "gld-render.inc"
  - (void)setDepthBias:(float)b slopeScale:(float)s clamp:(float)c {
-@@ -4450,2 +4481,3 @@
+@@ -3604,3 +3635,22 @@
+     if (copied && writesIOSurface) [_cmdBuf markDirtyIOSurfaceTexture:target];
+ }
++- (void)copyFromBuffer:(id<MTLBuffer>)src sourceOffset:(NSUInteger)srcOff
++     sourceBytesPerRow:(NSUInteger)bpr sourceBytesPerImage:(NSUInteger)bpi
++            sourceSize:(MTLSize)sz toTexture:(id<MTLTexture>)dst
++      destinationSlice:(NSUInteger)slice destinationLevel:(NSUInteger)level
++     destinationOrigin:(MTLOrigin)origin options:(MTLBlitOption)options {
++    // GLD uses the options overload for staged glTexImage2D uploads.
++    // Only the default layout matches the current M2V buffer-to-texture ABI.
++    if (xcmTraceOn()) fprintf(stderr,"XCM GL upload options=%lu size=%lux%lux%lu row=%lu image=%lu level=%lu\n",
++        (unsigned long)options, (unsigned long)sz.width, (unsigned long)sz.height,
++        (unsigned long)sz.depth, (unsigned long)bpr, (unsigned long)bpi, (unsigned long)level);
++    if (options != MTLBlitOptionNone) {
++        fprintf(stderr,"XCM GL unsupported texture upload options=%lu\n",(unsigned long)options);
++        [_cmdBuf _abandonRenderEncoderWithError:xcmError(MTLCommandBufferErrorDomain,
++            MTLCommandBufferErrorInternal, "Unsupported Metal buffer-to-texture blit options")];
++        return;
++    }
++    [self copyFromBuffer:src sourceOffset:srcOff sourceBytesPerRow:bpr sourceBytesPerImage:bpi
++              sourceSize:sz toTexture:dst destinationSlice:slice destinationLevel:level destinationOrigin:origin];
++}
+ - (void)copyFromTexture:(id<MTLTexture>)src sourceSlice:(NSUInteger)slice sourceLevel:(NSUInteger)level
+@@ -4450,2 +4500,3 @@
      Xm2vQueue *_handle;
 +    BOOL _glQueue, _glMode;
      id _device;
-@@ -4463,2 +4495,6 @@
+@@ -4463,2 +4514,6 @@
  @implementation XcmQueue
 +- (BOOL)isOpenGLQueue { return _glQueue; }
 +- (void)setIsOpenGLQueue:(BOOL)v { _glQueue=v; }
 +- (BOOL)openGLModeEnabled { return _glMode; }
 +- (void)setOpenGLModeEnabled:(BOOL)v { _glMode=v; }
  - (instancetype)initWithHandle:(Xm2vQueue *)h device:(id)dev {
-@@ -4541,3 +4577,3 @@
+@@ -4541,3 +4596,3 @@
  static BOOL xcmDev_supportsFeatureSet(id, SEL, NSUInteger) { return YES; }
 -static BOOL xcmDev_supportsFamily(id, SEL, MTLGPUFamily family) {
 +static BOOL xcmBaseSupportsFamily(id, SEL, MTLGPUFamily family) {
      if (gXm2vDevice && xm2v_device_supports_family(gXm2vDevice, (int64_t)family)) return YES;
-@@ -4553,2 +4589,23 @@
+@@ -4553,2 +4608,23 @@
      }
 +}
 +// B13 lab build. Apple GLD uses the family to select its Metal profile.
@@ -102,11 +125,11 @@
 +    }
 +    return answer;
  }
-@@ -4588,2 +4645,3 @@
+@@ -4588,2 +4664,3 @@
      Xm2vQueue *q = xm2v_queue_new(gXm2vDevice);
 +    if (xcmTraceOn()) fprintf(stderr,"XCM GL queue=%d\n",q!=nullptr);
      return q ? [[XcmQueue alloc] initWithHandle:q device:self] : nil;
-@@ -4592,2 +4650,19 @@
+@@ -4592,2 +4669,19 @@
      return xcmDev_newCommandQueue(self, nullptr);
 +}
 +static id xcmDev_newQueueDesc(id, SEL, id) NS_RETURNS_RETAINED;
@@ -126,31 +149,31 @@
 +    if (xcmTraceOn()) fprintf(stderr,"XCM GL queue descriptor gl=%d created=%d\n",isGL,queue!=nil);
 +    return queue;
  }
-@@ -4600,2 +4675,3 @@
+@@ -4600,2 +4694,3 @@
  static id xcmDev_newBufferBytes(id self, SEL, const void *pointer, NSUInteger length, MTLResourceOptions opts) {
 +    if (xcmTraceOn()) fprintf(stderr,"XCM GL newBufferBytes\n");
      if (!gXm2vDevice || !pointer || length == 0) return nil;
-@@ -4623,2 +4699,3 @@
+@@ -4623,2 +4718,3 @@
  static id xcmDev_newBufferNoCopy(id self, SEL, void *pointer, NSUInteger length, MTLResourceOptions opts, void (^deallocator)(void *, NSUInteger)) {
 +    if (xcmTraceOn()) fprintf(stderr,"XCM GL newBufferNoCopy\n");
      // Match real macOS Metal: NULL pointer or 0 length returns nil without invoking deallocator.
-@@ -4726,2 +4803,3 @@
+@@ -4726,2 +4822,3 @@
  static id xcmDev_newTexture(id self, SEL, MTLTextureDescriptor *desc) {
 +    if (xcmTraceOn()) fprintf(stderr,"XCM GL newTexture\n");
      if (!gXm2vDevice || !desc) return nil;
-@@ -5112,2 +5190,3 @@
+@@ -5112,2 +5209,3 @@
  static id xcmDev_newLibraryWithData(id self, SEL, dispatch_data_t data, NSError **error) {
 +    if (xcmTraceOn()) fprintf(stderr,"XCM GL newLibraryWithData\n");
      if (!gXm2vDevice || !data) {
-@@ -5141,2 +5220,3 @@
+@@ -5141,2 +5239,3 @@
  static id xcmDev_newLibraryWithURL(id self, SEL, NSURL *url, NSError **error) {
 +    if (xcmTraceOn()) fprintf(stderr,"XCM GL newLibraryWithURL\n");
      if (!url) {
-@@ -5210,2 +5290,3 @@
+@@ -5210,2 +5309,3 @@
  static id xcmDev_newLibraryWithSource(id self, SEL, NSString *source, MTLCompileOptions *options, NSError **error) {
 +    if (xcmTraceOn()) fprintf(stderr,"XCM GL newLibraryWithSource\n");
      if (!source) {
-@@ -5383,4 +5464,6 @@
+@@ -5383,4 +5483,6 @@
  }
 +#include "gld-function.inc"
  static id xcmDev_newRenderPSO(id self, SEL, MTLRenderPipelineDescriptor *desc, NSError **error) {
@@ -158,7 +181,7 @@
 +    if (!gXm2vDevice || !desc || !desc.vertexFunction) {
 +        if (xcmTraceOn()) fprintf(stderr,"XCM GLIR invalid descriptor dev=%d desc=%d vs=%d\n",gXm2vDevice!=nullptr,desc!=nil,desc.vertexFunction!=nil);
          if (error) *error = xcmError(MTLLibraryErrorDomain, MTLLibraryErrorInternal, "Invalid render pipeline descriptor");
-@@ -5388,6 +5471,14 @@
+@@ -5388,6 +5490,14 @@
      }
 +    BOOL glFunction=![desc.vertexFunction isKindOfClass:[XcmFunction class]] ||
 +                    (desc.fragmentFunction && ![desc.fragmentFunction isKindOfClass:[XcmFunction class]]);
@@ -176,7 +199,7 @@
 +    rd.vertex_function=vertex->_handle;
 +    if (fragment) rd.fragment_function=fragment->_handle;
      std::vector<Xm2vFunction *> vPub, vPriv, fPub, fPriv;
-@@ -5592,6 +5683,10 @@
+@@ -5592,6 +5702,10 @@
 +    rp->_glReflection=reflection;
      return rp;
  }
@@ -189,32 +212,32 @@
 +        fprintf(stderr,"XCM GL PSO reflection out=%d\n",refl!=nullptr);
 +    return pipeline;
  }
-@@ -5601,2 +5696,3 @@
+@@ -5601,2 +5715,3 @@
  static id xcmDev_newSampler(id self, SEL, MTLSamplerDescriptor *desc) {
 +    if (xcmTraceOn()) fprintf(stderr,"XCM GL newSampler\n");
      if (!gXm2vDevice || !desc) return nil;
-@@ -5618,2 +5714,3 @@
+@@ -5618,2 +5733,3 @@
  static id xcmDev_newDepthStencil(id self, SEL, MTLDepthStencilDescriptor *desc) {
 +    if (xcmTraceOn()) fprintf(stderr,"XCM GL newDepthStencil\n");
      if (!gXm2vDevice || !desc) return nil;
-@@ -5635,3 +5732,3 @@
+@@ -5635,3 +5751,3 @@
      Xm2vDepthStencil *ds = xm2v_depth_stencil_new(gXm2vDevice, &dsd);
 -    return ds ? [[XcmDepthStencil alloc] initWithHandle:ds device:self] : nil;
 +    return ds ? [[XcmDepthStencil alloc] initWithHandle:ds device:self state:&dsd] : nil;
  }
-@@ -5638,2 +5735,3 @@
+@@ -5638,2 +5754,3 @@
  static id xcmDev_newEvent(id self, SEL) {
 +    if (xcmTraceOn()) fprintf(stderr,"XCM GL newEvent\n");
      if (!gXm2vDevice) return nil;
-@@ -5643,2 +5741,3 @@
+@@ -5643,2 +5760,3 @@
  static id xcmDev_newSharedEvent(id self, SEL) {
 +    if (xcmTraceOn()) fprintf(stderr,"XCM GL newSharedEvent\n");
      (void)self;
-@@ -5659,2 +5758,3 @@
+@@ -5659,2 +5777,3 @@
  static id xcmDev_newFence(id self, SEL) {
 +    if (xcmTraceOn()) fprintf(stderr,"XCM GL newFence\n");
      if (!gXm2vDevice) return nil;
-@@ -5717,8 +5817,8 @@
+@@ -5717,8 +5836,8 @@
  static MTLSize xcmDev_tileSizeSparse(id, SEL, NSInteger, MTLTextureType, MTLPixelFormat, NSUInteger) { return MTLSizeMake(0, 0, 0); }
 -static id xcmDev_nil1(id, SEL, id) { return nil; }
 -static id xcmDev_nilPtr1(id, SEL, void *) { return nil; }
@@ -229,15 +252,15 @@
 +static id xcmDev_nilICB(id, SEL sel, id, NSUInteger, MTLResourceOptions) { if (xcmTraceOn()) fprintf(stderr,"XCM GL unsupported=%s\n",sel_getName(sel)); return nil; }
 +static id xcmDev_nilTexNoCopy(id, SEL sel, void *, NSUInteger, id, id) { if (xcmTraceOn()) fprintf(stderr,"XCM GL unsupported=%s\n",sel_getName(sel)); return nil; }
  static BOOL xcmDev_noMapSample(id, SEL, void *, NSUInteger, NSUInteger) { return NO; }
-@@ -5735,2 +5835,3 @@
+@@ -5735,2 +5854,3 @@
  static id xcmDev_newBufferWithDescriptor(id self, SEL, id desc) {
 +    if (xcmTraceOn()) fprintf(stderr,"XCM GL newBufferWithDescriptor\n");
      if (!gXm2vDevice || !desc) return nil;
-@@ -5753,2 +5854,3 @@
+@@ -5753,2 +5873,3 @@
 
 +#include "gld-offscreen.inc"
  static Class createBackendDeviceClass(void) {
-@@ -5836,2 +5938,4 @@
+@@ -5836,2 +5957,4 @@
              {"resourcePatchingTypeForResourceType:", (IMP)xcmDev_zeroU1, "Q24@0:8Q16"},
 +            {"newGLDrawable", (IMP)xcmDev_newGLDrawable, "@16@0:8"},
 +            {"newCommandQueueWithDescriptor:", (IMP)xcmDev_newQueueDesc, "@24@0:8@16"},

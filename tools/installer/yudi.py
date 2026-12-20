@@ -735,6 +735,93 @@ def status(dev, record, wait=False):
     raise ValueError('Shared single-copy frame not confirmed. Inspect ' + base + '.bridge.log; no auto-retry.')
 
 
+# Explicit desktop action only. The guest installer runs before the GUI
+# services exist. Never change the timezone during install, status or boot.
+_ZONE = r'[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)*'
+
+# Only the existing administrator console may run systemsetup. No credentials
+# or background jobs. A probe cannot write, even if the console is busy and
+# receives it after the caller has stopped waiting.
+_TZ_GUEST = r"""
+export LC_ALL=C
+done_tz() { /usr/bin/printf '\nYUDI_TZ_%s %s %s\n' "$token" "$1" "${2:--}"; exit 0; }
+sys=/usr/sbin/systemsetup
+[ -x "$sys" ] && [ "$(/usr/bin/id -u)" = 0 ] || done_tz unavailable
+owner=$(/usr/bin/stat -f %u /dev/console)
+[ "$owner" -gt 0 ] && /usr/bin/pgrep -u "$owner" -x Finder >/dev/null || done_tz no-desktop
+read_tz() { "$sys" -gettimezone 2>/dev/null | /usr/bin/sed -n 's/^Time Zone: *//p'; }
+current=$(read_tz)
+[ -n "$current" ] || done_tz unreadable
+[ "$current" != "$zone" ] || done_tz current "$current"
+"$sys" -listtimezones 2>/dev/null | /usr/bin/grep -Fxq "$zone" || done_tz unsupported
+[ -n "$previous" ] || done_tz ready "$current"
+[ "$previous" = "$current" ] && [ "$(/bin/date +%s)" -le "$deadline" ] || done_tz stale
+"$sys" -settimezone "$zone" >/dev/null 2>&1 || done_tz failed
+done_tz readback "$(read_tz)"
+"""
+
+_TZ_HOST = r"""
+set -eu
+disk=$1
+release=$2
+base=$disk.yudi/visible-ab/$3
+console=$disk.yudi/console
+test "$(cat /sys/module/xnu/parameters/disk)" = "$disk"
+test "$(cat /sys/module/firmware_class/parameters/path)" = "$release/firmware"
+test "$(cat /sys/module/xnu/parameters/console_in)" = "$console"
+test -f "$console" && test "$(readlink -f "$console")" = "$console" || exit 1
+test "$(cat "$base.boot-id")" = "$(cat /proc/sys/kernel/random/boot_id)"
+pid=$(cat "$base.insmod.pid")
+case "$pid" in ''|*[!0-9]*) exit 1;; esac
+test "$(cut -d ' ' -f22 /proc/$pid/stat)" = "$(cat "$base.insmod.starttime")"
+tr '\000' '\n' </proc/$pid/cmdline | grep -Fxq "$release/modules/xnu.ko"
+test "$(getprop persist.sys.timezone)" = "$4"
+diag=/data/local/tmp/xnu-native-e2e-test
+if test -f "$diag/.guest-console.lock"; then
+    exec 9<"$diag/.guest-console.lock"
+    flock -n 0 <&9
+    test ! -e "$diag/.guest-console-incomplete"
+fi
+{
+    printf '\n(\nzone=%s previous=%s token=%s deadline=%s\n' "$4" "$5" "$6" "$(( $(date +%s) + 15 ))"
+    cat <<'TZ_GUEST'
+""" + _TZ_GUEST + r"""
+)
+TZ_GUEST
+} >>"$console"
+for i in $(seq 1 20); do
+    line=$(dmesg | grep -aF "darwin console: YUDI_TZ_$6 " | tail -1)
+    if [ -n "$line" ]; then printf '%s\n' "${line##*YUDI_TZ_$6 }"; exit 0; fi
+    sleep 1
+done
+echo 'timeout -'
+"""
+
+
+def sync_timezone(dev, record):
+    tag = record.get('tag', '')
+    need(record.get('stage') == 'started' and record.get('observed_tag') == tag
+         and re.fullmatch('zero-diag-installer-[0-9a-f]{16}', tag),
+         'Use the original installation state after the first desktop launch')
+    zone = dev.shell('getprop persist.sys.timezone')
+    need(len(zone) <= 96 and re.fullmatch(_ZONE, zone), 'No usable Android time zone')
+
+    def request(previous=''):
+        args = work_disk(record), target(record), tag, zone, previous, secrets.token_hex(12)
+        result = dev.shell('sh -s -- ' + shlex.join(args), True, _TZ_HOST.encode())
+        match = re.fullmatch(r'([a-z-]+) (' + _ZONE + r'|-)', result)
+        need(match and len(match[2]) <= 96, 'Unrecognized time zone receipt. Check macOS settings.')
+        return match[1], match[2]
+
+    state, value = request()
+    if state == 'ready' and value != '-':
+        print('Previous macOS time zone:', value, flush=True)
+        state, value = request(value)
+    need(state in ('current', 'readback') and value == zone,
+         f'Time zone not confirmed ({state}). Check the macOS desktop and Date & Time settings.')
+    print('YUDI_TIMEZONE', state, zone)
+
+
 def shared(frame, line):
     if not re.fullmatch(r'[0-9]+,[1-9][0-9]*,shared,1,0', frame):
         return False
@@ -783,6 +870,7 @@ MODULE_FILES = ('launch.sh', 'action.sh', 'module.prop', 'version.sh',
 PREVIOUS_MODULES = {
     '0b9a2c1babc0f7cd7dc5bd8e1ec9fb915b5221842c410556148107bb0f30ec44',  # 0.1.0-alpha.1
     '92207bec05829984a8e93b40365837843effa8e583592c6161096579377fc428',  # 0.2.0-alpha.1
+    'b2d801549e4a167b68fddafaca8068dd92abbfea5b28fde29cf45ca866d3711c',  # 0.2.0-alpha.2
 }
 
 
@@ -822,7 +910,7 @@ def main():
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('action', choices=('upgrade', 'apply', 'confirm', 'rollback', 'app-update', 'module-update', 'plan', 'inputs', 'offline', 'reuse', 'stage', 'finish', 'install', 'pack', 'sign', 'kernel', 'module', 'start',
-                                      'status', 'select', 'restore'), nargs='?', default='plan')
+                                      'status', 'select', 'restore', 'sync-timezone'), nargs='?', default='plan')
     p.add_argument('--state', type=Path, default=Path.home()/'.local/share/yudi-kit/current')
     p.add_argument('--disk', type=Path)
     p.add_argument('--raw-sha256')
@@ -831,7 +919,7 @@ def main():
     p.add_argument('--stock-kc', type=Path)
     p.add_argument('--offline', action='store_true', help='never fetch Apple inputs or the KC extraction tool')
     p.add_argument('--serial', default=os.environ.get('ANDROID_SERIAL'))
-    p.add_argument('--network-dns', help='Opt into user-mode NAT and DHCP using an external IPv4 DNS')
+    p.add_argument('--network-dns', help='Opt into NAT and DHCP. Supply auto for Android DNS at each launch or a fixed IPv4 address')
     p.add_argument('--consumer', choices=(APP, LEGACY), help='Use an already installed Anland variant')
     p.add_argument('--no-start', action='store_true')
     p.add_argument('--tag', help='specific Android kernel project release')
@@ -853,7 +941,7 @@ def main():
             from kernel_release import download
             need(not args.offline, 'Kernel download requires a network connection')
             return download(state, args.tag)
-        if args.action in ('apply', 'confirm', 'rollback', 'module-update', 'module', 'finish', 'start', 'status', 'select', 'restore'):
+        if args.action in ('apply', 'confirm', 'rollback', 'module-update', 'module', 'finish', 'start', 'status', 'select', 'restore', 'sync-timezone'):
             dev = Device(args.serial)
             if args.action in ('module','module-update'):
                 dev.preflight(preferred=args.consumer)
@@ -878,6 +966,8 @@ def main():
                 need(record['stage'] == 'staged', 'Expected an uninstalled staged release')
                 return finish(dev, path, record, args.no_start)
             check_release(dev, record)
+            if args.action == 'sync-timezone':
+                return sync_timezone(dev, record)
             if args.action == 'status':
                 status(dev, record)
                 if record.get('stage') == 'committed':
@@ -895,9 +985,10 @@ def main():
             dev = Device(args.serial)
             need(dev.shell('getprop ro.product.device') == 'yudi', 'Wrong tablet')
             args.serial = dev.serial
-            args.network_dns = android_dns(dev)
-            print('Guest resolver selected from active Android network:', args.network_dns)
-        if args.network_dns:
+            # Preflight must not freeze today's Wi-Fi resolver into the next boot.
+            print('Guest resolver will follow Android at launch. Current resolver:', android_dns(dev))
+            need((KIT/'network/xnu-net').is_file(), 'Missing optional network package')
+        elif args.network_dns:
             dns = ipaddress.IPv4Address(args.network_dns)
             need((KIT/'network/xnu-net').is_file() and not (
                 dns.is_multicast or dns.is_loopback or dns.is_reserved or dns.is_unspecified or dns.is_link_local

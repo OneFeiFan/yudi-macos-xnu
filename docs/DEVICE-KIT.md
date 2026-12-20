@@ -39,6 +39,18 @@ python3 -B yudi.py install --disk "$disk"
 
 **保存安装状态。** 默认目录为 `~/.local/share/yudi-kit/current/`。自定义时请使用包外的 Linux 私有目录（权限 `0700`）。同一次安装的所有命令都加相同的 `--state 路径`。请私下备份 `identity/`、`session.json`、工作盘及其配套 keystore。
 
+## 首次登录后匹配平板时区（可选）
+
+用安装器启动 macOS，解锁并确认 Finder 已显示。需要让菜单栏使用安卓当前时区时，在**同一安装包和状态目录**执行一次。此命令适用于上面安装或首次启动的桌面会话。请勿与其他访客控制台操作同时执行。
+
+```bash
+python3 -B yudi.py sync-timezone
+```
+
+命令读取安卓的时区名称，例如 `Asia/Shanghai`，使用 macOS 自带的 [systemsetup](https://support.apple.com/zh-cn/guide/remote-desktop/apd95406b8d/3.10/mac/13.6) 核对支持列表。`YUDI_TIMEZONE current` 表示原本一致，`YUDI_TIMEZONE readback` 表示修改后已读回相同的名称。保留输出中的原时区，方便在「系统设置 → 通用 → 日期与时间」恢复。
+
+它只设置本次工作盘的本地时区，不改 UTC 或硬件时钟，不随安卓在后台更新。未执行该命令的安装、启动和升级保持原样。访客未登录、时区名称不支持或安装会话已经更换时，请直接在 macOS 系统设置中选择时区。若命令中断或未收到回执，先核对实际设置。
+
 ## 安装中断怎么办
 
 | 现象 | 下一步 |
@@ -58,7 +70,7 @@ python3 -B yudi.py install --disk "$disk"
 | 安装完成但稍后才启动 | `install --disk "$disk" --no-start`，稍后执行 `start` |
 | 核对解压后的磁盘 | 加 `--raw-sha256 摘要`，使用备份清单中的原始盘摘要 |
 | 选择 Anland | `--consumer 包名` 指定已安装的客户端。默认优先选有显示窗口的版本。`sign` 可单独签名和验签 |
-| 启用访客联网 | `--network-dns auto` 读取 Android 当前 IPv4 DNS，也可指定地址。仅为 `xnu0` 提供 DHCP 和用户态 IPv4 转发，默认关闭 |
+| 启用访客联网 | 默认关闭。`--network-dns auto` 每次启动访客时读取安卓当前网络的 IPv4 DNS。用 `--network-dns 192.168.1.1` 可指定固定地址，请替换为可达的 DNS。 |
 | 不连接平板，先检查装配 | 配套文件准备好后运行 `offline --disk "$disk"`，检查解压、APFS 识别、启动文件和模拟绑定 |
 
 ### 离线使用
@@ -66,6 +78,8 @@ python3 -B yudi.py install --disk "$disk"
 首次执行 `plan` 或 `install` 时，安装器按需从 Apple 下载约 23.6 MB 文件，生成 `kc.bin`、`trustcache.bin` 和对应清单，核对 Actions 记录的摘要。也可提前在电脑上运行 `python3 -B yudi.py inputs`。出现 `YUDI_INPUTS_READY` 后，后续命令可加 `--offline`。
 
 在另一台电脑安装时，可先用 `python3 -B yudi.py pack --disk "$disk" --offline` 生成配套 ZIP，输出文件必须尚不存在。安装器依次查找 `--firmware` 指定的目录或 ZIP、盘文件名后追加的 `.yudi-inputs.zip`、同级 `firmware/`。找到的文件校验失败时会停止。
+
+启用联网后，`xnu0` 通过 DHCP 和用户态 IPv4 转发为访客提供网络，安卓的系统 DNS 和路由保持原样。`auto` 随运行组件升级保留。访客运行中换网不会自动重新发放 DNS，下次启动会重新选择。启动时若当前网络没有可用的 IPv4 DNS，网络日志会记录 `YUDI_NET_NO_DNS`，不会沿用上一次的地址。旧安装包仅保存当时的地址，需要用新版显式指定 `auto`。
 
 ### 更新启动器或联网组件，沿用已传的工作盘
 

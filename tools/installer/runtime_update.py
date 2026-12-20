@@ -91,7 +91,8 @@ def prepare(dev, app, state, fw, args):
          'The live guest no longer matches the previous release')
     if not args.network_dns and 'network/dns' in old:
         import ipaddress
-        args.network_dns = str(ipaddress.IPv4Address(dev.shell(f'cat {root}/network/dns', True)))
+        policy = dev.shell(f'cat {root}/network/dns', True)
+        args.network_dns = policy if policy == 'auto' else str(ipaddress.IPv4Address(policy))
     record['dns'] = args.network_dns
     out = state/'prepared'
     record['launcher'] = bind(None, fw, work_disk(record), record['inode'], app, out, args.network_dns, live=record)

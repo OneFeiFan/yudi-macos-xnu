@@ -6,6 +6,7 @@
 #include <vector>
 #include <unistd.h>
 #include "default-benchmarks.h"
+#include "window-result.h"
 
 int glmark2Main(int argc, char **argv);
 bool previewEndedEarly();
@@ -80,14 +81,19 @@ static int report(NSString *dir, int rc, bool full, const std::vector<std::strin
             [value(row,@"status") isEqual:@"Success"];
         ++index;
         if (valid) ++good;
-        [table appendFormat:@"%@\t%@\t%@\t%@\n",name,fps,ms,valid?@"OK":@"CHECK"];
+        [table appendFormat:@"%@\t%@\t%@\t%@\n",name,fps,ms,valid?@"RESULT":@"CHECK"];
     }
     [table writeToFile:[dir stringByAppendingPathComponent:@"scenes.tsv"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    NSString *status=@"未完成，未计分";
+    NSString *status=@"未通过，未计分";
     NSString *details=[NSString stringWithFormat:@"%@\n已核对 %u / %zu 项。请查看运行日志。",gpu,good,expected.size()];
     NSRange frames=[txt rangeOfString:@"AppKit preview frames=" options:NSBackwardsSearch];
     BOOL drew=frames.location!=NSNotFound && [txt substringFromIndex:NSMaxRange(frames)].integerValue>0;
-    bool complete = drew && !rc && !previewEndedEarly() && good==expected.size() && rows.count==good &&
+    bool sw=fallbackReported(txt.UTF8String ?: "");
+    if (sw) {
+        status=@"检测到软件回退，未计分";
+        details=@"至少一项绘制未能保持硬件路径。请检查运行日志和单项结果。";
+    }
+    bool complete = drew && !sw && !rc && !previewEndedEarly() && good==expected.size() && rows.count==good &&
         [gpu localizedCaseInsensitiveContainsString:@"Adreno"] && ![txt containsString:@"Error:"] &&
         ![txt containsString:@"Set up failed"] && ![txt containsString:@"Unsupported"];
     if (complete && !full) {

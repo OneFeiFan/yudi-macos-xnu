@@ -10,6 +10,7 @@ echo "8fece3fc323b643644a525be163dc4931a4189971eda1de8ad4c1712c5db3d67  $src" |s
 mkdir "$out"
 mkdir "$out/upstream" "$out/obj"
 tar xf "$src" --strip-components=1 -C "$out/upstream"
+patch --batch --fuzz=0 -d "$out/upstream" -p1 <"$dir/cgl-depth.patch"
 cd "$out/upstream/src"
 python3 -B - <<'PY'
 import ast,pathlib
