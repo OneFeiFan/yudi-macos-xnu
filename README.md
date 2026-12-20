@@ -2,7 +2,7 @@
 
 在小米 Pad 6 Max 14（`yudi`）上运行 macOS 27.2。Android 的 Linux 内核托管 XNU，Anland 显示 macOS 桌面并接收触控输入。可通过 KernelSU 或 Magisk 模块手动启动。
 
-[安装指南](docs/INSTALL.md) · [下载 Actions 安装包](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/install-kit.yml) · [日常启动](docs/MAGISK.md) · [原地升级](docs/UPGRADE.md) · [报告问题](CONTRIBUTING.md)
+[安装指南](docs/INSTALL.md) · [下载 Actions 安装包](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/install-kit.yml) · [日常启动](docs/MAGISK.md) · [原地升级](docs/UPGRADE.md) · [实测与复现](docs/REPRODUCIBLE-RESULTS.md) · [报告问题](CONTRIBUTING.md)
 
 > [!WARNING]
 > **开发预览，仅适用于 yudi。** 需要 root 和专用 Android 内核。解锁引导加载程序会清除用户数据，请先备份。实机已从冷备份进入桌面，全新系统盘的首次启动仍待验证。

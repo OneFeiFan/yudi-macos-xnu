@@ -57,6 +57,9 @@ python3 -B "$s/check-model.py" ring-host.log ring-kgsl.txt --guest-log ring.log 
 s="$PWD/tools/glmark-native/freedreno"
 w="$PWD/out/fdgl"
 bash "$s/prepare-gld.sh" "$w/b13"
+# Linux 构建机。按顺序提供套件内核目录、原厂 KC、同版访客内核和当前 B13 的 KC
+GLD_KC="$w/experimental-gld.kc"
+python3 -B "$s/build-gld-kc.py" "$KIT_KERNEL" "$STOCK_KC" "$GUEST_KERNEL" "$CURRENT_KC" "$GLD_KC"
 # 在配有 Xcode 的 macOS 构建机执行
 bash "$w/b13/source/xnulinux/gpu/xnu-m2v-remote/build-metal-guest.sh" "$w/guest"
 # 使用同一次开发构建的 release 和固件配套目录
