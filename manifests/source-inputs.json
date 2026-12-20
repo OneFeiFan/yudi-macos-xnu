@@ -354,6 +354,8 @@
       "tools/get-stock-kc.py"
     ],
     "native_grid_benchmark": [
+      "docs/GLMARK2-20261220.md",
+      "docs/results/glmark2-window-20261220.tsv",
       "tools/glmark-native/README.md",
       "tools/glmark-native/android.cpp",
       "tools/glmark-native/build.sh",

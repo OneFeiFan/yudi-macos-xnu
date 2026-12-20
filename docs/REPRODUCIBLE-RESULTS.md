@@ -2,7 +2,7 @@
 
 **2026 年 12 月 20 日 · 小米 Pad 6 Max 14 · Android 16 · macOS 27.2**
 
-安装桌面请从[安装指南](INSTALL.md)开始。下面的 OpenGL 代码供独立实验，普通安装仍选用 `legacy`。所有实机记录都来自已有配套开发环境和独立工作盘。全新系统盘首次安装、新版 B13 连续压力验收和 glmark2 全套硬件跑分仍待完成。
+安装桌面请从[安装指南](INSTALL.md)开始。下面的 OpenGL 代码供独立实验，普通安装仍选用 `legacy`。所有实机记录都来自已有配套开发环境和独立工作盘。glmark2 已连续完成 33 项，检测到软件回退。全新系统盘首次安装、新版 B13 连续压力验收和 glmark2 全程硬件跑分仍待完成。
 
 ## 按结果选源码
 
@@ -16,6 +16,7 @@
 | Freedreno 直连、系统 CGL 与可见窗口 | [c0ec62c](https://github.com/OneFeiFan/yudi-macos-xnu/tree/c0ec62c112d2d91521abb5aa3aeeed2dc47400b9) · [构建与像素检查](../tools/glmark-native/freedreno/README.md) | 两条路径的像素与 KGSL 记录见下文。窗口 `build:use-vbo=true:duration=25` 单项 594 帧，1,783 笔提交均完成。 |
 | glmark2.app 和纹理采样 | [0a9de4e](https://github.com/OneFeiFan/yudi-macos-xnu/tree/0a9de4e297a8c9afa27ccf81a289655645353def) · [应用构建](../tools/glmark-native/freedreno/README.md#macos-窗口应用) | 菜单可见，33 个默认条目、136 份素材通过校验。nearest、linear、mipmap 三项像素验证通过，各有 5、5、6 笔 GPU 提交完成。 |
 | 高度贴图、桌面包复建、回退识别 | [929e26e](https://github.com/OneFeiFan/yudi-macos-xnu/tree/929e26ee5e0902c6e229e36b2d9adedf81b20277) · [两份归档摘要](../tools/glmark-native/freedreno/desktop-20261220.sha256) | `bump:bump-render=height` 单帧验证通过，5 笔提交完成。窗口包与命令行包从干净源码复建一致。回退识别使用日志样例验证。 |
+| glmark2 完整窗口运行 | [e1d75a9](https://github.com/OneFeiFan/yudi-macos-xnu/tree/e1d75a9b7a905d1c7fdbb7c8352922327999b535) · [实机记录与复现](GLMARK2-20261220.md) | 33 项连续完成，原始分数 29。第 19 项降至 5 FPS，第 21 项触发软件回退。 |
 
 需要某次历史源码时，可以在本分支的完整检出中导出该提交。下面的例子只生成构建输入，保留现有工作区。
 
