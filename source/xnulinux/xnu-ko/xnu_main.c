@@ -1168,6 +1168,7 @@ struct xnufb_ctx {
 	bool borrow_owner;
 	int shared_acquired;
 	u32 acquired_serial;
+	bool reported_backlog;
 };
 
 static int xnufb_open(struct inode *inode, struct file *file)
@@ -1333,7 +1334,13 @@ static int xnufb_acquire_frame(struct xnufb_ctx *c, void __user *arg)
 	if (!smp_load_acquire(&fb_control->enabled))
 		return -ENODATA;
 	generation = READ_ONCE(fb_control->publication_generation);
-	for (unsigned i = 0; i < YUDI_SCANOUT_SLOTS; ++i) {
+	/* The publisher serializes READY stores. Once the first acquire
+	 * succeeds, revisit any slots examined before that store. Otherwise
+	 * two publications during the scan can hide the earlier one. */
+	unsigned stop = YUDI_SCANOUT_SLOTS;
+	u32 newest = 0;
+	for (unsigned n = 0; n < stop; ++n) {
+		unsigned i = n % YUDI_SCANOUT_SLOTS;
 		struct yudi_scanout_slot *s = &fb_control->slots[i];
 		u32 serial, slot_generation;
 
@@ -1345,7 +1352,13 @@ static int xnufb_acquire_frame(struct xnufb_ctx *c, void __user *arg)
 			continue;
 		}
 		serial = READ_ONCE(s->serial);
-		if (slot < 0 || (s32)(serial - frame.serial) > 0) {
+		if (slot < 0) {
+			stop = n + YUDI_SCANOUT_SLOTS;
+			newest = serial;
+		} else if ((s32)(serial - newest) > 0) {
+			newest = serial;
+		}
+		if (slot < 0 || (s32)(serial - frame.serial) < 0) {
 			slot = i;
 			frame.serial = serial;
 		}
@@ -1353,14 +1366,13 @@ static int xnufb_acquire_frame(struct xnufb_ctx *c, void __user *arg)
 	if (slot < 0)
 		return -EAGAIN;
 	frame.index = slot;
-	/* Only the guest writes FREE slots. This single host reader owns READY. */
-	smp_store_release(&fb_control->slots[slot].state, YUDI_SLOT_READING);
-	for (unsigned i = 0; i < YUDI_SCANOUT_SLOTS; ++i) {
-		struct yudi_scanout_slot *s = &fb_control->slots[i];
-		if (i != slot && smp_load_acquire(&s->state) == YUDI_SLOT_READY &&
-		    (s32)(frame.serial - READ_ONCE(s->serial)) > 0)
-			smp_store_release(&s->state, YUDI_SLOT_FREE);
+	/* Keep later frames READY. The previous lease remains pinned until
+	 * the new handoff succeeds, without another queue or pixel copy. */
+	if (newest != frame.serial && !c->reported_backlog) {
+		logkv("xnu: ordered scanout oldest/newest", ((u64_t)frame.serial << 32) | newest);
+		c->reported_backlog = true;
 	}
+	smp_store_release(&fb_control->slots[slot].state, YUDI_SLOT_READING);
 	err = yudi_scanout_publish(fb_shared[slot], FB_SIZE,
 	                          READ_ONCE(fb_control->slots[slot].fingerprint));
 	if (err) {
@@ -1371,11 +1383,9 @@ static int xnufb_acquire_frame(struct xnufb_ctx *c, void __user *arg)
 		xnufb_request_refresh();
 		return -ENODATA;
 	}
-	if (copy_to_user(arg, &frame, sizeof(frame)))
-		err = -EFAULT;
-	if (err) {
-		smp_store_release(&fb_control->slots[slot].state, YUDI_SLOT_FREE);
-		return err;
+	if (copy_to_user(arg, &frame, sizeof(frame))) {
+		smp_store_release(&fb_control->slots[slot].state, YUDI_SLOT_READY);
+		return -EFAULT;
 	}
 	/* The host waits for its previous blit fence before acquiring again. */
 	if (c->shared_acquired >= 0)

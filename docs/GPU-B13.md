@@ -60,7 +60,60 @@ done
 
 [手动工作流](../.github/workflows/m2v-ring-probes.yml)勾选 `verify_host_repro` 可对普通版执行 ARM64 原生 release 双构建，默认只构建一次。交叉编译与原生构建的标准库和链接器可能不同，不能跨环境要求同一摘要。
 
-B13 诊断版在 Linux x86_64 的两次干净交叉构建中，完整库和去调试信息的库分别通过 `cmp`。去调试信息后的 SHA-256 为 `440fa5ce61e012413713aed959f1613104ddcd2ac510168d7352f7a37c2e328b`。历史实机库仍以[实测清单](../manifests/host-m2v-b13-20261219.json)的 `16c45108` 为准。新库尚未上机。
+历史 B13 诊断版（688268e）在 Linux x86_64 的两次干净交叉构建中，完整库和去调试信息的库分别通过 `cmp`。去调试信息后的 SHA-256 为 `440fa5ce61e012413713aed959f1613104ddcd2ac510168d7352f7a37c2e328b`。历史实机库仍以[实测清单](../manifests/host-m2v-b13-20261219.json)的 `16c45108` 为准。新库尚未上机。
+
+## 访客去重和共享帧顺序
+
+`XnuCpuMetalPlugin.mm` 在同一渲染编码器里省略已成功设置且值相同的管线、单视口、单裁剪框、片段缓冲加偏移和普通片段采样器。多视口或多裁剪框会取消单项记录，内联数据会替换缓冲，带 LOD 的采样会取消普通采样器记录。纹理绑定可能同步 IOSurface，必须保留。相同的绘制参数也不能证明两次绘制等价。协议、绘制顺序和首次资源持有均不变。
+
+`YUDI_STATE_OMIT` 的 `kind=0…4` 依次对应上述五类。按访客进程、类别取 `total` 的最大值再求和，不能把每行累加。首次命中和之后每 512 次记录一次。只看到中途记录时，进程累计值是从进程启动算起的下限。只比较计时窗口时，需要首尾快照。用访客 `log stream --style compact --level info --predicate 'eventMessage BEGINSWITH "YUDI_STATE_OMIT "'` 单独采样。
+
+`xnu.ko` 在原有三个共享槽中先交付最早的同代 READY 帧。发现首个就绪槽后再查之前扫过的槽，防止并发发布导致漏读。保留后续就绪帧和之前在读帧的保护。首次出现积压时，`ordered scanout oldest/newest` 高低各 32 位分别记录最早和最新序号。与 `frames.csv` 实际交付交叉核对，不能仅看最后的 `presented`。桥日志中 `gpu_blits` 和 `sync_fd_sent` 可用于区分已绘制后提交失败和取帧时跳过。
+
+~~~sh
+python3 -B tests/test_scanout_order.py
+python3 -B tests/test_metal_state_omit.py
+python3 -B tools/gpu-b13/verify-inputs.py
+~~~
+
+这些检查覆盖真实取帧函数和部分设置函数的本地模拟。实机仍需确认实际加载的新模块和新插件、组合负载、帧序、交互和首故障记录。锁屏静置及等待输入使用 idle。仅在实际提交解锁时切换到 active，避免把等待输入的时间当成卡帧。若首故障采集提前结束，保留原记录，分段结果不得计为一次连续通过。
+
+## 四核解码调度与偏移更新实验
+
+仅用于 B13 候选。保持 `cpus=4 cpu_first=4 ram_mb=6000`，不改访客插件、环协议或上屏方式。在启动宿主前设置环境变量。先单独验证 `coop`，再设置 `YUDI_M2V_TUNE=offset YUDI_M2V_COOP=1` 让两项同时生效。只设置 `YUDI_M2V_TUNE=offset` 可单独观察偏移优化。已运行的进程不会重新读设置，切回默认配置时取消两项设置。
+
+| `YUDI_M2V_TUNE` | 行为 | 检查 |
+| --- | --- | --- |
+| 未设置 | 原调度、完整绑定 | 建立同版本对照 |
+| `coop` | 宿主主线程读到至少 32 KiB 的连续可读区且首条为可直接解码的绘制命令时，把本线程的 `uclamp.min` 临时设为 384。该批次返回时恢复，随后才能处理控制消息或等待数据 | `m2v_coop` 中 `raised` 大于零且等于 `restored`，`errno=0` |
+| `offset` | M2V 降低顶点和片段缓冲绑定命令时，如果当前槽仍绑定同一缓冲且只有合法偏移改变，复用现有的偏移更新函数 | 设置 `YUDI_M2V_TRACE=1`，按渲染进程查找 `m2v_offset_only` 首次命中记录 |
+
+`coop` 使用 Linux 的算力提示。384 高于该机小核标称容量 277，低于大核的 832。调度器仍决定线程在哪颗核上运行。该路径只处理默认调度策略、nice 为 0、默认限值且可恢复调度标志的线程。子线程不继承临时提示。缺少接口或能力会停用提示并记录原因。不会提高实时优先级、修改绑核或要求访客逐笔发通知。
+
+`offset` 在 M2V 当前编码器的实表上判断，不跨编码器缓存句柄。换资源、解绑、越界、步幅、内联数据和函数表保留原路径。它省掉同一缓冲在宿主上的重复绑定工作，命令环字节数、提交数和绘制数不变。不要根据相同绘制参数删掉前后状态不同的绘制。
+
+### 独立检查
+
+在上一步的 B13 诊断源码目录中，给 `build-ring-host.sh` 追加 `--model` 构建 `check-decoder-tune`。将检查程序与同次生成的库放到测试目录。下面的命令在目标 Linux ARM64 环境执行，`LD` 和 `LIB` 指向配套加载器和库目录，`TEST` 是独立测试目录，`ICD` 指向同套 Turnip 的清单。检查无需访问访客盘。
+
+~~~sh
+cd "$TEST"
+export VK_DRIVER_FILES="$ICD" YUDI_M2V_TRACE=1
+"$LD" --library-path "$TEST:$LIB" ./check-decoder-tune
+unset YUDI_M2V_COOP
+for mode in coop offset; do
+    YUDI_M2V_TUNE="$mode" "$LD" --library-path "$TEST:$LIB" ./check-decoder-tune \
+        "$LIB/libvulkan.so.1" "$ICD" "$TEST"
+done
+YUDI_M2V_TUNE=offset YUDI_M2V_COOP=1 "$LD" --library-path "$TEST:$LIB" ./check-decoder-tune \
+    "$LIB/libvulkan.so.1" "$ICD" "$TEST"
+~~~
+
+首次调用核对提示、子进程继承和恢复，缺少调度能力时退出码为 77。其余三次验证命令环、资源切换、偏移越界、清屏读回和行尾填充。清屏不能证明绘制使用了正确的偏移。每项启用前仍需完成[组合验收](B13-DELIVERY.md)，确认真实绘制画面、同批进程的命中记录和共享单拷贝。
+
+### 离线定位前序命令
+
+从源码根执行 `python3 -B tools/gpu-b13/queue_wait.py "$EVIDENCE/yudi-$RUN"`。需要同次采集的 `host.log`、`xt-*.ready` 和 `xt-*.trace`。工具以每笔请求的时钟锚点对齐 Linux 调度，按 60 Hz 预算分组，列出扣除已就绪时间仍超预算的请求。按 PID 和提交区间关联命令汇总，再用请求号、命令缓冲和提交时刻交叉检查。时间重叠不能证明具体某条指令的 GPU 耗时。一个提交区间可能包括其他命令缓冲，短调用也可能达不到记录阈值。
 
 ## 离线复核组合验收记录
 
@@ -71,6 +124,27 @@ python3 -B tools/gpu-b13/frame_gaps.py "$EVIDENCE" --run "$RUN" --session "$SESS
 ~~~
 
 报告按显示桥的唯一帧序号统计共享单拷贝、帧间隔和两段 Safari 的交付率。JSON 和 CSV 可能包含设备事件，仅在本地保存。该工具不启动设备、不生成负载，也无法判定面板刷新率。B13 实机使用的整套调度脚本、五个现场采集脚本的配套版本、窗口归因与综合评分仍待整理。仓库里已有的同名采集脚本与当晚版本有差异。
+
+## M2V 绘制批次
+
+本轮改动位于诊断构建的 [runtime.patch](../tools/gpu-b13/runtime.patch)，只改 M2V 的命令生成，保留已有 Metal 插件和共享单拷贝路径。
+
+- 同一编码器按图形管线身份和完整颜色附件格式重用颜色映射。除当前项外最多保留 4 项。回放从空表开始。所有管线校验、绘制和依赖记录照常执行。
+- 在一次绘制内，先按原有 Vulkan 状态检查过滤无变化的绑定，再将连续的顶点槽位合并。每条命令最多 4 槽。遇到间隔、逆序、重复槽位或绘制边界就分开。保留每个槽位的缓冲、偏移和动态步长。
+- 相同的绘制参数可能读取不同顶点。压力页的半透明填充、曲线、叠加和模板操作对顺序敏感，不以参数重复为依据删绘制。
+
+在主仓根目录执行以下命令。$host 指向上文交叉编译的诊断输出，必须只含一次构建的源码目录。
+
+~~~sh
+python3 -B tools/gpu-b13/prepare.py --check-runtime "$host"/src.*/m2v-vendor-local
+python3 -B tools/gpu-b13/check_batch.py "$host"/src.*/m2v-vendor-local
+python3 -B tools/gpu-b13/verify-inputs.py --arm-host "$host"
+python3 -B tools/gpu-b13/queue_wait.py "$EVIDENCE/yudi-$RUN" > queue.json
+~~~
+
+`dominant_batches` 按进程和批次去重，使用提交记录的 `uid` 关联 GPU 时间戳。`inputs` 是整批输入，`contained` 只统计完整落入排队区间的已记录命令段。GPU 采样有限，缺失项不能当作零耗时。`top` 最多列出四个耗时最高的编码器，附件和着色器指纹无法单独确定页面元素。
+
+`recording` 取每个进程和线程最后一条完整的 `m2v_batch11` 累计值。`reused` 统计免重算次数，`saved` 为变化槽数减实际绑定调用数。首次绘制及每 16,384 次绘制记录一次，计数包含采集窗口外的工作，不能直接换算每帧节省时间。
 
 ## 验证与边界
 

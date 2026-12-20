@@ -560,13 +560,213 @@ diff --git a/crates/metal2vulkan-runtime/src/encoder_times.rs b/crates/metal2vul
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -4786,6 +4786,9 @@
+@@ -1663,4 +1663,7 @@
+     /// and each of its draws (their settings and their coverage) read.
+     routed: Option<Routed>,
++    // Encoder-local only. A small working set of alternating pipeline states
++    // can reuse the immutable format routing, never the current draw state.
++    recent_routes: Vec<Routed>,
+     vertex: ArgumentTable,
+     fragment: ArgumentTable,
+@@ -2546,4 +2549,5 @@
+                 pipeline: None,
+                 routed: None,
++                recent_routes: Vec::new(),
+                 vertex: ArgumentTable::default(),
+                 fragment: ArgumentTable::default(),
+@@ -3158,15 +3162,26 @@
+         if let RenderStateKind::Graphics(graphics) = state.kind() {
+             let pass = self.layout.pass_formats();
+-            let routing = graphics.routed(&pass, || ShapeInputs::route(graphics, &pass));
+-            let colors = routing
+-                .as_ref()
+-                .ok()
+-                .map(|routing| Arc::new(self.shape_inputs().colors_by(graphics, routing)));
+-            self.routed = Some(Routed {
+-                routing,
+-                colors,
+-                state: graphics.clone(),
+-                pass,
+-            });
++            // Exactly the key ShapeInputs::routing and routed_colors use.
++            // Do not skip validation, replay, dependencies or pipeline binds.
++            let matches = |r: &Routed| r.state.same(graphics) && r.pass == pass;
++            let mut hit = self.routed.as_ref().is_some_and(matches);
++            if !hit {
++                let next = if let Some(i) = self.recent_routes.iter().position(matches) {
++                    hit = true;
++                    self.recent_routes.swap_remove(i)
++                } else {
++                    let routing = graphics.routed(&pass, || ShapeInputs::route(graphics, &pass));
++                    let colors = routing.as_ref().ok()
++                        .map(|routing| Arc::new(self.shape_inputs().colors_by(graphics, routing)));
++                    Routed { routing, colors, state: graphics.clone(), pass }
++                };
++                if let Some(last) = self.routed.replace(next).filter(|r| r.routing.is_ok()) {
++                    if self.recent_routes.len() == 4 {
++                        self.recent_routes.remove(0);
++                    }
++                    self.recent_routes.push(last);
++                }
++            }
++            yudi_batch(0, u64::from(hit), 0, 0);
+         }
+         self.shape_inputs()
+@@ -3185,4 +3200,7 @@
+         index: u32,
+     ) -> Result<(), Error> {
++        if self.vertex.yudi_moves_buffer(buffer, offset, index) {
++            return self.set_vertex_buffer_offset(offset, index);
++        }
+         self.log_keeping(|log| {
+             let buffer = buffer.map(|buffer| log.hold_buffer(buffer));
+@@ -3307,4 +3325,7 @@
+         index: u32,
+     ) -> Result<(), Error> {
++        if self.fragment.yudi_moves_buffer(buffer, offset, index) {
++            return self.set_fragment_buffer_offset(offset, index);
++        }
+         self.log_keeping(|log| {
+             let buffer = buffer.map(|buffer| log.hold_buffer(buffer));
+@@ -4786,4 +4807,7 @@
          if let Some(notes) = pass_notes {
              pass_log::ended(core.device(), &notes, &layout, instances.len(), &residency);
-         }
++        }
 +        if let Some(times) = core.times() {
 +            times.pass(&layout, instances.len());
-+        }
+         }
          // The pass as the encoder trail names it, where it is on (`encoder_trail.rs`).
-         if let Some(trail) = core.trail() {
-             trail.pass(crate::encoder_trail::pass_named(
+@@ -13848,28 +13872,39 @@
+             let strides = !self.vertex_buffers.is_empty()
+                 && (self.dynamic).contains(&vk::DynamicState::VERTEX_INPUT_BINDING_STRIDE);
+-            for &(binding, buffer, offset, stride) in self.vertex_buffers {
+-                match (strides, &self.extended) {
+-                    (true, Some(extended)) => {
+-                        if bound.vertex_buffer(binding, buffer, offset, Some(stride)) {
+-                            (extended.bind_vertex_buffers2)(
+-                                cb,
+-                                binding,
+-                                1,
+-                                &buffer,
+-                                &offset,
+-                                std::ptr::null(),
+-                                &stride,
+-                            );
+-                            recorded += 1;
+-                        }
+-                    }
+-                    _ => {
+-                        if bound.vertex_buffer(binding, buffer, offset, None) {
+-                            raw.cmd_bind_vertex_buffers(cb, binding, &[buffer], &[offset]);
+-                            recorded += 1;
+-                        }
+-                    }
++            // Coalesce only changed consecutive slots of this exact draw.
++            // Retain the existing Bound checks, including dynamic stride.
++            let ext = self.extended.as_ref().filter(|_| strides);
++            let mut slots = 0;
++            let mut binds = 0;
++            let mut changed = self.vertex_buffers.iter().copied()
++                .filter(|&(i, buf, off, step)| {
++                    bound.vertex_buffer(i, buf, off, ext.map(|_| step))
++                }).peekable();
++            while let Some((first, buffer, offset, stride)) = changed.next() {
++                let mut buffers = [buffer; 4];
++                let mut offsets = [offset; 4];
++                let mut steps = [stride; 4];
++                let mut n = 1;
++                while n < buffers.len() {
++                    let Some((_, b, o, s)) = changed.next_if(|v| first.checked_add(n as u32) == Some(v.0))
++                        else { break };
++                    buffers[n] = b;
++                    offsets[n] = o;
++                    steps[n] = s;
++                    n += 1;
+                 }
+-            }
++                if let Some(extended) = ext {
++                    (extended.bind_vertex_buffers2)(
++                        cb, first, n as u32, buffers.as_ptr(), offsets.as_ptr(),
++                        std::ptr::null(), steps.as_ptr(),
++                    );
++                } else {
++                    raw.cmd_bind_vertex_buffers(cb, first, &buffers[..n], &offsets[..n]);
++                }
++                recorded += 1;
++                slots += n as u64;
++                binds += 1;
++            }
++            yudi_batch(1, 0, slots, binds);
+             if let Some(index) = self.index.filter(|index| bound.index_buffer(index)) {
+                 match index.sized {
+@@ -13948,4 +13983,21 @@
+         }
+     }
++}
++
++// Cumulative samples per recording thread. No per-draw log, lock or allocation.
++#[inline]
++fn yudi_batch(draw: u64, hit: u64, slots: u64, binds: u64) {
++    thread_local! {
++        static TOTAL: std::cell::Cell<[u64; 5]> = const { std::cell::Cell::new([0; 5]) };
++    }
++    TOTAL.with(|total| {
++        let [d, p, r, s, b] = total.get();
++        let v = [d + draw, p + 1 - draw, r + hit, s + slots, b + binds];
++        total.set(v);
++        if draw != 0 && (d == 0 || (d + 1) % 16384 == 0) {
++            eprintln!("m2v_batch11 pid={} thread={:?} draws={} routes={} reused={} slots={} binds={}",
++                std::process::id(), std::thread::current().id(), v[0], v[1], v[2], v[3], v[4]);
++        }
++    });
+ }
+
+diff --git a/crates/metal2vulkan-runtime/src/argument_table.rs b/crates/metal2vulkan-runtime/src/argument_table.rs
+--- a/crates/metal2vulkan-runtime/src/argument_table.rs
++++ b/crates/metal2vulkan-runtime/src/argument_table.rs
+@@ -833,3 +833,35 @@
+         self.changes
+             .note((before, self.stamp), class, indices, offset);
++    }
++
++    // An explicit full bind may come from a Metal offset setter. Consult
++    // this encoder's live table, never a wire handle or a previous pass.
++    pub(super) fn yudi_moves_buffer(&self, buffer: Option<&Buffer>, offset: u64, index: u32) -> bool {
++        static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
++            std::env::var_os("YUDI_M2V_TUNE").as_deref() == Some(std::ffi::OsStr::new("offset"))
++        });
++        if !*ENABLED {
++            return false;
++        }
++        let Some(buffer) = buffer else { return false };
++        let Some((bound, previous)) = self.buffers.get(&index) else { return false };
++        if bound != buffer || *previous == offset || offset > buffer.length()
++            || self.compute || self.function_tables.contains_key(&index)
++            || self.null_tables.contains(&index) || self.bytes.contains_key(&index)
++            || self.attribute_strides.contains_key(&index)
++        {
++            return false;
++        }
++        // One receipt per lowering thread, no per-command log or shared counter.
++        std::thread_local! {
++            static SEEN: () = {
++                if std::env::var_os("YUDI_M2V_TRACE").is_some() {
++                    eprintln!("m2v_offset_only pid={} first=1", std::process::id());
++                }
++            };
++        }
++        SEEN.with(|_| ());
++        // The original bind validated device and slot. The existing offset
++        // setter still checks length and updates the draw and replay state.
++        true
+     }
+diff --git a/crates/metal2vulkan-runtime/src/render/executions.rs b/crates/metal2vulkan-runtime/src/render/executions.rs
+--- a/crates/metal2vulkan-runtime/src/render/executions.rs
++++ b/crates/metal2vulkan-runtime/src/render/executions.rs
+@@ -3248,5 +3248,6 @@
+             scissors: snapshot.scissors.clone(),
+             pipeline: None,
+             routed: None,
++            recent_routes: Vec::new(),
+             vertex: snapshot.vertex.clone(),
+             fragment: snapshot.fragment.clone(),

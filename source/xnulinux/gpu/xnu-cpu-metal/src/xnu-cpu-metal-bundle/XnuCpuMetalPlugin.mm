@@ -2963,6 +2963,19 @@ static std::unique_ptr<XcmWitnessPass> xcmCompositionBegin(MTLRenderPassDescript
 }
 
 
+// Count only calls elided before xr_lock. Never suppress a draw, a changed
+// offset, or a texture bind (which can refresh an IOSurface).
+static inline void xcmOmitRenderState(unsigned kind) {
+#ifdef XR_RING
+    static std::atomic<uint64_t> skipped[5]{};
+    const auto count = skipped[kind].fetch_add(1, std::memory_order_relaxed) + 1;
+    if (count == 1 || !(count & 511))
+        os_log(OS_LOG_DEFAULT, "YUDI_STATE_OMIT kind=%u total=%llu", kind, (unsigned long long)count);
+#else
+    (void)kind;
+#endif
+}
+
 @interface XcmRenderEncoder : XcmObject {
 @public
     Xm2vRenderEncoder *_handle;
@@ -2973,6 +2986,10 @@ static std::unique_ptr<XcmWitnessPass> xcmCompositionBegin(MTLRenderPassDescript
     // These refer to the current binding. The command buffer separately keeps
     // every previously used resource alive through completion.
     XcmBuffer *_vbufs[31], *_fbufs[31];
+    NSUInteger _fragmentOffsets[31];
+    // The command buffer retains each encoded sampler until completion.
+    Xm2vSampler *_plainSamplers[16];
+    BOOL _pipelineSent;
     BOOL _hasPipeline;
     XcmRenderPipeline *_curPso;
     uint32_t _tVbufMask, _tFbufMask, _tFtexMask, _tFsampMask;
@@ -3038,10 +3055,15 @@ static void xcmReportColorStore(XcmCommandBuffer *cb, XcmTexture *texture, NSUIn
         _curPso = nil;
         return;
     }
+    if (_hasPipeline && _pipelineSent && _curPso == (id)pipelineState) {
+        xcmOmitRenderState(0);
+        return;
+    }
     _hasPipeline = YES;
     _curPso = (XcmRenderPipeline *)pipelineState;
     [_cmdBuf retainResource:pipelineState];
     bool ok = xm2v_render_encoder_set_pipeline(_handle, _curPso->_handle);
+    _pipelineSent = ok;
     if (!ok) fprintf(stderr, "XCM setRenderPipelineState FAILED: %s\n", xm2v_last_error());
 }
 - (void)setDepthStencilState:(id<MTLDepthStencilState>)depthStencilState {
@@ -3055,16 +3077,26 @@ static void xcmReportColorStore(XcmCommandBuffer *cb, XcmTexture *texture, NSUIn
     xm2v_render_encoder_set_depth_stencil(_handle, h);
 }
 - (void)setViewport:(MTLViewport)vp {
-    if (xcmTraceOn()) { _tHasVp = YES; _tVp = vp; }
     if (_handle) {
+        if (_tHasVp && !memcmp(&_tVp, &vp, sizeof(MTLViewport))) {
+            xcmOmitRenderState(1);
+            return;
+        }
         const bool accepted = xm2v_render_encoder_set_viewport(_handle, vp.originX, vp.originY, vp.width, vp.height, vp.znear, vp.zfar);
+        _tHasVp = accepted;
+        _tVp = vp;
         if (_compositionWitness && accepted) _compositionWitness->viewports(&vp, 1);
     }
 }
 - (void)setScissorRect:(MTLScissorRect)r {
-    if (xcmTraceOn()) { _tHasScissor = YES; _tScissor = r; }
     if (_handle) {
+        if (_tHasScissor && !memcmp(&_tScissor, &r, sizeof(MTLScissorRect))) {
+            xcmOmitRenderState(2);
+            return;
+        }
         const bool accepted = xm2v_render_encoder_set_scissor(_handle, r.x, r.y, r.width, r.height);
+        _tHasScissor = accepted;
+        _tScissor = r;
         if (_compositionWitness && accepted) _compositionWitness->scissors(&r, 1);
     }
 }
@@ -3115,6 +3147,10 @@ static void xcmReportColorStore(XcmCommandBuffer *cb, XcmTexture *texture, NSUIn
 - (void)setFragmentBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
     if (!_handle) return;
     XcmBuffer *bound = index < 31 ? _fbufs[index] : nil;
+    if (bound && (id)buffer == bound && offset == _fragmentOffsets[index] && offset < bound->_length) {
+        xcmOmitRenderState(3);
+        return;
+    }
     if ((id)buffer != bound) {
         bound = [(id)buffer isKindOfClass:[XcmBuffer class]] ? (XcmBuffer *)buffer : nil;
         if (bound) [_cmdBuf retainResource:bound];
@@ -3122,7 +3158,9 @@ static void xcmReportColorStore(XcmCommandBuffer *cb, XcmTexture *texture, NSUIn
     }
     Xm2vBuffer *bh = bound ? bound->_handle : nullptr;
     if (xcmTraceOn() && index < 32) { if (bh) _tFbufMask |= (1u << index); else _tFbufMask &= ~(1u << index); }
-    if (!xm2v_render_encoder_set_fragment_buffer(_handle, bh, offset, (uint32_t)index))
+    const bool ok = xm2v_render_encoder_set_fragment_buffer(_handle, bh, offset, (uint32_t)index);
+    if (index < 31) _fragmentOffsets[index] = ok && bh ? offset : NSUIntegerMax;
+    if (!ok)
         fprintf(stderr, "XCM setFragmentBuffer(%lu) FAILED: %s\n", (unsigned long)index, xm2v_last_error());
 }
 - (void)setFragmentBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index {
@@ -3170,7 +3208,12 @@ static void xcmReportColorStore(XcmCommandBuffer *cb, XcmTexture *texture, NSUIn
         sh = ((XcmSampler *)sampler)->_handle;
     }
     if (xcmTraceOn() && index < 32) { if (sh) _tFsampMask |= (1u << index); else _tFsampMask &= ~(1u << index); }
-    xm2v_render_encoder_set_fragment_sampler(_handle, sh, (uint32_t)index);
+    if (sh && index < 16 && sh == _plainSamplers[index]) {
+        xcmOmitRenderState(4);
+        return;
+    }
+    const bool ok = xm2v_render_encoder_set_fragment_sampler(_handle, sh, (uint32_t)index);
+    if (index < 16) _plainSamplers[index] = ok ? sh : nullptr;
 }
 - (void)setFragmentSamplerStates:(const id<MTLSamplerState> *)samplers withRange:(NSRange)range {
     for (NSUInteger i = 0; i < range.length; i++)
@@ -3189,6 +3232,7 @@ static void xcmReportColorStore(XcmCommandBuffer *cb, XcmTexture *texture, NSUIn
         sh = ((XcmSampler *)sampler)->_handle;
     }
     if (xcmTraceOn() && index < 32) { if (sh) _tFsampMask |= (1u << index); else _tFsampMask &= ~(1u << index); }
+    if (index < 16) _plainSamplers[index] = nullptr;
     xm2v_render_encoder_set_fragment_sampler_lod(_handle, sh, lodMin, lodMax, (uint32_t)index);
 }
 - (void)setVertexSamplerState:(id<MTLSamplerState>)sampler lodMinClamp:(float)lodMin lodMaxClamp:(float)lodMax atIndex:(NSUInteger)index {
@@ -3223,7 +3267,13 @@ static void xcmReportColorStore(XcmCommandBuffer *cb, XcmTexture *texture, NSUIn
 }
 - (void)setFragmentBufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index {
     if (!_handle || index >= 31 || !_fbufs[index]) return;
-    if (!xm2v_render_encoder_set_fragment_buffer(_handle, _fbufs[index]->_handle, offset, (uint32_t)index))
+    if (offset == _fragmentOffsets[index] && offset < _fbufs[index]->_length) {
+        xcmOmitRenderState(3);
+        return;
+    }
+    const bool ok = xm2v_render_encoder_set_fragment_buffer(_handle, _fbufs[index]->_handle, offset, (uint32_t)index);
+    _fragmentOffsets[index] = ok && _fbufs[index]->_handle ? offset : NSUIntegerMax;
+    if (!ok)
         fprintf(stderr, "XCM setFragmentBuffer(%lu) FAILED: %s\n", (unsigned long)index, xm2v_last_error());
 }
 - (void)setVertexBuffers:(const id<MTLBuffer> *)buffers offsets:(const NSUInteger *)offsets withRange:(NSRange)range {
@@ -3250,6 +3300,7 @@ static void xcmReportColorStore(XcmCommandBuffer *cb, XcmTexture *texture, NSUIn
         converted[index] = {viewport.originX, viewport.originY, viewport.width,
                             viewport.height, viewport.znear, viewport.zfar};
     }
+    _tHasVp = NO; // A multi-rectangle call replaces the scalar state.
     if (!xm2v_render_encoder_set_viewports(_handle, converted, count)) {
         fprintf(stderr, "XCM setViewports FAILED: %s\n", xm2v_last_error());
         return;
@@ -3272,6 +3323,7 @@ static void xcmReportColorStore(XcmCommandBuffer *cb, XcmTexture *texture, NSUIn
         const auto &rect = rects[index];
         converted[index] = {rect.x, rect.y, rect.width, rect.height};
     }
+    _tHasScissor = NO; // A multi-rectangle call replaces the scalar state.
     if (!xm2v_render_encoder_set_scissor_rects(_handle, converted, count)) {
         fprintf(stderr, "XCM setScissorRects FAILED: %s\n", xm2v_last_error());
         return;

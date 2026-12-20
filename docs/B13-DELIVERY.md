@@ -2,6 +2,16 @@
 
 **适用范围**为 yudi、兼容的 Android FKI、macOS 27.2（26B123）和 Anland。B13 使用带采样的直接渲染组合。旧工作盘有实机记录，新套件目前只有离线装配与脚本测试。默认安装包仍使用 `legacy`。
 
+## 访客关机检查
+
+`0031-linux64-decline-shutdown-stackshots.patch` 只在 hosted XNU 已进入关机时拒绝新的用户态栈快照。此时可能少一份卡顿报告。内核发起的诊断、已有报告读取、启动记录和 APFS 卸载保持原流程。只换宿主程序不会改变正在运行的访客内核。
+
+在主仓执行 `python3 tools/check-hosted-shutdown.py "$DVM_ROOT/out/k27/xnu"` 检查已打补丁的源码。实机使用独立工作盘，在新 KC 启动后正常关机，按同次启动的日志顺序检查以下三项。
+
+1. `YUDI_SHUTDOWN_STACKSHOT` 同时包含 `willshutdown=1` 与 `result=ENOTSUP`。若这次没有快照请求，只能确认正常退出。
+2. `numMountedAPFSVolumes 0` 与 `vfs_unmountall(system) end`。
+3. `guest halted, run ended`、当前加载器退出及安装器回执 `YUDI_GUEST_HALTED`。出现 panic 或丢失关机回执时停止切换。
+
 ## 取得配套版本
 
 1. 在 [Build yudi installation kit](../.github/workflows/install-kit.yml) 选择目标分支，手动运行并选 `graphics = b13`。等待所有子任务通过。下载同一次运行的 `yudi-install-kit`。需要验收时另取同一次运行的 `yudi-source` 和 `yudi-b13-helpers`。解开源码包里的 `yudi-source.tar.gz`。工具包单独解压到空目录。

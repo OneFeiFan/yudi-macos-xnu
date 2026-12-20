@@ -1059,7 +1059,7 @@ diff --git a/source/xnulinux/gpu/xnu-m2v-remote/server.c b/source/xnulinux/gpu/x
  #include "proto.h"
  #ifndef XR_RING
  #include "local_fd.h"
-@@ -48,7 +49,7 @@
+@@ -50,7 +51,7 @@
      render8_enabled = supports_render8();
      atomic_store_explicit(&command_ring->render_schema, render8_enabled ? XR_RENDER8_SCHEMA : 0,
                            memory_order_relaxed);
@@ -1068,7 +1068,7 @@ diff --git a/source/xnulinux/gpu/xnu-m2v-remote/server.c b/source/xnulinux/gpu/x
                            (render8_enabled ? XR_CAP_RENDER8 : 0), memory_order_release);
      atomic_store_explicit(&f->tag, XR_FACTS_V1, memory_order_release);
  }
-@@ -164,11 +165,108 @@
+@@ -166,11 +167,108 @@
      _exit(2);
  }
  
@@ -1177,14 +1177,16 @@ diff --git a/source/xnulinux/gpu/xnu-m2v-remote/server.c b/source/xnulinux/gpu/x
      size_t available = xr_ring_available(command_ring, lane, pos, false, true);
      if (!available) _exit(0);
      size_t off = pos & (XR_CHANNEL - 1);
-@@ -201,8 +299,20 @@
+@@ -203,10 +301,22 @@
      if (ready && yudi_host_render_v1 && !h->req && xr_is_render(h->op & ~XR_RENDER8)) {
          struct render_run run = { .header = *h };
+         bool hinted = xr_coop_begin(&coop, available);
          uint64_t schema = render8_enabled ? XR_RENDER8_SCHEMA : XR_RENDER_SCHEMA;
 +        uint64_t cpu0=trace?xt10_cpu_us():0;
 +        uint64_t xt_draw_start=trace ? xt_tick() : 0;
          yudi_host_render_v1(schema, &run, p, available, pos, &lane->consumer,
                              &command_ring->stopped, obj, object_kind, nobj);
+         if (hinted) xr_coop_end(&coop, run.bytes);
 +        xt_finish(xt_draw_start,XT_RUST,run.calls);
 +        if (trace && run.calls) {
 +            uint64_t stop=xt_tick(),cpu=xt10_cpu_us()-cpu0;
@@ -1198,7 +1200,7 @@ diff --git a/source/xnulinux/gpu/xnu-m2v-remote/server.c b/source/xnulinux/gpu/x
          if (run.calls) {
              st_msgs += run.calls;
              st_bytes += run.bytes;
-@@ -275,19 +385,29 @@
+@@ -279,19 +389,29 @@
      answer_parts(req, a, an, b, bn, -1);
  }
  static void sv_answer(uint64_t req, const void *p, uint64_t n) { answer2(req, p, n, 0, 0); }
@@ -1229,7 +1231,7 @@ diff --git a/source/xnulinux/gpu/xnu-m2v-remote/server.c b/source/xnulinux/gpu/x
  }
  // What a message holds is read through these: nothing past its end (sv_end). A message that is too short for what it
  // says sets sv_bad, reads as zeroes, and its call is not made.
-@@ -629,7 +749,7 @@
+@@ -633,7 +753,7 @@
      }
      atomic_fetch_add(&p->refs, 1);
      if (!xm2v_command_buffer_add_completed_handler(j->cb, pushed_terminal, p, dropped_terminal)) goto refused;
@@ -1238,7 +1240,7 @@ diff --git a/source/xnulinux/gpu/xnu-m2v-remote/server.c b/source/xnulinux/gpu/x
          // Enqueued failures retire in queue order. An early refusal never
          // invokes the completed handler and cannot be submitted again.
          if (xm2v_command_buffer_status(j->cb) < 2) goto refused;
-@@ -734,6 +854,15 @@
+@@ -738,6 +858,15 @@
  #ifdef XR_RING
      if (plane && !sv_plane_valid(plane, id, len, opts)) { sv_answer_u64(req, 0); return; }
      const bool timed = plane && trace;
@@ -1254,7 +1256,7 @@ diff --git a/source/xnulinux/gpu/xnu-m2v-remote/server.c b/source/xnulinux/gpu/x
      unsigned long start = timed ? now_us() : 0;
      Xm2vTexture *texture = NULL;
  #endif
-@@ -744,8 +873,10 @@
+@@ -748,8 +877,10 @@
  #ifdef XR_RING
      int fd = take_backing(token, len);
      unsigned long grant = timed ? now_us() : 0;
@@ -1265,7 +1267,7 @@ diff --git a/source/xnulinux/gpu/xnu-m2v-remote/server.c b/source/xnulinux/gpu/x
      if (plane && s->buf) {
          texture = xm2v_buffer_new_iosurface_plane(s->buf, &plane->desc, 0, plane->pitch, false);
          if (!texture) {
-@@ -755,6 +886,7 @@
+@@ -759,6 +890,7 @@
          }
      }
      unsigned long created = timed ? now_us() : 0;
@@ -1273,7 +1275,7 @@ diff --git a/source/xnulinux/gpu/xnu-m2v-remote/server.c b/source/xnulinux/gpu/x
  #else
      s->buf = xr_maps_bind(session_maps, sv_obj(dev), token, len, &base);
  #endif
-@@ -794,7 +926,12 @@
+@@ -798,7 +930,12 @@
  #ifdef XR_RING
      unsigned long queued = timed ? now_us() : 0;
  #endif
@@ -1286,7 +1288,7 @@ diff --git a/source/xnulinux/gpu/xnu-m2v-remote/server.c b/source/xnulinux/gpu/x
  #ifdef XR_RING
      if (timed) {
          unsigned long complete = now_us();
-@@ -828,6 +965,8 @@
+@@ -832,6 +969,8 @@
      if (op < OP_COUNT) ++calls[op];
      uint64_t now = now_us();
      if (now < next && !drain) return;
@@ -1295,7 +1297,7 @@ diff --git a/source/xnulinux/gpu/xnu-m2v-remote/server.c b/source/xnulinux/gpu/x
      fprintf(stderr, "m2v_ring pid=%d mono_us=%lu published=%lu tx_direct=%lu consumed=%lu headers=%lu rx_direct=%lu direct_calls=%lu\n",
              getpid(), (unsigned long)now,
              (unsigned long)atomic_load_explicit(&command_ring->lane[0].producer, memory_order_acquire),
-@@ -869,6 +1008,7 @@
+@@ -879,6 +1018,7 @@
          struct xr_hdr h;
  #ifdef XR_RING
          uint8_t *m = sv_front(&h, ready);
@@ -1303,7 +1305,7 @@ diff --git a/source/xnulinux/gpu/xnu-m2v-remote/server.c b/source/xnulinux/gpu/x
          result_kind = xr_result_kind(h.op);
  #else
          rd(&h, sizeof h);
-@@ -1122,7 +1262,15 @@
+@@ -1132,7 +1272,15 @@
  
          case OP_xm2v_command_buffer_new: { uint64_t nid = sv_u64(&m); void *q = sv_obj(sv_u64(&m)); void *o = q && !sv_bad ? xm2v_command_buffer_new(q) : 0; sv_set(nid, o); if (!o) sv_fail(h.op); break; }
          case OP_xm2v_command_buffer_release: { uint64_t id = sv_u64(&m); void *o = sv_obj(id); sv_set(id, 0); if (o) put_cb(o, NULL); break; }
@@ -1320,7 +1322,7 @@ diff --git a/source/xnulinux/gpu/xnu-m2v-remote/server.c b/source/xnulinux/gpu/x
          case OP_xm2v_command_buffer_status: {
              void *o = sv_obj(sv_u64(&m)); uint64_t n = sv_count(&m, 8), nb = 0;
              if (!o || sv_bad) { uint64_t r[2] = { 5, 0 }; sv_answer(h.req, r, 16); break; }
-@@ -1233,6 +1381,9 @@
+@@ -1243,6 +1391,9 @@
          if (sync) trace_sync(SYNC_CALL, h.op, start, drain);
  #ifdef XR_RING
          if (trace && h.req) report_queries(h.op, drain);

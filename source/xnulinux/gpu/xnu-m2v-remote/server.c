@@ -29,6 +29,8 @@ struct sarg { uint64_t buf_id, base; };	// an argument encoder's argument buffer
 
 #ifdef XR_RING
 #include "gen_render.h"
+#include "decoder-sched.h"
+static struct xr_coop coop;
 static struct xr_ring *command_ring;
 static int grants_fd;
 _Static_assert((unsigned)OP_COUNT <= XR_QUERY_SLOTS, "query slots");
@@ -200,9 +202,11 @@ again:
     // consumes zero bytes, preserving the old decoder and its replies.
     if (ready && yudi_host_render_v1 && !h->req && xr_is_render(h->op & ~XR_RENDER8)) {
         struct render_run run = { .header = *h };
+        bool hinted = xr_coop_begin(&coop, available);
         uint64_t schema = render8_enabled ? XR_RENDER8_SCHEMA : XR_RENDER_SCHEMA;
         yudi_host_render_v1(schema, &run, p, available, pos, &lane->consumer,
                             &command_ring->stopped, obj, object_kind, nobj);
+        if (hinted) xr_coop_end(&coop, run.bytes);
         if (run.calls) {
             st_msgs += run.calls;
             st_bytes += run.bytes;
@@ -833,6 +837,9 @@ static void report_queries(uint32_t op, bool drain) {
             (unsigned long)atomic_load_explicit(&command_ring->lane[0].producer, memory_order_acquire),
             (unsigned long)atomic_load_explicit(&command_ring->direct_tx, memory_order_relaxed),
             st_bytes, (unsigned long)header_bytes(st_msgs, render_compact), (unsigned long)direct_rx, (unsigned long)direct_calls);
+    if (coop.enabled || coop.error)
+        fprintf(stderr, "m2v_coop pid=%d raised=%lu restored=%lu bytes=%lu errno=%d\n",
+                getpid(), coop.raised, coop.restored, coop.bytes, coop.error);
     if (render_runs)
         fprintf(stderr, "m2v_render pid=%d mono_us=%lu runs=%lu calls=%lu\n",
                 getpid(), (unsigned long)now, (unsigned long)render_runs, (unsigned long)render_calls);
@@ -862,6 +869,9 @@ static void report_queries(uint32_t op, bool drain) {
 static void serve(void) {
     bool ready = false;
     trace = getenv("YUDI_M2V_TRACE") != NULL;
+#ifdef XR_RING
+    xr_coop_init(&coop, getenv("YUDI_M2V_TUNE"));
+#endif
     unsigned long next_placement = 0;
     size_t cap = 0; uint8_t *msg = NULL;
     if (stats) { pthread_t t; pthread_create(&t, 0, stats_thread, 0); }

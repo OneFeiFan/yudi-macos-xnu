@@ -1,0 +1,53 @@
+Subject: [PATCH] linux64: decline new userspace stackshots during shutdown
+
+--- a/osfmk/kern/kern_stackshot.c
++++ b/osfmk/kern/kern_stackshot.c
+@@ -37,6 +37,8 @@
+ #if defined(__arm64__)
+ #include <arm/cpu_internal.h>
+ #include <linux64/linux64.h>
++#include <kern/misc_protos.h>
++extern boolean_t IOPMRootDomainGetWillShutdown(void);
+ #endif /* __arm64__ */
+ #ifdef IMPORTANCE_INHERITANCE
+ #include <ipc/ipc_importance.h>
+@@ -2413,7 +2415,7 @@
+ 	bool did_copyout = false;
+ 	uint32_t bytes_traced = 0;
+ 	uint32_t stackshot_estimate = 0;
+-	struct kdp_snapshot_args snapshot_args;
++	struct kdp_snapshot_args snapshot_args = { 0 };
+ 
+ 	void * buf_to_free = NULL;
+ 	int size_to_free = 0;
+@@ -2570,6 +2572,30 @@
+ 		}
+ 		goto error_early_exit;
+ 	}
++
++#if defined(__arm64__)
++	/*
++	 * Once shutdown starts, a hosted CPU in synchronous host I/O may
++	 * miss the debugger rendezvous. Decline new userspace captures
++	 * before dispatching any IPIs. Existing reports and boot profiles
++	 * have already returned above. Keep kernel diagnostics available.
++	 */
++	if (stackshot_from_user && linux64_hook && IOPMRootDomainGetWillShutdown()) {
++		static bool reported; /* serialized by the stackshot lock */
++		if (!reported) {
++			struct proc *caller = get_bsdtask_info(current_task());
++			char name[32] = { 0 };
++			reported = true;
++			if (caller != NULL) {
++				proc_name_kdp(caller, name, sizeof(name));
++			}
++			printf("YUDI_SHUTDOWN_STACKSHOT pid=%d name=%s target=%d willshutdown=1 result=ENOTSUP\n",
++			    caller != NULL ? proc_pid(caller) : -1, name, (int)snapshot_args.pid);
++		}
++		error = KERN_NOT_SUPPORTED;
++		goto error_early_exit;
++	}
++#endif
+ 
+ 	stackshot_duration_prior_abs = 0;
+ 	stackshot_initial_estimate_adj = os_atomic_load(&stackshot_estimate_adj, relaxed);

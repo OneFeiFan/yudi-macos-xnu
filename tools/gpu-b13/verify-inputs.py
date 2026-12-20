@@ -23,9 +23,9 @@ def verify(folder, manifest, section):
 
 
 def verify_arm_host(folder):
-    # B13b's archived, path-normalized .d inventory. Only the two local trees
+    # B13 draw batching, path-normalized .d inventory. Only the two local trees
     # are covered here. --locked and the pinned toolchain cover other inputs.
-    expected = "313f2bbeb34aee3dee17553aa60344d6f0c29ab2819321287b4bbcf9dc2d7af0"
+    expected = "84adaae33b85bbf53935932ac4b94f6a69cc855cbe99b8eb500f0d0f9fff9ef7"
     depfile = folder / "target/aarch64-unknown-linux-gnu/release/libxnu_m2v.d"
     sources = {}
     stages = set()
@@ -53,6 +53,7 @@ def verify_source():
     overlay = json.loads((root / "tools/gpu-b13/overlay.json").read_text())
     required = {"tools/gpu-b13/instrumented.patch", "tools/gpu-b13/overlay.json",
                 "tools/gpu-b13/runtime.patch", "source/xnulinux/gpu/xnu-m2v-remote/gen.py"}
+    required.update(name for name, pair in overlay.items() if name.startswith("source/") and pair[0])
     required.update(map(normpath, manifest["candidate_input_sha256"]))
     for name, digest in manifest["guest_input_sha256"].items():
         key = normpath(name)
@@ -61,6 +62,9 @@ def verify_source():
     if required - listed:
         raise ValueError(f"Unlisted B13 inputs: {sorted(required - listed)}")
 
+    # Keep the original B13 record intact. The current guest elides repeated state.
+    plugin_path = next(k for k in manifest["guest_input_sha256"] if k.endswith("/XnuCpuMetalPlugin.mm"))
+    manifest["guest_input_sha256"][plugin_path] = overlay[normpath(plugin_path)][1]
     verify(root, manifest, "candidate_input_sha256")
     with TemporaryDirectory() as tmp:
         dest = Path(tmp) / "instrumented"

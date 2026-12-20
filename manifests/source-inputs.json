@@ -1,6 +1,22 @@
 {
   "schema": 1,
   "groups": {
+    "shared_scanout": [
+      "source/graphics/scanout-provider/shared_scanout.h",
+      "source/graphics/scanout-provider/yudi-scanout/Makefile",
+      "source/graphics/scanout-provider/yudi-scanout/yudi_scanout.c",
+      "source/xnulinux/iosurface_import.h",
+      "source/xnulinux/shared_scanout.h",
+      "source/xnulinux/xnu-ko/Makefile",
+      "source/xnulinux/xnu-ko/adt.c",
+      "source/xnulinux/xnu-ko/adt.h",
+      "source/xnulinux/xnu-ko/macho.c",
+      "source/xnulinux/xnu-ko/macho.h",
+      "source/xnulinux/xnu-ko/world.S",
+      "source/xnulinux/xnu-ko/world.h",
+      "source/xnulinux/xnu-ko/xnu_main.c",
+      "source/xnulinux/xnu-ko/xrt.h"
+    ],
     "workflows": [
       ".github/workflows/ci.yml",
       ".github/workflows/m2v-ring-probes.yml",
@@ -25,6 +41,7 @@
       "source/xnulinux/gpu/xnu-m2v-remote/client.c",
       "source/xnulinux/gpu/xnu-m2v-remote/server.c",
       "source/xnulinux/gpu/xnu-m2v-remote/hostcall.c",
+      "source/xnulinux/gpu/xnu-m2v-remote/decoder-sched.h",
       "source/xnulinux/gpu/xnu-m2v-remote/gen.py",
       "source/xnulinux/gpu/xnu-m2v-remote/host_dma.rs",
       "source/xnulinux/gpu/xnu-m2v-remote/host_probe.rs",
@@ -83,6 +100,8 @@
       "tests/test_metal_commit_buffers.py",
       "tests/test_scanout_reopen.py",
       "tests/test_scanout_delta.py",
+      "tests/test_scanout_order.py",
+      "tests/test_metal_state_omit.py",
       "tests/test_source_snapshot.py",
       "tools/guest-tests/safari/stress.html",
       "tools/guest-tests/safari/README.md",
@@ -192,6 +211,7 @@
       "source/xnulinux/gpu/xnu-m2v-remote/check-ring-plane.py",
       "source/xnulinux/gpu/xnu-m2v-remote/check-ring-render.c",
       "source/xnulinux/gpu/xnu-m2v-remote/check-ring.c",
+      "source/xnulinux/gpu/xnu-m2v-remote/check-decoder-tune.c",
       "source/xnulinux/gpu/xnu-m2v-remote/check-shared.py",
       "source/xnulinux/gpu/xnu-m2v-remote/check-window-pair.py",
       "source/xnulinux/gpu/xnu-m2v-remote/host-release.c",
@@ -223,6 +243,8 @@
       "tools/gpu-b13/pair.py",
       "tools/gpu-b13/prepare.py",
       "tools/gpu-b13/record.rs",
+      "tools/gpu-b13/queue_wait.py",
+      "tools/gpu-b13/check_batch.py",
       "tools/gpu-b13/runtime.patch",
       "tools/gpu-b13/timer.py",
       "tools/gpu-b13/verify-inputs.py",
@@ -314,9 +336,11 @@
       "source/xnulinux/xnu-patches/0028-linux64-align-user-entry-stack.patch",
       "source/xnulinux/xnu-patches/0029-linux64-vfork-as-fork.patch",
       "source/xnulinux/xnu-patches/0030-linux64-native-cryptex-lookup.patch",
+      "source/xnulinux/xnu-patches/0031-linux64-decline-shutdown-stackshots.patch",
       "source/xnulinux/xnu-patches/include/linux64.h",
       "source/xnulinux/xnu-patches/include/linux64_abi.h",
       "source/xnulinux/xnu-patches/kc-keep-extra.txt",
+      "tools/check-hosted-shutdown.py",
       "tools/get-stock-kc.py"
     ],
     "b13_acceptance": [
@@ -384,6 +408,8 @@
     ]
   },
   "complete_trees": [
+    "source/xnulinux/xnu-ko",
+    "source/graphics/scanout-provider",
     "source/graphics/display-bridge",
     "source/graphics/host",
     "source/xnulinux/gpu/xnu-cpu-metal/patches/metal2vulkan",
