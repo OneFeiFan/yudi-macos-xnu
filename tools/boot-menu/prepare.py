@@ -43,9 +43,11 @@ def replay(fox, dest, patch):
     pages = ET.parse(dest / FILES[1])
     for mode in ("desktop", "probe", "native"):
         name = "yudi_" + mode
-        button = pages.findall(f".//page[@name='reboot']/listbox/listitem/action[@function='page']")
-        if sum(a.text == name for a in button) != 1:
-            raise ValueError("Missing or ambiguous menu entry")
+        buttons = [item.findall("action") for item in pages.findall(".//page[@name='reboot']/listbox/listitem")
+                   if any(a.text == name for a in item.findall("action[@function='page']"))]
+        if len(buttons) != 1 or [(a.get("function"), a.text) for a in buttons[0]] != [
+                ("overlay", None), ("page", name)]:
+            raise ValueError(f"Expected one menu entry clearing the overlay before {name}")
         actions = pages.findall(f".//page[@name='{name}']/slider/action")
         route = ("yudiHost", "start") if mode == "native" else ("reboot", "yudi-" + mode)
         if len(actions) != 1 or (actions[0].get("function"), actions[0].text) != route:

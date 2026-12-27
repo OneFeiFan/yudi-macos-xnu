@@ -14,20 +14,20 @@
 
 #define COUNT(a) (sizeof(a)/sizeof((a)[0]))
 #define PTR(p) ((uintptr_t)(p))
-enum { WIDTH = 2880, HEIGHT = 1800, PITCH = WIDTH * 4, SLOTS = 2, MAX_LAYERS = 4 };
+enum { WIDTH = 2880, HEIGHT = 1800, PITCH = WIDTH * 4, SLOTS = 2, YUDI_MIXERS = 2 };
 struct plane {
     uint32_t id, prop[11];
 };
 struct panel {
     int fd, dma[SLOTS];
     uint32_t fb[SLOTS], gem[SLOTS], conn, crtc, blob, route, mode, active, hz;
-    struct plane planes[MAX_LAYERS];
+    struct plane planes[YUDI_MIXERS];
     unsigned count;
     int scanning;
 };
 
 struct transaction {
-    uint32_t ids[2 + MAX_LAYERS], counts[2 + MAX_LAYERS], keys[64];
+    uint32_t ids[2 + YUDI_MIXERS], counts[2 + YUDI_MIXERS], keys[64];
     uint64_t values[64];
     uint32_t n, total;
 };
@@ -49,9 +49,11 @@ static int put(struct transaction *t, uint32_t obj, uint32_t key, uint64_t value
 static int commit(struct panel *p, int slot, int test) {
     struct transaction t = {0};
     int enable = slot >= 0, initial = !p->scanning || !enable;
-    if (slot >= SLOTS || !p->count || p->count > MAX_LAYERS || WIDTH % p->count) return -1;
-    if (initial && (put(&t, p->conn, p->route, enable ? p->crtc : 0) ||
-                    put(&t, p->crtc, p->mode, enable ? p->blob : 0) ||
+    if (slot >= SLOTS || p->count != YUDI_MIXERS) return -1;
+    // Include the route on every flip, like minuitwrp update_plane_fb().
+    // Both SDE mixers must switch to the same buffer in one transaction.
+    if (put(&t, p->conn, p->route, enable ? p->crtc : 0)) return -1;
+    if (initial && (put(&t, p->crtc, p->mode, enable ? p->blob : 0) ||
                     put(&t, p->crtc, p->active, enable))) return -1;
     for (unsigned i=0; i<p->count; ++i) {
         const struct plane *plane = &p->planes[i];
@@ -67,8 +69,7 @@ static int commit(struct panel *p, int slot, int test) {
         if (key[10] && put(&t, plane->id, key[10], i/2)) return -1;
     }
     struct drm_mode_atomic a = {
-        .flags=(initial ? DRM_MODE_ATOMIC_ALLOW_MODESET : 0) |
-               (test ? DRM_MODE_ATOMIC_TEST_ONLY : 0),
+        .flags=DRM_MODE_ATOMIC_ALLOW_MODESET | (test ? DRM_MODE_ATOMIC_TEST_ONLY : 0),
         .count_objs=t.n, .objs_ptr=PTR(t.ids), .count_props_ptr=PTR(t.counts),
         .props_ptr=PTR(t.keys), .prop_values_ptr=PTR(t.values)
     };
@@ -138,6 +139,17 @@ static int panel_close(struct panel *p) {
     return rc;
 }
 
+// Follow OrangeFox's first preferred mode (otherwise the first mode).
+// Choosing by refresh can change the porch / vtotal even at identical size.
+static const struct drm_mode_modeinfo *panel_mode(
+        const struct drm_mode_modeinfo *modes, unsigned count) {
+    if (!count) return NULL;
+    unsigned i=0;
+    while (i<count && !(modes[i].type & DRM_MODE_TYPE_PREFERRED)) ++i;
+    const struct drm_mode_modeinfo *m=&modes[i<count ? i : 0];
+    return m->hdisplay==WIDTH && m->vdisplay==HEIGHT && m->vrefresh ? m : NULL;
+}
+
 static int setup(struct panel *p, const char *path) {
     *p=(struct panel){.fd=-1,.dma={-1,-1}};
     int fd=p->fd=open(path,O_RDWR|O_CLOEXEC);
@@ -159,12 +171,7 @@ static int setup(struct panel *p, const char *path) {
         if (ioctl(fd,DRM_IOCTL_MODE_GETCONNECTOR,&c) || c.connection!=1 ||
             c.connector_type!=DRM_MODE_CONNECTOR_DSI || c.count_modes>COUNT(modes) ||
             c.count_encoders>COUNT(encoders)) continue;
-        struct drm_mode_modeinfo *m=NULL;
-        for (unsigned j=0; j<c.count_modes; ++j) {
-            if (modes[j].hdisplay!=WIDTH || modes[j].vdisplay!=HEIGHT) continue;
-            if (!m || (modes[j].type & DRM_MODE_TYPE_PREFERRED)) m=&modes[j];
-            if (modes[j].vrefresh==60) { m=&modes[j]; break; }
-        }
+        const struct drm_mode_modeinfo *m=panel_mode(modes,c.count_modes);
         if (!m) continue;
         for (unsigned j=0; j<c.count_encoders && !crtc_bit; ++j) {
             struct drm_mode_get_encoder enc={.encoder_id=encoders[j]};
@@ -176,7 +183,9 @@ static int setup(struct panel *p, const char *path) {
         }
         if (!crtc_bit) continue;
         p->conn=c.connector_id;
-        p->hz=m->vrefresh ? m->vrefresh : 60;
+        p->hz=m->vrefresh;
+        printf("YUDI_NATIVE_MODE name=%.32s clock=%u htotal=%u vtotal=%u preferred=%d\n",
+               m->name,m->clock,m->htotal,m->vtotal,!!(m->type & DRM_MODE_TYPE_PREFERRED));
         struct drm_mode_create_blob b={.length=sizeof(*m),.data=PTR(m)};
         if (ioctl(fd, DRM_IOCTL_MODE_CREATEPROPBLOB,&b)) return -1;
         p->blob=b.blob_id;
@@ -192,7 +201,7 @@ static int setup(struct panel *p, const char *path) {
     struct drm_mode_get_plane_res pr={.plane_id_ptr=PTR(plane_ids),.count_planes=COUNT(plane_ids)};
     if (ioctl(fd,DRM_IOCTL_MODE_GETPLANERESOURCES,&pr) || pr.count_planes>COUNT(plane_ids)) return -1;
     unsigned usable=0;
-    for (unsigned i=0; i<pr.count_planes && usable<MAX_LAYERS; ++i) {
+    for (unsigned i=0; i<pr.count_planes && usable<YUDI_MIXERS; ++i) {
         uint32_t formats[256];
         struct drm_mode_get_plane pl={.plane_id=plane_ids[i], .format_type_ptr=PTR(formats),
                                       .count_format_types=COUNT(formats)};
@@ -205,17 +214,14 @@ static int setup(struct panel *p, const char *path) {
         if (!discover_props(fd,pl.plane_id,DRM_MODE_OBJECT_PLANE,plane_props,candidate.prop,11))
             p->planes[usable++]=candidate;
     }
-    if (!usable) return -1;
+    // On yudi each 1440-wide mixer needs its own half of the same linear
+    // image. A single 2880-wide plane passes TEST_ONLY but underruns on DSI.
+    if (usable!=YUDI_MIXERS) {errno=ENODEV;return -1;}
+    p->count=usable;
     int heap=open("/dev/dma_heap/system",O_RDONLY|O_CLOEXEC);
     if (heap<0) return -1;
     int rc=target(p,0,heap) || target(p,1,heap);
     close(heap);
     if (rc) return -1;
-    const unsigned choices[]={1,2,4};
-    for (unsigned i=0; i<COUNT(choices); ++i) {
-        if (choices[i]>usable) continue;
-        p->count=choices[i];
-        if (!commit(p,0,1) && !commit(p,1,1)) return 0;
-    }
-    return -1;
+    return commit(p,0,1) || commit(p,1,1) ? -1 : 0;
 }

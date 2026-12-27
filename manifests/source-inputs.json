@@ -577,6 +577,7 @@
       "tools/boot-menu/load-probe.c",
       "tools/boot-menu/offline-kit.py",
       "tools/boot-menu/prepare.py",
+      "tools/boot-menu/repack-panel.sh",
       "tools/boot-menu/recovery-kit.py",
       "tools/boot-menu/service.sh",
       "tools/boot-menu/yudi-once.hpp",

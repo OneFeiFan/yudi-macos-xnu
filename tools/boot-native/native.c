@@ -48,7 +48,8 @@ static int accept_producer(struct client *cl, struct panel *p, int control) {
         setsockopt(control,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout))) return -1;
     struct ctrl_msg header;
     if (recv_all(control,&header,sizeof(header)) || header.type!=CTRL_MSG_PRODUCER_HELLO || header.size) return -1;
-    struct screen_info info={WIDTH,HEIGHT,2,p->hz*1000};
+    // Keep the original producer cadence independent of the physical timing.
+    struct screen_info info={WIDTH,HEIGHT,SLOTS,(p->hz>60 ? 60 : p->hz)*1000};
     header=(struct ctrl_msg){CTRL_MSG_SCREEN_INFO,sizeof(info)};
     if (send_all(control,&header,sizeof(header)) || send_all(control,&info,sizeof(info)) ||
         recv_all(control,&header,sizeof(header)) || header.type!=CTRL_MSG_PICKUP_FDS || header.size) return -1;
@@ -140,7 +141,9 @@ static int emit(struct input *in, int fd) {
     if (fd<0 || (!in->sent && !in->down) || !in->changed) return 0;
     struct InputEvent ev={.type=INPUT_TYPE_TOUCH};
     ev.touch.action=!in->down ? INPUT_ACTION_UP : in->sent ? INPUT_ACTION_MOVE : INPUT_ACTION_DOWN;
-    // OrangeFox TW_ROTATION=270: portrait axes -> the native landscape panel.
+    // yudi NVT coordinates are portrait even with 28799/17999 axis maxima.
+    // Across the physical panel X grows with raw Y and Y falls with raw X.
+    // Transform once over the whole display, never within the two DSI halves.
     ev.touch.x=normalize(in->y)*(WIDTH-1);
     ev.touch.y=(1-normalize(in->x))*(HEIGHT-1);
     struct data_msg msg={DATA_MSG_INPUT_EVENT,sizeof(ev)};
@@ -228,8 +231,8 @@ static int run(struct panel *p,const char *path,const char *touch) {
     if (n<0) {perror("input");goto out;}
     lfd=listen_private(path);
     if (lfd<0) {perror("listen");goto out;}
-    printf("YUDI_NATIVE_READY width=%d height=%d hz=%u planes=%u slots=%d\n",
-           WIDTH,HEIGHT,p->hz,p->count,SLOTS);
+    printf("YUDI_NATIVE_READY width=%d height=%d hz=%u planes=%u slots=%d left=%u right=%u\n",
+           WIDTH,HEIGHT,p->hz,p->count,SLOTS,p->planes[0].id,p->planes[1].id);
     while (!stopping) {
         pf[0].fd=control<0 ? lfd : control;
         pf[1].fd=fence<0 ? cl.fd[FENCE] : fence;

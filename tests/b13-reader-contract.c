@@ -21,10 +21,10 @@ int __wrap_ioctl(int fd, unsigned long op, ...) {
     return 0;
 }
 
-static int metadata(char *s) {
+static int metadata(char *s, size_t size) {
     FILE *f = fmemopen(s, strlen(s), "r");
     assert(f);
-    int result = matches(f, 4096000);
+    int result = matches(f, size);
     fclose(f);
     return result;
 }
@@ -36,6 +36,18 @@ int main(int argc, char **argv) {
     char direct[] = "display-bridge\0/data/local/tmp/display_daemon.sock\0fallback\0" "1280\0" "800\0input";
     char loader[] = "/kit/lib/ld-linux-aarch64.so.1\0--library-path\0/kit/lib\0"
         "/kit/bin/display-bridge\0/data/local/tmp/display_daemon.sock\0fallback\0" "1920\0" "1080\0input";
+#ifdef YUDI_RECOVERY_SCANOUT
+    char panel[] = "/system/bin/yudi-native-display\0/tmp/yudi-recovery-live/display.sock";
+    assert(frame_bytes(panel, sizeof panel) == 21430272);
+    assert(!frame_bytes(panel, sizeof panel - 1));
+    panel[sizeof panel - 2] = 'X';
+    assert(!frame_bytes(panel, sizeof panel));
+    assert(!frame_bytes(direct, sizeof direct));
+    assert(!frame_bytes(loader, sizeof loader));
+    assert(metadata("size:\t21430272\nexp_name:\tsystem\n", 21430272));
+    assert(!metadata("size:\t20736000\nexp_name:\tsystem\n", 21430272));
+    assert(!metadata("size:\t21430272\nexp_name:\tyudi-dma16\n", 21430272));
+#else
     assert(frame_bytes(direct, sizeof direct) == 4096000);
     assert(frame_bytes(loader, sizeof loader) == 1920 * 1080 * 4);
     assert(!frame_bytes(direct, sizeof direct - 1));
@@ -47,10 +59,13 @@ int main(int argc, char **argv) {
     assert(!frame_bytes(direct, sizeof direct));
     char large[] = "display-bridge\0/data/local/tmp/display_daemon.sock\0x\0" "2147483647\0" "2147483647\0x";
     assert(!frame_bytes(large, sizeof large));
-    assert(metadata("size:\t4096000\ncount:\t2\nexp_name:\tyudi-dma16\n"));
-    assert(!metadata("size:\t4096000\nexp_name:\tnot-yudi-dma16\n"));
-    assert(!metadata("size:\t128\nexp_name:\tyudi-dma16\n"));
-    assert(!metadata("size:\t4096000\nexp_name:\tyudi-dma16\nsize:\t4096000\n"));
+    assert(metadata("size:\t4096000\ncount:\t2\nexp_name:\tyudi-dma16\n", 4096000));
+    assert(!metadata("size:\t4096000\nexp_name:\tnot-yudi-dma16\n", 4096000));
+    assert(!metadata("size:\t128\nexp_name:\tyudi-dma16\n", 4096000));
+    assert(!metadata("size:\t4096000\nexp_name:\tyudi-dma16\nsize:\t4096000\n", 4096000));
+
+    assert(!metadata("size:\t4096000\nexp_name:\tsystem\n", 4096000));
+#endif
 
     FILE *f = tmpfile();
     assert(f);

@@ -15,6 +15,13 @@ static int fake_clock(clockid_t,struct timespec *);
 #include <sys/wait.h>
 #include "anland_device.h"
 
+// Three physical presses on Calculator. Button centres were measured from
+// the scanout, independently of the event8 coordinates. Allow finger jitter.
+static const struct {int x,y,cx,cy;} nvt[]={
+    {13183,3087,508,984}, // 7
+    {12943,4869,756,984}, // 9
+    {9151,3162,508,1228}, // 1
+};
 static int flip_count, can_flip, bad_sync;
 static struct client *active;
 static int samples;
@@ -41,6 +48,7 @@ int __wrap_ioctl(int fd,unsigned long request,...) {
     struct drm_mode_atomic *t=va_arg(a,struct drm_mode_atomic *);
     va_end(a);
     assert(!(t->flags&DRM_MODE_ATOMIC_NONBLOCK));
+    assert(t->flags&DRM_MODE_ATOMIC_ALLOW_MODESET);
     uint32_t *counts=(void *)(uintptr_t)t->count_props_ptr;
     uint64_t *values=(void *)(uintptr_t)t->prop_values_ptr;
     if (t->flags&DRM_MODE_ATOMIC_TEST_ONLY) {
@@ -52,7 +60,8 @@ int __wrap_ioctl(int fd,unsigned long request,...) {
     if (!can_flip) return -1;
     if (flip_count==0) assert(t->count_objs==4 && values[3]==30 && values[14]==30);
     else if (flip_count<4) {
-        assert(t->count_objs==2 && values[0]==30u+(unsigned)(flip_count%2) && values[1]==values[0]);
+        assert(t->count_objs==3 && counts[0]==1 && values[0]==2);
+        assert(values[1]==30u+(unsigned)(flip_count%2) && values[2]==values[1]);
     } else assert(t->count_objs==4 && !values[0] && !values[3] && !values[5]);
     flip_count++;
     return 0;
@@ -93,6 +102,13 @@ static void producer(const char *path, struct panel *p) {
                 assert(ev.type==ANLAND_DEVICE_IN_TOUCH && ev.touch.action==i);
                 assert(ev.touch.x==WIDTH-1 && ev.touch.y==HEIGHT-1);
             }
+            for (unsigned j=0;j<COUNT(nvt);j++) for (int i=0;i<2;i++) {
+                anland_device_input_t ev;
+                assert(anland_device_poll_input(dev,&ev,2000)==1);
+                assert(ev.type==ANLAND_DEVICE_IN_TOUCH && ev.touch.action==i);
+                float dx=ev.touch.x-nvt[j].cx,dy=ev.touch.y-nvt[j].cy;
+                assert(dx*dx+dy*dy<36*36);
+            }
         }
     }
     anland_device_close(dev);
@@ -104,8 +120,18 @@ static void feed(struct input *in,int fd,int type,int code,int value) {
 
 int main(void) {
     alarm(10);
+    struct drm_mode_modeinfo modes[]={
+        {.hdisplay=WIDTH,.vdisplay=HEIGHT,.vrefresh=60,.vtotal=3892},
+        {.hdisplay=WIDTH,.vdisplay=HEIGHT,.vrefresh=120,.vtotal=1946,.type=DRM_MODE_TYPE_PREFERRED}
+    };
+    assert(panel_mode(modes,2)==&modes[1]);
+    assert(panel_mode(&modes[1],1)->vtotal==1946);
+    modes[1].type=0;
+    assert(panel_mode(modes,2)==&modes[0] && !panel_mode(modes,0));
+    modes[0].hdisplay=WIDTH/2;
+    assert(!panel_mode(modes,2));
     struct panel p={.fd=1000,.dma={-1,-1},.fb={30,31},.conn=1,.crtc=2,.route=3,
-        .mode=4,.active=5,.blob=6,.hz=60,.count=2};
+        .mode=4,.active=5,.blob=6,.hz=120,.count=2};
     for (int i=0;i<2;i++) {
         p.planes[i].id=10+i;
         for (int j=0;j<11;j++) p.planes[i].prop[j]=j+1;
@@ -133,6 +159,9 @@ int main(void) {
     struct client cl={.index=MAP_FAILED};
     for (int i=0;i<CHANNELS;++i) cl.fd[i]=cl.peer[i]=-1;
     assert(!accept_producer(&cl,&p,sock));
+    p.count=1;
+    assert(commit(&p,0,1)<0 && !p.scanning);
+    p.count=2;
     assert(!commit(&p,0,1) && !p.scanning);
     active=&cl;
     for (int i=0;i<5;++i) {
@@ -147,6 +176,15 @@ int main(void) {
             feed(&in,cl.fd[DATA],EV_SYN,SYN_REPORT,0);
             feed(&in,cl.fd[DATA],EV_ABS,ABS_MT_TRACKING_ID,-1);
             feed(&in,cl.fd[DATA],EV_SYN,SYN_REPORT,0);
+            in=(struct input){.x={.maximum=28799},.y={.maximum=17999}};
+            for (unsigned j=0;j<COUNT(nvt);j++) {
+                feed(&in,cl.fd[DATA],EV_ABS,ABS_MT_TRACKING_ID,2+j);
+                feed(&in,cl.fd[DATA],EV_ABS,ABS_MT_POSITION_X,nvt[j].x);
+                feed(&in,cl.fd[DATA],EV_ABS,ABS_MT_POSITION_Y,nvt[j].y);
+                feed(&in,cl.fd[DATA],EV_SYN,SYN_REPORT,0);
+                feed(&in,cl.fd[DATA],EV_ABS,ABS_MT_TRACKING_ID,-1);
+                feed(&in,cl.fd[DATA],EV_SYN,SYN_REPORT,0);
+            }
             feed(&in,cl.fd[DATA],EV_KEY,KEY_VOLUMEUP,1);
             assert(!in.request);
             feed(&in,cl.fd[DATA],EV_KEY,KEY_VOLUMEDOWN,1);
@@ -175,6 +213,6 @@ int main(void) {
     for (int i=0;i<2;i++) close(p.dma[i]);
     int status;
     assert(waitpid(child,&status,0)==child && WIFEXITED(status) && WEXITSTATUS(status)==0);
-    puts("Anland ABI OK: 2 shared inodes, slots 0/1/0/1, timed flip receipts, idle reuse, sync/KMS/stop held, split KMS disable, touch + volume request");
+    puts("Anland ABI OK: 2 shared inodes, slots 0/1/0/1, timed flip receipts, idle reuse, sync/KMS/stop held, split KMS disable, NVT 7/9/1 + volume request");
     return 0;
 }

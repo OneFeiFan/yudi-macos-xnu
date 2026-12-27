@@ -177,7 +177,7 @@ rmdir "$TEST/xnu/parameters" "$TEST/xnu"
         (root / "init.recovery.service.rc").write_text("service recovery /system/bin/recovery")
         (root / "twres/pages").mkdir(parents=True)
         (root / "twres/pages/reboot.xml").write_text(
-            '<pages><page name="reboot"><listbox><listitem><action function="page">yudi_native</action>'
+            '<pages><page name="reboot"><listbox><listitem><action function="overlay"/><action function="page">yudi_native</action>'
             '</listitem></listbox></page><page name="yudi_native"><slider><action function="yudiHost">'
             'start</action></slider></page></pages>')
         (root / "twres/languages").mkdir()
@@ -186,6 +186,11 @@ rmdir "$TEST/xnu/parameters" "$TEST/xnu"
                 f'<string name="yudi_{key}">test</string>' for key in ("native", "rescue", "swipe", "blocked", "failed")))
         verify = check["check"]
         self.assertEqual(verify(kit, root), [])
+        menu = root / "twres/pages/reboot.xml"
+        correct = menu.read_text()
+        menu.write_text(correct.replace('<action function="overlay"/>', ''))
+        self.assertEqual(verify(kit, root), ["independent boot confirmation obscured by reboot overlay"])
+        menu.write_text(correct)
         for applet in ("mktemp", "mv", "dd"):
             (bin_dir / applet).unlink()
             self.assertEqual(verify(kit, root), ["missing or unexpected link: system/bin/" + applet])

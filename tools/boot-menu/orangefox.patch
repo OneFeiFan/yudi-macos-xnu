@@ -296,7 +296,7 @@
  {
 --- a/gui/theme/portrait_hdpi/pages/reboot.xml
 +++ b/gui/theme/portrait_hdpi/pages/reboot.xml
-@@ -45,6 +45,24 @@
+@@ -45,6 +45,27 @@
  					<action function="set">tw_action_param=edl</action>
  					<action function="page">rebootcheckoverlay</action>
  				</listitem>
@@ -304,24 +304,27 @@
 +					<condition var1="tw_yudi_automated" op="!=" var2="1"/>
 +					<condition var1="tw_back" op="!=" var2="fastboot"/>
 +					<icon res="android"/>
++					<action function="overlay"/>
 +					<action function="page">yudi_native</action>
 +				</listitem>
 +				<listitem name="{@yudi_probe}">
 +					<condition var1="tw_reboot_system" var2="1"/>
 +					<condition var1="tw_back" op="!=" var2="fastboot"/>
 +					<icon res="android"/>
++					<action function="overlay"/>
 +					<action function="page">yudi_probe</action>
 +				</listitem>
 +				<listitem name="{@yudi_desktop}">
 +					<condition var1="tw_reboot_system" var2="1"/>
 +					<condition var1="tw_back" op="!=" var2="fastboot"/>
 +					<icon res="android"/>
++					<action function="overlay"/>
 +					<action function="page">yudi_desktop</action>
 +				</listitem>
  			</listbox>
  
  		
-@@ -219,5 +237,92 @@
+@@ -219,5 +240,92 @@
  				<action function="page">action_page</action>
  			</action>
  		</page>

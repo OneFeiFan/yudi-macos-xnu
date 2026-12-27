@@ -26,6 +26,17 @@ static int number(const char *s) {
     return errno || v > INT_MAX ? -1 : (int)v;
 }
 
+// Separate recovery-only build. Never accept generic system allocations from
+// an Android bridge. The two scanout buffers use the geometry in boot-native/kms.h.
+#ifdef YUDI_RECOVERY_SCANOUT
+#define EXPORTER "system"
+static size_t frame_bytes(char *cmd, size_t len) {
+    static const char native[] = "/system/bin/yudi-native-display\0/tmp/yudi-recovery-live/display.sock";
+    if (len != sizeof native || memcmp(cmd, native, len)) return 0;
+    return (2880u * 4 * ((1800u + 63) & ~63u) + 65535) & ~65535u;
+}
+#else
+#define EXPORTER "yudi-dma16"
 // Accept the kit's bridge both directly and through the bundled glibc loader.
 static size_t frame_bytes(char *cmd, size_t len) {
     if (!len || cmd[len - 1]) return 0;
@@ -45,6 +56,8 @@ static size_t frame_bytes(char *cmd, size_t len) {
     return (size_t)w * h * 4;
 }
 
+#endif
+
 static int matches(FILE *f, size_t bytes) {
     char line[512];
     int size = 0, exporter = 0;
@@ -56,7 +69,7 @@ static int matches(FILE *f, size_t bytes) {
             if (number(line + 5 + strspn(line + 5, " \t")) != (int)bytes) return 0;
             size++;
         } else if (!strncmp(line, "exp_name:", 9)) {
-            if (strcmp(line + 9 + strspn(line + 9, " \t"), "yudi-dma16")) return 0;
+            if (strcmp(line + 9 + strspn(line + 9, " \t"), EXPORTER)) return 0;
             exporter++;
         }
     }
@@ -138,7 +151,7 @@ static int sample(int pid, int slot) {
 
 int main(int argc, char **argv) {
     if (argc != 3 || number(argv[1]) < 2 || number(argv[2]) < 0) {
-        fprintf(stderr, "usage: read-display-dmabuf BRIDGE_PID FD > frame.bgra\n");
+        fprintf(stderr, "usage: read-display-dmabuf DISPLAY_PID FD > frame.bgra\n");
         return 2;
     }
     signal(SIGPIPE, SIG_IGN);

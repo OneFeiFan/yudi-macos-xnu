@@ -48,10 +48,11 @@ class Helpers(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux DMA-BUF UAPI")
     def test_reader_bytes_and_synchronization_failures(self):
-        exe = self.build("reader", "-Wl,--wrap=ioctl")
-        for fail in ("0", "1", "2"):
-            data = subprocess.check_output([exe, fail])
-            self.assertEqual(data, b"" if fail != "0" else bytes(range(256)) * 256)
+        for flags in ([], ["-DYUDI_RECOVERY_SCANOUT"]):
+            exe = self.build("reader", "-Wl,--wrap=ioctl", *flags)
+            for fail in ("0", "1", "2"):
+                data = subprocess.check_output([exe, fail])
+                self.assertEqual(data, b"" if fail != "0" else bytes(range(256)) * 256)
 
     def test_observation_receipts(self):
         exe = self.build("playback")

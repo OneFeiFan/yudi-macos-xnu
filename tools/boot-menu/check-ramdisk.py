@@ -78,9 +78,12 @@ def check(kit, root):
     if pages:
         menu = ET.fromstring(pages)
         native = menu.findall(".//page[@name='yudi_native']/slider/action[@function='yudiHost']")
-        buttons = menu.findall(".//page[@name='reboot']/listbox/listitem/action[@function='page']")
-        if len(native) != 1 or native[0].text != "start" or sum(b.text == "yudi_native" for b in buttons) != 1:
+        buttons = [item.findall("action") for item in menu.findall(".//page[@name='reboot']/listbox/listitem")
+                   if any(a.text == "yudi_native" for a in item.findall("action[@function='page']"))]
+        if len(native) != 1 or native[0].text != "start" or len(buttons) != 1:
             issues.append("missing or duplicate independent boot action")
+        elif [(a.get("function"), a.text) for a in buttons[0]] != [("overlay", None), ("page", "yudi_native")]:
+            issues.append("independent boot confirmation obscured by reboot overlay")
     for lang in ("zh_CN", "en"):
         data = read(f"twres/languages/{lang}.xml")
         if data and any(data.count(f'<string name="yudi_{key}">'.encode()) != 1

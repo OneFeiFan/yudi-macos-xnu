@@ -24,7 +24,7 @@ BUNDLE = 'XnuCpuMetal-arm64e.bundle.tar.gz'
 HOST = 'yudi-host-runtime-linux-arm64.tar.gz'
 CACHE = 'StaticTrustCache-26B123.bin'
 PLUGIN = '83ae7bba1c314748afe14b35be458aece1d77a688532019a4308cab24a8390a8'
-RECOVERY = '3e2f3551a8ae2f7a41ca27b5605bca57ce243218c65ee5fd6436092c6b90a13b'
+RECOVERY = '03f118d5eb341c40fd7a7b26129b8f7395713244d8ec9240c4ad6d8ac3f5844b'
 BOOT = '4a478ef84f4476c960286fc8cb92e9cf389a0a089db598db9dc287cad3a1f0fa'
 # These names describe compatibility inputs, not a release tag or a CI commit.
 FX = 'fki-loans-v1'
