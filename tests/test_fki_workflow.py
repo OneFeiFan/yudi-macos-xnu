@@ -18,6 +18,18 @@ def workflow(name):
 
 @unittest.skipIf(yaml is None, "Install python3-yaml for local workflow checks")
 class FkiWorkflow(unittest.TestCase):
+    def test_intel_fallback_is_opt_in_and_b13_only(self):
+        kit = workflow("install-kit")
+        device = workflow("device-kit")
+        metal = workflow("guest-metal")
+        for cfg, event in ((kit, "workflow_dispatch"), (device, "workflow_call"), (metal, "workflow_call")):
+            flag = cfg["on"][event]["inputs"]["b13_intel"]
+            self.assertEqual((flag["type"], flag["default"]), ("boolean", "false"))
+        self.assertEqual(kit["jobs"]["components"]["with"]["b13_intel"], "${{ inputs.b13_intel }}")
+        self.assertEqual(device["jobs"]["guest"]["with"]["b13_intel"], "${{ inputs.b13_intel || false }}")
+        self.assertEqual(metal["jobs"]["guest-metal"]["runs-on"],
+                         "${{ inputs.graphics == 'b13' && inputs.b13_intel && 'macos-26-intel' || 'macos-26' }}")
+
     def test_profiles(self):
         jobs = workflow("install-kit")["jobs"]
         select = jobs["profile"]["steps"][0]["run"]

@@ -4,6 +4,8 @@
 
 **版本边界。** [688268e 的安装包](https://github.com/OneFeiFan/yudi-macos-xnu/actions/runs/50527972505)在已有 FKI 与 Anland 的平板上验证了备份副本安装、原地升级以及停机后的离线回退。运行中回退曾在访客关机时发生内核崩溃。没有正常关机回执时，保留原盘和状态目录，不要强行切换。以下只供显示使用的 DMA16 新模块尚未进行整机验收。
 
+在 ARM64 macOS 构建机排队超时时，可以从 `Build yudi installation kit` 选择 `graphics=b13`，勾选 `b13_intel`。这个选项只切换访客编译机，默认关闭。交付的插件仍为 `arm64e`，播放器仍为 `arm64`。Intel 构建机用同一份播放器源码另编一个本机临时程序检查 x420，临时程序不会打进安装包。ARM 播放器的实际播放仍需在平板验收。
+
 ### 访客关机检查
 
 `0031-linux64-decline-shutdown-stackshots.patch` 只在 hosted XNU 已进入关机时拒绝新的用户态栈快照。此时可能少一份卡顿报告。内核发起的诊断、已有报告读取、启动记录和 APFS 卸载保持原流程。只换宿主程序不会改变正在运行的访客内核。

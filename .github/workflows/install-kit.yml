@@ -13,6 +13,10 @@ on:
         type: choice
         options: [contiguous, fki-extents-v1, fki-loans-v1]
         default: contiguous
+      b13_intel:
+        description: Cross-compile B13 on Intel Mac when Apple Silicon runners are unavailable
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -68,6 +72,7 @@ jobs:
     with:
       graphics: ${{ inputs.graphics }}
       fki_loans: ${{ needs.profile.outputs.loans }}
+      b13_intel: ${{ inputs.b13_intel }}
   modules:
     needs: profile
     if: github.event_name == 'workflow_dispatch'

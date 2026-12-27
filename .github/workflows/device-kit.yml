@@ -5,6 +5,9 @@ on:
       fki_loans:
         type: string
         default: '0'
+      b13_intel:
+        type: boolean
+        default: false
       graphics:
         type: string
         default: legacy
@@ -24,6 +27,7 @@ jobs:
   guest:
     uses: ./.github/workflows/guest-metal.yml
     with:
+      b13_intel: ${{ inputs.b13_intel || false }}
       graphics: ${{ inputs.graphics || 'legacy' }}
   kit:
     needs: [components, anland, host, guest]

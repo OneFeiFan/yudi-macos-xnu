@@ -24,15 +24,29 @@ case "$1" in
     mkdir -p "$app/Contents/MacOS"
     cp "$src/Info.plist" "$app/Contents/"
     plutil -lint "$app/Contents/Info.plist"
-    xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=14.0 -O2 -fobjc-arc -fblocks \
+    build_player() {
+      xcrun --sdk macosx clang -arch "$1" -mmacosx-version-min=14.0 -O2 -fobjc-arc -fblocks \
         -Wall -Wextra -Werror=implicit-function-declaration "$src/playback.m" \
         -framework AppKit -framework AVFoundation -framework CoreMedia -framework CoreVideo \
-        -framework CoreGraphics -framework IOSurface -framework QuartzCore -framework Foundation -o "$exe"
+        -framework CoreGraphics -framework IOSurface -framework QuartzCore -framework Foundation -o "$2"
+    }
+    build_player arm64 "$exe"
     chmod -R u+rwX,go+rX,go-w "$app"
     codesign --force --sign - "$app"
     codesign --verify --deep --strict "$app"
     test "$(xcrun lipo -archs "$exe")" = arm64
-    "$exe" --check-pixel-format
+    # The shipped app stays arm64. Intel runners can only exercise the
+    # CoreVideo contract with a temporary native build of the same source.
+    case "$(uname -m)" in
+      arm64) "$exe" --check-pixel-format ;;
+      x86_64)
+        probe=$(mktemp -d)
+        trap 'rm -f "$probe/player"; rmdir "$probe"' EXIT
+        build_player x86_64 "$probe/player"
+        "$probe/player" --check-pixel-format
+        ;;
+      *) echo 'Unsupported macOS build architecture' >&2; exit 1 ;;
+    esac
     printf '%s\n' "$3" > "$out/PLAYER-REVISION"
     ;;
   *) exit 2;;
