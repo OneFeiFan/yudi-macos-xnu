@@ -1,0 +1,139 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+--- a/metal-surface.m
++++ b/metal-surface.m
+@@ -16,6 +16,15 @@
+ #include <unistd.h>
+ 
+ extern char **environ;
++#include <stdbool.h>
++extern bool yudi_claim_open(void);
++extern bool yudi_claim_frame(IOSurfaceRef, uint32_t, size_t, size_t, size_t, uint8_t,
++                             void (*)(const uint8_t *,size_t,unsigned,const char *), unsigned);
++extern void yudi_claim_close(void);
++static bool claimMode(void) {
++    const char *mode = getenv("YUDI_SURFACE_CLAIM");
++    return mode && !strcmp(mode, "1");
++}
+ 
+ @interface XcmBundleDeviceStub : NSObject
+ - (id)initWithAcceleratorPort:(unsigned)port;
+@@ -107,6 +116,7 @@
+     uint32_t previous = IOSurfaceGetSeed(surface);
+     printf("metal-surface reader pid=%d sid=%u seed=%u gpu=%d\n",
+            getpid(), IOSurfaceGetID(surface), previous, gpu);
++    if (claimMode()) CHECK(gpu && yudi_claim_open());
+     sendWord(fd, IOSurfaceGetID(surface));
+     sendWord(fd, previous);
+     id<MTLCommandQueue> queue = nil;
+@@ -125,7 +135,10 @@
+         CHECK(IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, &unlocked) == KERN_SUCCESS);
+         CHECK(unlocked == observed);
+         printf("metal-surface cpu frame=%u pixels=%u pitch=%zu padding=ok\n", frame, W * H, pitch);
+-        if (gpu) {
++        if (claimMode()) {
++            CHECK(yudi_claim_frame(surface,observed,W,H,BLIT_PITCH,CANARY,inspect,frame));
++            printf("metal-surface claimed frame=%u seed=%u padding=ok\n",frame,observed);
++        } else if (gpu) {
+             // Keep this texture across generations. Recreating it on frame 1
+             // would hide a stale import in the second session.
+             if (!queue) {
+@@ -155,6 +168,7 @@
+         previous = observed;
+         sendWord(fd, observed);
+     }
++    if (claimMode()) yudi_claim_close();
+ }
+ 
+ static void run(const char *exe, const char *path, BOOL gpu) {
+@@ -197,27 +211,56 @@
+         id<MTLDevice> dev = openDevice(path);
+         id<MTLCommandQueue> queue = [dev newCommandQueue];
+         CHECK(queue);
+-        id<MTLTexture> tex = texture(dev, surface);
++        id<MTLTexture> tex = claimMode() ? nil : texture(dev, surface);
+         CHECK(IOSurfaceGetSeed(surface) == seed);
++        NSString *pathAIR = NSProcessInfo.processInfo.environment[@"YUDI_SURFACE_METALLIB"];
++        id<MTLRenderPipelineState> pipelines[2] = {nil, nil};
++        if (pathAIR.length) {
++            NSError *error = nil;
++            id<MTLLibrary> library = [dev newLibraryWithURL:[NSURL fileURLWithPath:pathAIR] error:&error];
++            if (!library) NSLog(@"Metal library failed %@", error);
++            CHECK(library);
++            for (unsigned i = 0; i < 2; ++i) {
++                MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
++                pd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
++                pd.vertexFunction = [library newFunctionWithName:@"cfb_dn_full"];
++                pd.fragmentFunction = [library newFunctionWithName:i ? @"yudi_blue" : @"cfb_dn_red_early"];
++                CHECK(pd.vertexFunction && pd.fragmentFunction);
++                pipelines[i] = [dev newRenderPipelineStateWithDescriptor:pd error:&error];
++                if (!pipelines[i]) NSLog(@"Metal pipeline failed %@", error);
++                CHECK(pipelines[i]);
++            }
++        }
+         for (unsigned frame = 0; frame < 2; frame++) @autoreleasepool {
+-            id<MTLCommandBuffer> cb = [queue commandBuffer];
+-            MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+-            pass.colorAttachments[0].texture = tex;
+-            pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+-            pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+-            pass.colorAttachments[0].clearColor = MTLClearColorMake(!frame, 0, frame, 1);
+-            id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
+-            CHECK(enc);
+-            [enc endEncoding];
+-            dispatch_semaphore_t done = dispatch_semaphore_create(0);
+-            [cb addCompletedHandler:^(id<MTLCommandBuffer> __unused completed) {
+-                uint32_t ready = IOSurfaceGetSeed(surface);
+-                sendWord(fd, ready);
+-                dispatch_semaphore_signal(done);
+-            }];
+-            [cb commit];
+-            CHECK(dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC)) == 0);
+-            CHECK(cb.status == MTLCommandBufferStatusCompleted && !cb.error);
++            @autoreleasepool {
++                if (claimMode()) tex = texture(dev, surface);
++                id<MTLCommandBuffer> cb = [queue commandBuffer];
++                MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
++                pass.colorAttachments[0].texture = tex;
++                pass.colorAttachments[0].loadAction = MTLLoadActionClear;
++                pass.colorAttachments[0].storeAction = MTLStoreActionStore;
++                // A skipped draw must fail, even when the previous frame was valid.
++                pass.colorAttachments[0].clearColor = pipelines[frame] ? MTLClearColorMake(0, 1, 0, 1)
++                                                                     : MTLClearColorMake(!frame, 0, frame, 1);
++                id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
++                CHECK(enc);
++                if (pipelines[frame]) {
++                    [enc setRenderPipelineState:pipelines[frame]];
++                    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
++                }
++                [enc endEncoding];
++                dispatch_semaphore_t done = dispatch_semaphore_create(0);
++                [cb addCompletedHandler:^(id<MTLCommandBuffer> __unused completed) {
++                    uint32_t ready = IOSurfaceGetSeed(surface);
++                    sendWord(fd, ready);
++                    dispatch_semaphore_signal(done);
++                }];
++                [cb commit];
++                CHECK(dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC)) == 0);
++                CHECK(cb.status == MTLCommandBufferStatusCompleted && !cb.error);
++                // Release the last writer before waiting for the child's GPU readback.
++                if (claimMode()) tex = nil;
++            }
+             uint32_t readSeed = receiveWord(fd);
+             CHECK(readSeed != seed && IOSurfaceGetSeed(surface) == readSeed);
+             seed = readSeed;
+--- a/build-metal-guest.sh
++++ b/build-metal-guest.sh
+@@ -31,11 +31,12 @@
+ "${cc[@]}" -fobjc-arc -fblocks -c "$here/metal-surface.m" -o "$obj/metal-surface.o"
+ 
+ # The test executable and the bundle share the same plugin and transport code.
++"${cxx[@]}" -std=c++20 -fobjc-arc -fblocks -I"$plugin" -c "$here/guest-reader.mm" -o "$obj/guest-reader.o"
+ link=("$obj/XnuCpuMetalPlugin.o" "$obj/client.o" "$obj/xnu-view.o"
+     -framework Foundation -framework Metal -framework IOKit -framework IOSurface
+     -framework IOGPU -framework CoreFoundation -lobjc)
+ "${cxx[@]}" -bundle "${link[@]}" -o "$exe"
+-"${cxx[@]}" "$obj/metal-surface.o" "${link[@]}" -o "$probe"
++"${cxx[@]}" "$obj/metal-surface.o" "$obj/guest-reader.o" "${link[@]}" -o "$probe"
+ for f in "$exe" "$probe"; do
+     [[ $(xcrun lipo -archs "$f") == arm64e ]]
+     xcrun otool -L "$f" | awk '

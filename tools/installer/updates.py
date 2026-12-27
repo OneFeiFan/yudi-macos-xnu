@@ -72,6 +72,10 @@ def pack(root, dest):
     rev = json.loads((root/'REVISIONS.json').read_text())['installer']
     require(re.fullmatch('[a-f0-9]{40}', rev), 'Bad installer revision')
     verify(root, files, rev)
+    kernel = root/'kernel/kernel.json'
+    if kernel.is_file():
+        require(json.loads(kernel.read_bytes()).get('memory_profile', 'contiguous') == 'contiguous',
+                'Experimental FKI kits cannot be published as standard runtime updates')
     dest.mkdir(mode=0o700)
     for name in files:
         require(Path(name).name not in ('kc.bin','trustcache.bin','mac.img','work.img','boot.img','Image')

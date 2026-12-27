@@ -1,5 +1,11 @@
 # yudi 上游移植清单
 
+## 2026-12-27 FKI 访客分段内存
+
+[本轮实现与限制](FKI-EXTENTS.md)移植了[一加平板项目的 XNU 空洞排除补丁](https://github.com/yzddmr6/onepluspad-2pro-macos/blob/8ba1bacd308cd8c9f370867ffa0f331450a854c4/kernel/patches/xnu-12377.121.6/local/feat-macos-memory-window-kernel-policy-and-GPU-stack-work-fo.patch)，保留原补丁的作者、APSL 和 UniXNU 来源。yudi 的物理页由 Linux 分配，移植时增加配套加载器校验、显式空洞列表及 DMA 导入检查，去掉裸机物理内存探测。
+
+已对照 [XNULinux 的 13 笔更新](https://github.com/AFK-surf/xnulinux/compare/1b3b8f868e619cb87562ab4b2666a0a8e3b4e723...e1aacf6ce3018139ac3457b0e540056818fd3af1)。上游四级页表窗口与当前 39 位三级页表不同。共享音频缓冲没有 GPU 围栏和页撤回协议。跨 Aff2 集群及 27.3 组件变更需要配套迁移，本轮没有随内存改动引入。Android 内核仍固定在 `82bdfaa`，xnuDroid 对照点为 `12c15bd`。
+
 ## 2026-12-18 宿主 M2V 直接通信
 
 [单会话命令环](../source/xnulinux/gpu/xnu-m2v-remote/README.md) 使用 XnuDrm 建立共享映射，渲染命令和回执直接经过共享内存。独立宿主不链接 VirGLRenderer，未替换桌面服务。Linux 模型已验证跨进程像素、回收和渲染进程退出，仍待实机验证。[本轮结果](../manifests/host-m2v-ring-20261218.json)

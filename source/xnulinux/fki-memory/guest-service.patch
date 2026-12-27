@@ -1,0 +1,25 @@
+SPDX-License-Identifier: APSL-2.0
+--- a/bsd/kern/linux64_host.c
++++ b/bsd/kern/linux64_host.c
+@@ -135,7 +135,11 @@
+ 	if (linux64_hook == 0) {
+ 		return -L64_ENXIO;
+ 	}
+-	linux64_call(LINUX64_CALL_HOSTCALL, &q);
++	extern void yudi_guest_loan_kick(void);
++	unsigned long demand = 0;
++	linux64_call2(LINUX64_CALL_HOSTCALL, (unsigned long)&q, (unsigned long)&demand);
++	if (demand)
++		yudi_guest_loan_kick();
+ 	return q.result;
+ }
+ 
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -12138,4 +12138,6 @@
+  * SMC will store it in PMU SRAM under the 'sECC' key.
+  */
+ uint64_t ecc_panic_physical_address = 0;
++
++#include <linux64/guest-service.h>
+ 

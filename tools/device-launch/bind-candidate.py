@@ -3,6 +3,7 @@
 import argparse
 from hashlib import sha256
 import json
+import mmap
 from pathlib import Path
 import re
 from uuid import UUID
@@ -39,6 +40,47 @@ def paired_files(root, release, revision):
         raise ValueError('Unexpected B13 guest identity')
     return common + direct + ['GRAPHICS', 'lib/libdisplay_producer.so', 'lib/libvulkan.so.1',
                               'lib/libvulkan_freedreno.so', 'share/freedreno_icd.json']
+
+
+def check_memory_profile(profile, direct, module, kernel=None, *, dma=None, renderer=None):
+    """Require matching build metadata and components before any disk preparation."""
+    if profile not in ('contiguous', 'fki-extents-v1', 'fki-loans-v1'):
+        raise ValueError('Unknown FKI memory profile')
+    split = profile != 'contiguous'
+    loans = profile == 'fki-loans-v1'
+    if split and not direct:
+        raise ValueError('FKI extents require B13')
+    marker = b'_linux64_fki_holes_v1\0'
+    raw = module.read_bytes()
+    fields = [marker, b'parmtype=ram_min_mb:uint\0', b'parmtype=host_guard_mb:uint\0']
+    if any((token in raw) != split for token in fields):
+        raise ValueError('FKI memory profile and xnu.ko disagree')
+    if (b'parmtype=fki_loan:bool\0' in raw) != loans:
+        raise ValueError('FKI loan profile and xnu.ko disagree')
+    if loans and (kernel is None or dma is None or renderer is None):
+        raise ValueError('Incomplete FKI loan components')
+    for part, token in ((dma, b'yudi_export_guest_loan\0'), (renderer, b'fki-fence')):
+        if part is not None:
+            with part.open('rb') as data, mmap.mmap(data.fileno(), 0, access=mmap.ACCESS_READ) as image:
+                if (image.find(token) >= 0) != loans:
+                    raise ValueError('FKI loan profile and ' + part.name + ' disagree')
+    if kernel is not None:
+        with kernel.open('rb') as data, mmap.mmap(data.fileno(), 0, access=mmap.ACCESS_READ) as image:
+            if (image.find(marker) >= 0) != split:
+                raise ValueError('FKI memory profile and guest kernel disagree')
+            if (image.find(b'_yudi_guest_loan_kick\0') >= 0) != loans:
+                raise ValueError('FKI loan profile and guest kernel disagree')
+    return split
+
+
+def memory_plan(templates, split, loans=False):
+    if not split:
+        return ('if [ -n "$single" ]; then ram=4200; else ram=6000; fi\n'
+                'set -- "ram_mb=$ram"')
+    desktop = '\nif [ -z "$single" ]; then set -- "$@" fki_loan=1; fi' if loans else ''
+    return ((templates / 'fki-budget.sh').read_text() +
+            'yudi_fki_budget "$1" /proc /sys/module/fki/parameters || fail "FKI memory preflight"\n'
+            'set -- "ram_mb=$ram" "ram_min_mb=$ram_min" "host_guard_mb=$host_guard"' + desktop)
 
 
 def bind(root, inputs, disk_inode, disk_bytes, *, disk, root_uuid, boot_uuid,
@@ -79,7 +121,12 @@ def bind(root, inputs, disk_inode, disk_bytes, *, disk, root_uuid, boot_uuid,
             raise ValueError('Missing ' + name)
     templates = Path(__file__).parent
     probe = (templates / 'boot-probe.sh').read_text()
+    profile = inputs['kc'].get('memory_profile', 'contiguous')
+    split = check_memory_profile(profile, direct, root / 'modules/xnu.ko', firmware / 'kc.bin',
+                                 dma=root / 'modules/yudi_dma16.ko',
+                                 renderer=root / 'lib/libxnu_m2v.so' if direct else None)
     fields = {
+        'MEMORY_PLAN': memory_plan(templates, split, profile == 'fki-loans-v1'),
         'WORK_DISK': disk, 'DISK_ID': f'{disk_inode} {disk_bytes}',
         'KC_SHA': required['firmware/kc.bin'],
         'CACHE_SHA': required['firmware/trustcache.bin'],
@@ -114,7 +161,7 @@ def bind(root, inputs, disk_inode, disk_bytes, *, disk, root_uuid, boot_uuid,
     # different tablet disk. Do not ship or run it in a bound installation.
     (root / 'start-network.sh').unlink(missing_ok=True)
     for file in ['start.sh', 'host-runtime.sh', 'bridge-runtime.sh',
-                 'watch-iosurface-import.sh', 'pool-watch.sh']:
+                 'capture-startup-kernel.sh', 'watch-iosurface-import.sh', 'pool-watch.sh']:
         (root / file).write_bytes((templates / file).read_bytes())
     (root / 'boot-probe.sh').write_text(probe)
     # Zip extraction and some archive hosts lose POSIX executable modes.
@@ -132,7 +179,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 cd "$here"
 test "$(sha256sum sha256.installed | cut -d ' ' -f1)" = @CHECKSUM@
 sha256sum -c sha256.installed >/dev/null
-if [ "${1:-}" = --check ]; then echo YUDI_RELEASE_VERIFIED; exit 0; fi
+@PREFLIGHT@if [ "${1:-}" = --check ]; then echo YUDI_RELEASE_VERIFIED; exit 0; fi
 export YUDI_MODULES_DIR="$here/modules" YUDI_RUNTIME_DIR="$here"
 umask 077
 export YUDI_STATE_DIR=@WORK_DISK@.yudi
@@ -143,6 +190,30 @@ export YUDI_WORK_DISK=@WORK_DISK@ YUDI_CONSUMER=@CONSUMER@
 export VIRGL_FKI_VIDEO_GROUP_FIRST=0
 exec /system/bin/sh "$here/start-main.sh" "$@"
 '''
+    # Keep integrity-only checks usable during staging, even with a running guest.
+    # Re-read MemFree at boot. Never use the early sample as an allocation ticket.
+    preflight = '''if [ "${1:-}" = --check ]; then
+    if [ "${2:-}" = recovery ]; then
+        sh "$here/boot-probe.sh" desktop --check-host
+        echo YUDI_RECOVERY_READY=1
+    elif [ "${2:-}" = host ]; then
+        sh "$here/boot-probe.sh" desktop --check-host
+        echo YUDI_HOST_READY consumer=@CONSUMER@
+        echo "YUDI_FOX_SESSION=zero-diag-fox-$(cat /proc/sys/kernel/random/boot_id)"
+    elif [ "$#" -gt 1 ]; then
+        sh "$here/boot-probe.sh" "$2" --check-memory
+    fi
+else
+    sh "$here/boot-probe.sh" desktop --check-memory
+    if [ "${YUDI_FOX_ONCE:-}" = 1 ] && [ "$#" = 0 ]; then
+        boot=$(cat /proc/sys/kernel/random/boot_id)
+        test -n "$boot"
+        set -- "zero-diag-fox-$boot" observe
+        unset YUDI_FOX_ONCE
+    fi
+fi
+''' if split else ''
+    launcher = launcher.replace('@PREFLIGHT@', preflight)
     launcher = launcher.replace('@WORK_DISK@', disk).replace('@CONSUMER@', consumer)
     start = root / 'start.sh'
     start.write_text(launcher.replace('@CHECKSUM@', digest(sums)))

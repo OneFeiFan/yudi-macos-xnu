@@ -13,7 +13,27 @@ DRIVERS = ('XnuCPU', 'XnuCpuMetal', 'XnuDisk', 'XnuDisplay',
            'XnuDrm', 'XnuEAN', 'XnuEthernet', 'XnuInput')
 
 
-def verify(dvm, kc_path):
+def verify_memory_contract(kc, data, split, loans=False):
+    markers = []
+    services = 0
+    for name, kind, _, _, value in kc.symbols(kc.macho('com.apple.kernel')):
+        if kind & 0x0e != 0x0e:
+            continue
+        if name == '_linux64_fki_holes_v1':
+            markers.append(value)
+        elif name == '_yudi_guest_loan_kick':
+            services += 1
+    if (loans and not split) or services != int(loans):
+        raise ValueError('Kernel collection and requested FKI loan mode disagree')
+    if len(markers) != int(split):
+        raise ValueError('Kernel collection and requested FKI memory mode disagree')
+    if split:
+        va = markers[0]
+        if va & 7 or struct.unpack_from('<Q', data, kc.file_offset(va, 8))[0] != (1 << 64) - 1:
+            raise ValueError('Invalid FKI memory handoff initializer')
+
+
+def verify(dvm, kc_path, split=False, loans=False):
     sys.path.insert(0, str(dvm / 'scripts'))
     from fileset_kc import Kernelcache
 
@@ -21,6 +41,7 @@ def verify(dvm, kc_path):
     kc = Kernelcache(data)
     if kc.subtype & 0xffffff != 2:
         raise ValueError('Expected an arm64e collection')
+    verify_memory_contract(kc, data, split, loans)
     section = next(s['sections'][0] for s in kc.segments if s['name'] == '__PRELINK_INFO')
     start = kc.file_offset(section['va'], section['size'])
     xml = data[start:start + section['size']].split(b'\0', 1)[0]
@@ -53,5 +74,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dvm', type=Path, default=Path.cwd())
     parser.add_argument('kc', type=Path)
+    parser.add_argument('--fki-extents', action='store_true')
+    parser.add_argument('--fki-loans', action='store_true')
     args = parser.parse_args()
-    print(json.dumps(verify(args.dvm.resolve(), args.kc), indent=2))
+    print(json.dumps(verify(args.dvm.resolve(), args.kc, args.fki_extents, args.fki_loans), indent=2))

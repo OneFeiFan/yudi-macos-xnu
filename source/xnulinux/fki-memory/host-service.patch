@@ -1,0 +1,76 @@
+SPDX-License-Identifier: APSL-2.0
+--- a/xnu_main.c
++++ b/xnu_main.c
+@@ -509,6 +509,7 @@
+ }
+ 
+ /* XNU calls into the host: enum linux64_call (linux64_abi.h); a non-zero return ends the run */
++#include "host-service.h"
+ static long xnu_hook_body(unsigned long call, unsigned long a1, unsigned long a2);
+ /* each CPU's host calls so far, the last one's number, and whether it is inside one: the monitor's silent-CPU check */
+ static unsigned long upcalls_slot[LINUX64_CPU_SLOTS], last_call_slot[LINUX64_CPU_SLOTS];
+@@ -591,9 +592,15 @@
+ 		if (a1) fki_random((void *)a1, a2);
+ 		return 0;
+ 	}
++	if (call == YUDI_LINUX64_LOAN) {
++		yudi_peer_exchange((struct yudi_loan_exchange *)a1);
++		return 0;
++	}
+ 	if (call == LINUX64_CALL_HOSTCALL) {		/* host call: q->result = the reply's length or -errno */
+ 		struct linux64_hostcall_req *q = (struct linux64_hostcall_req *)a1;
+ 		if (q) q->result = fki_hostcall(q->req, (unsigned long)q->len, q->reply, (unsigned long)q->max);
++		if (a2 && fki_loan && READ_ONCE(fki_session.demand))
++			*(unsigned long *)a2 = 1;
+ 		return 0;
+ 	}
+ 	if (call == LINUX64_CALL_DISK_SIZE) {		/* the block disk's size in bytes into *a1, 0 when there is none */
+@@ -1201,6 +1208,9 @@
+ static int xnufb_release(struct inode *inode, struct file *file)
+ {
+ 	struct xnufb_ctx *c = file->private_data;
++	mutex_lock(&loan_mutex);
++	yudi_close_loan(&fki_session, file);
++	mutex_unlock(&loan_mutex);
+ 	if (c->shared_owner) {
+ 		mutex_lock(&fb_shared_lock);
+ 		smp_store_release(&fb_control->enabled, 0);
+@@ -1524,7 +1534,11 @@
+ 	for (unsigned int i = 0; i < count; ++i)
+ 		if (!yudi_ram_va(&guest_ram, groups[i], YUDI_SCANOUT_GROUP_BYTES))
+ 			return -EINVAL;
+-	return yudi_import_guest_groups(THIS_MODULE, img.region.pa, guest_ram.span, groups, count);
++	mutex_lock(&loan_mutex);
++	int result = yudi_loan_overlaps(&fki_session, groups, count) ? -EBUSY :
++		yudi_import_guest_groups(THIS_MODULE, img.region.pa, guest_ram.span, groups, count);
++	mutex_unlock(&loan_mutex);
++	return result;
+ }
+ 
+ static noinline int xnufb_export_surface(void __user *arg)
+@@ -1621,6 +1635,9 @@
+ 	struct xnufb_mask m;
+ 	u32 g, x;
+ 	u64_t mask = 0;
++	if (cmd == YUDI_LOAN_TAKE || cmd == YUDI_LOAN_BEGIN ||
++	    cmd == YUDI_LOAN_FENCE || cmd == YUDI_LOAN_ABANDON)
++		return yudi_renderer_call(file, cmd, arg);
+ 	if (fb_direct && (cmd == YUDI_BORROW_ENABLE || cmd == YUDI_BORROW_ACQUIRE ||
+ 			  cmd == YUDI_BORROW_RELEASE || cmd == YUDI_SHADOW_ENABLE ||
+ 			  cmd == YUDI_BORROW_DISABLE)) {
+@@ -1866,6 +1883,7 @@
+ 	monitor = 0;
+ 	fki_thread_stop(fb_thread);
+ 	fb_thread = 0;
++	yudi_guest_joined();
+ 	logkv(r ? "xnu: run ended by stage hook, r =" : "xnu: arm_init returned (unexpected), r =", (u64_t)r);
+ 	return 0;
+ }
+@@ -2053,6 +2071,7 @@
+ 
+ static void xnu_release(void)
+ {
++	cancel_delayed_work_sync(&loan_cleanup);
+ 	xnufb_cleanup();
+ 	if (window_l1) {
+ 		int last = -1;

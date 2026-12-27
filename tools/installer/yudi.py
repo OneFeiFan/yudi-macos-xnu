@@ -365,6 +365,14 @@ class Device:
                 # restore and rollback must remain usable if the heap is absent.
                 need(self.shell('test -c /dev/dma_heap/system && test -r /dev/dma_heap/system && echo ok || echo missing', True) == 'ok',
                      'B13 requires a readable /dev/dma_heap/system')
+                memory = json.loads((KIT/'kernel/kernel.json').read_bytes()).get('memory_profile', 'contiguous')
+                if memory != 'contiguous':
+                    # Reject a fixed carve before staging or replacing an active guest.
+                    # Its pages are still in use during upgrades, so only an idle
+                    # installation can meaningfully check the free-memory budget.
+                    policy = (KIT/'device-launch/fki-budget.sh').read_bytes()
+                    check = b'yudi_fki_budget install' if install else b'yudi_fki_host'
+                    self.shell('sh -s', True, policy + b'\n' + check + b' /proc /sys/module/fki/parameters\n')
         for sym in ('fki_file_sync', 'fki_net_recv', 'fki_net_send'):
             self.shell('grep -qw ' + sym + ' /proc/kallsyms || { echo "Missing ' + sym + '" >&2; exit 1; }', True)
         if install:

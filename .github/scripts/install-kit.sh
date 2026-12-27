@@ -15,7 +15,7 @@ awk 'NR==FNR {a[$2]=$1; next} $2 in a && a[$2]==$1 {delete a[$2]} END {exit(leng
     .github/abi/yudi-5.10.272.symvers "$mods/Module.symvers"
 cp -R "$source_dir/yudi-device-kit/." "$dest/"
 cp -R "$source_dir/yudi-fki-5.10.272-modules/." "$dest/modules/"
-# Four imports are provided by the other kit modules, not vmlinux.
+# Peer exports depend on the selected memory profile.
 LC_ALL=C readelf -sW "$mods"/yudi_{dma16,scanout}.ko | \
   awk '$7=="ABS" && $8~/^__crc_/ {print "0x" substr($2,length($2)-7),substr($8,7)}' > "$dest/modules/peers.versions"
 test -s "$dest/modules/peers.versions"
@@ -54,21 +54,42 @@ sh -n "$dest/install-kit-guest.sh"
 sh -n "$dest/stage-kit.sh"
 cp tools/assemble-kernel.py "$dest/kernel/"
 cp tools/get-stock-kc.py tools/build-guest-trustcache.py "$dest/kernel/"
-# Build Apple's BSD-licensed decoder on the runner. Never ship the original KC.
-lzfse_rev=e634ca58b4821d9f3d560cdc6df5dec02ffc93fd
-decoder=$(mktemp -d)
-trap 'rm -rf -- "$decoder"' EXIT
-curl --fail --silent --show-error --location --proto '=https' --retry 3 --max-time 90 \
-    "https://codeload.github.com/lzfse/lzfse/tar.gz/$lzfse_rev" -o "$decoder/source.tar.gz"
-echo "ca98aa6644d44500e3315858daa747ce15bd06d49e3edb12a5458e5525e8ebdb  $decoder/source.tar.gz" | sha256sum -c -
-tar -xzf "$decoder/source.tar.gz" -C "$decoder"
-src="$decoder/lzfse-$lzfse_rev"
-test "$(uname -m)" = x86_64
-cc -O2 -DNDEBUG "$src"/src/*.c -o "$dest/kernel/lzfse-linux-x86_64"
-cp "$src/LICENSE" "$dest/kernel/LZFSE-LICENSE"
-# Rebuild the exact selected guest pair in disposable storage.
-# Only public metadata and the installer recipe are included in the ZIP.
-python3 -I -B "$dest/guest_pair.py"
+if [[ "$GITHUB_EVENT_NAME" == local-offline ]]; then
+    # Only the private local assembler provides this directory. Never ship it.
+    test "${GITHUB_ACTIONS:-}" != true
+    test "$(uname -m)" = x86_64
+    install -m755 "$source_dir/offline/lzfse-linux-x86_64" "$dest/kernel/"
+    cp "$source_dir/offline/LZFSE-LICENSE" "$dest/kernel/"
+    python3 -IB - "$source_dir/offline" "$dest" <<'PYLOCAL'
+from pathlib import Path
+import runpy, sys, tempfile
+inputs, kit = map(Path, sys.argv[1:])
+recipe = runpy.run_path(str(kit / 'guest_pair.py'))
+with tempfile.TemporaryDirectory() as tmp:
+    output = Path(tmp)
+    recipe['generate'](kit, recipe['stock'](inputs, True), output)
+    for name in ('trustcache.bin', 'trustcache-manifest.json'):
+        if (output / name).read_bytes() != (inputs / name).read_bytes():
+            raise SystemExit('Offline guest pair differs from the verified input: ' + name)
+    (kit / 'guest/release/trustcache-manifest.json').write_bytes((output / 'trustcache-manifest.json').read_bytes())
+PYLOCAL
+else
+    # Build Apple's BSD-licensed decoder on the runner. Never ship the original KC.
+    lzfse_rev=e634ca58b4821d9f3d560cdc6df5dec02ffc93fd
+    decoder=$(mktemp -d)
+    trap 'rm -rf -- "$decoder"' EXIT
+    curl --fail --silent --show-error --location --proto '=https' --retry 3 --max-time 90 \
+        "https://codeload.github.com/lzfse/lzfse/tar.gz/$lzfse_rev" -o "$decoder/source.tar.gz"
+    echo "ca98aa6644d44500e3315858daa747ce15bd06d49e3edb12a5458e5525e8ebdb  $decoder/source.tar.gz" | sha256sum -c -
+    tar -xzf "$decoder/source.tar.gz" -C "$decoder"
+    src="$decoder/lzfse-$lzfse_rev"
+    test "$(uname -m)" = x86_64
+    cc -O2 -DNDEBUG "$src"/src/*.c -o "$dest/kernel/lzfse-linux-x86_64"
+    cp "$src/LICENSE" "$dest/kernel/LZFSE-LICENSE"
+    # Rebuild the exact selected guest pair in disposable storage.
+    # Only public metadata and the installer recipe are included in the ZIP.
+    python3 -I -B "$dest/guest_pair.py"
+fi
 test -s "$dest/guest/release/trustcache-manifest.json"
 test -z "$(find "$dest" -type f \( -name trustcache.bin -o -name 'StaticTrustCache*.bin' -o -name kc.bin \) -print -quit)"
 # Render the installer from this revision, keeping the exact signed payload.
@@ -88,7 +109,7 @@ if '@@' in script:
 PY
 sh -n "$dest/guest/release/guest-install.sh"
 mkdir "$dest/device-launch"
-cp tools/device-launch/{bind-candidate.py,start.sh,boot-probe.sh,host-runtime.sh,bridge-runtime.sh,watch-iosurface-import.sh,pool-watch.sh} "$dest/device-launch/"
+cp tools/device-launch/{bind-candidate.py,start.sh,boot-probe.sh,fki-budget.sh,host-runtime.sh,bridge-runtime.sh,capture-startup-kernel.sh,watch-iosurface-import.sh,pool-watch.sh} "$dest/device-launch/"
 cd "$dest"
 jq -n --arg s "$GITHUB_SHA" --arg c "$(cat SOURCE-REVISION)" --arg m "$(cat modules/SOURCE-REVISION)" \
     --arg k "$(cat kernel/SOURCE-REVISION)" --arg f "$(cat modules/KERNEL-REVISION)" \
@@ -96,7 +117,11 @@ jq -n --arg s "$GITHUB_SHA" --arg c "$(cat SOURCE-REVISION)" --arg m "$(cat modu
 if [[ -f INPUTS.json ]]; then
     jq -e --slurpfile inputs INPUTS.json 'to_entries | all(.key=="installer" or .key=="fki" or ($inputs[0][.key].source==.value))' REVISIONS.json
 fi
-printf '%s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > INSTALLER-URL
+if [[ "$GITHUB_EVENT_NAME" == local-offline ]]; then
+    printf 'Local Git tree %s (offline, not an Actions release)\n' "$GITHUB_SHA" > INSTALLER-URL
+else
+    printf '%s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > INSTALLER-URL
+fi
 sums() { find . -type f ! -path './SHA256SUMS' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS; }
 (cd kernel && sums)
 (cd modules && sums)

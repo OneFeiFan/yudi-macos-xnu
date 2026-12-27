@@ -81,6 +81,181 @@ class Binding(unittest.TestCase):
         paired = self.root / "firmware/trustcache-manifest.json"
         paired.write_text(json.dumps(dict(json.loads(paired.read_bytes()), binaries=members)))
 
+    def extents(self):
+        self.direct()
+        self.args["kc"]["memory_profile"] = "fki-extents-v1"
+        marker = b"_linux64_fki_holes_v1\0"
+        writer = self.root / "modules/xnu.ko"
+        writer.write_bytes(marker + b"parmtype=ram_min_mb:uint\0parmtype=host_guard_mb:uint\0")
+        self.args["android_module_sha256"]["xnu.ko"] = binder.digest(writer)
+        kernel = self.root / "firmware/kc.bin"
+        kernel.write_bytes(marker)
+        self.args["kc"]["kc_sha256"] = binder.digest(kernel)
+
+    def memory_probe(self):
+        # Exercise just the bound policy and its argv. Never run insmod or the disk setup.
+        text = (self.root / "boot-probe.sh").read_text()
+        self.assertLess(text.index("phase=memory"), text.index("phase=prepare-input"))
+        self.assertIn('cpu_first=4 "$@" image=kc.bin', text)
+        subprocess.run(["sh", "-n", str(self.root / "boot-probe.sh")], check=True)
+        mode = text[text.index('case "${1:-}"'):text.index('check_memory=0')]
+        block = text.split("phase=memory\n")[1].split('if [ "$check_memory"')[0]
+        block = block.replace('/proc /sys/module/fki/parameters', '"$fixture" "$fixture"')
+        return ('set -eu\nfail() { exit 27; }\nfixture=$2\n' + mode + block +
+                'printf "arg=%s\\n" "$@"\n')
+
+    def test_paired_loan_components_and_desktop_only(self):
+        self.extents()
+        profile = self.args["kc"]["memory_profile"] = "fki-loans-v1"
+        module, dma, kernel, renderer = parts = [self.root / name for name in
+            ("modules/xnu.ko", "modules/yudi_dma16.ko", "firmware/kc.bin", "lib/libxnu_m2v.so")]
+        tokens = [b"parmtype=fki_loan:bool\0", b"yudi_export_guest_loan\0",
+                  b"_yudi_guest_loan_kick\0", b"fki-fence"]
+        for part, token in zip(parts, tokens):
+            part.write_bytes(part.read_bytes() + token)
+        check = lambda name: binder.check_memory_profile(name, True, module, kernel,
+                                                          dma=dma, renderer=renderer)
+        self.assertTrue(check(profile))
+        with self.assertRaises(ValueError):
+            check("fki-extents-v1")
+        with self.assertRaises(ValueError):
+            binder.check_memory_profile(profile, True, module, kernel)
+        for part, token in zip(parts, tokens):
+            data = part.read_bytes()
+            part.write_bytes(data[:-len(token)])
+            with self.assertRaises(ValueError, msg=part.name):
+                check(profile)
+            part.write_bytes(data)
+        for part in (module, dma):
+            self.args["android_module_sha256"][part.name] = binder.digest(part)
+        self.args["kc"]["kc_sha256"] = binder.digest(kernel)
+        self.args["paired_runtime_sha256"]["lib/libxnu_m2v.so"] = binder.digest(renderer)
+        self.bind()
+        code = self.memory_probe()
+        with tempfile.TemporaryDirectory() as temp:
+            proc = Path(temp)
+            (proc / "cmdline").write_text("androidboot.slot_suffix=_a\n")
+            (proc / "stat").write_text("".join(f"cpu{i} 0 1 2 3\n" for i in range(8)))
+            for key in ("reserve_mb", "carve_mb", "mapped_carve_size"):
+                (proc / key).write_text("0\n")
+            (proc / "meminfo").write_text("MemTotal: 8388608 kB\nMemFree: 6291456 kB\n")
+            for mode in ("install", "restore", "desktop"):
+                result = subprocess.check_output(["sh", "-c", code, "probe", mode, temp], text=True)
+                self.assertEqual(result.splitlines().count("arg=fki_loan=1"), int(mode == "desktop"))
+
+    def test_early_memory_preflight(self):
+        self.extents()
+        self.bind()
+        with tempfile.TemporaryDirectory() as temp:
+            proc = Path(temp)
+            # Rebind the proc/sys fixture and both hashes. Run the real wrapper
+            # without a disk, modules, state dir or Android services.
+            probe = self.root / "boot-probe.sh"
+            launcher = self.root / "start.sh"
+            sums = self.root / "sha256.installed"
+            old_probe, old_sums = binder.digest(probe), binder.digest(sums)
+            probe.write_text(probe.read_text().replace("/proc /sys/module/fki/parameters",
+                                                       f'"{temp}" "{temp}"'))
+            sums.write_text(sums.read_text().replace(old_probe, binder.digest(probe)))
+            launcher.write_text(launcher.read_text().replace(old_sums, binder.digest(sums)))
+
+            def check(*args, ok=True):
+                result = subprocess.run(["sh", launcher, *args], capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
+                return result.stdout + result.stderr
+
+            self.assertNotIn("FKI_BUDGET", check("--check"))
+            (proc / "cmdline").write_text("androidboot.slot_suffix=_a\n")
+            (proc / "stat").write_text("".join(f"cpu{i} 0 1 2 3\n" for i in range(8)))
+            for key in ("reserve_mb", "carve_mb", "mapped_carve_size"):
+                (proc / key).write_text("0\n")
+            (proc / "meminfo").write_text("MemTotal: 8388608 kB\nMemFree: 4194304 kB\n")
+            self.assertIn("ram_min_mb=2048", check("--check", "install"))
+            self.assertIn("insufficient free RAM", check("--check", "desktop", ok=False))
+            self.assertIn("insufficient free RAM", check("zero-diag-test", ok=False))
+            (proc / "meminfo").write_text("MemTotal: 8388608 kB\nMemFree: 6291456 kB\n")
+            self.assertIn("ram_min_mb=3072", check("--check", "desktop"))
+            # Keep 7 online with a hole in each cluster. FKI counts both.
+            for offline in (2, 4, 7):
+                (proc / "stat").write_text("".join(f"cpu{i} 0 1 2 3\n" for i in range(8) if i != offline))
+                self.assertIn("needs online CPUs", check("--check", "desktop", ok=False))
+            (proc / "stat").write_text("cpu 0 1 2 3\ncpu7 1\n" * 8)
+            self.assertIn("needs online CPUs", check("--check", "install", ok=False))
+            (proc / "cmdline").write_text("mem=8G\n")
+            self.assertIn("limited Linux RAM", check("--check", "restore", ok=False))
+
+    def test_extents_budget(self):
+        self.extents()
+        self.bind()
+        code = self.memory_probe()
+        with tempfile.TemporaryDirectory() as temp:
+            proc = Path(temp)
+            (proc / "cmdline").write_text("androidboot.slot_suffix=_a\n")
+            (proc / "stat").write_text("".join(f"cpu{i} 0 1 2 3\n" for i in range(8)))
+            for key in ("reserve_mb", "carve_mb", "mapped_carve_size"):
+                (proc / key).write_text("0\n")
+
+            def simulate(total, free, mode="desktop", ok=True):
+                (proc / "meminfo").write_text(
+                    f"MemTotal: {total * 1024} kB\nMemAvailable: {total * 1024} kB\n"
+                    f"MemFree: {free * 1024} kB\n")
+                result = subprocess.run(["sh", "-c", code, "probe", mode, temp],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0 if ok else 27, result.stderr)
+                return [line[4:] for line in result.stdout.splitlines() if line.startswith("arg=")]
+
+            for total, guard, target in ((8192, 1024, 4608), (12288, 1536, 8192),
+                                         (16384, 2048, 11776)):
+                self.assertEqual(simulate(total, total - 2048),
+                                 [f"ram_mb={target}", "ram_min_mb=3072", f"host_guard_mb={guard}"])
+            for mode in ("install", "restore"):
+                self.assertEqual(simulate(8192, 3611, mode),
+                                 ["ram_mb=2112", "ram_min_mb=2048", "host_guard_mb=1024"])
+            for total, guard in ((8192, 1024), (12288, 1536), (16384, 2048)):
+                for mode, minimum in (("desktop", 3072), ("install", 2048), ("restore", 2048)):
+                    threshold = minimum + guard + 512
+                    self.assertEqual(simulate(total, threshold - 1, mode, ok=False), [])
+                    target = int(simulate(total, threshold, mode)[0].split("=")[1])
+                    self.assertEqual(target, minimum + 64)
+                    for boot in (1, 4096, 65535, 65536, 65537, 448 * 1024):
+                        goal = (target * 1024 + boot) // 65536 * 65536
+                        self.assertGreaterEqual(goal, minimum * 1024 + boot)
+                        self.assertLessEqual(goal, (threshold - guard) * 1024)
+            self.assertEqual(simulate(8192, 4607, ok=False), [])
+            self.assertEqual(simulate(8192, 9000, ok=False), [])
+            self.assertEqual(simulate(8192, 0, ok=False), [])
+            for key in ("reserve_mb", "carve_mb", "mapped_carve_size"):
+                (proc / key).write_text("7424\n")
+                self.assertEqual(simulate(8192, 6144, ok=False), [])
+                (proc / key).write_text("0\n")
+            for line in ("mem=8G fki.carve_mb=7424", "foo fki_mapped_carve=512M@0x123"):
+                (proc / "cmdline").write_text(line + "\n")
+                self.assertEqual(simulate(8192, 6144, ok=False), [])
+            (proc / "cmdline").write_text("test\n")
+            (proc / "reserve_mb").unlink()
+            self.assertEqual(simulate(8192, 6144, ok=False), [])
+
+    def test_reject_mixed_memory_components(self):
+        self.extents()
+        self.args["kc"]["memory_profile"] = "contiguous"
+        with self.assertRaisesRegex(ValueError, "xnu.ko"):
+            self.bind()
+        self.args["kc"]["memory_profile"] = "fki-extents-v1"
+        kernel = self.root / "firmware/kc.bin"
+        kernel.write_bytes(b"standard")
+        self.args["kc"]["kc_sha256"] = binder.digest(kernel)
+        with self.assertRaisesRegex(ValueError, "guest kernel"):
+            self.bind()
+        self.assertFalse((self.root / "start-main.sh").exists())
+
+    def test_standard_budget_stays_fixed(self):
+        self.bind()
+        code = self.memory_probe()
+        self.assertNotIn("fki_budget", code)
+        for mode, target in (("desktop", 6000), ("install", 4200), ("restore", 4200)):
+            result = subprocess.check_output(["sh", "-c", code, "probe", mode, "unused"], text=True)
+            self.assertEqual(result, f"arg=ram_mb={target}\n")
+
     def test_direct_rejects_legacy_leftover(self):
         self.direct()
         (self.root / "lib/libvirglrenderer.so.1").touch()

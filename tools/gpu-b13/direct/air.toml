@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[package]
+name = "yudi-tu-air"
+version = "0.1.0"
+edition = "2021"
+publish = false
+[lib]
+path = "air.rs"
+crate-type = ["staticlib"]
+[dependencies]
+metal2vulkan = { path = "../upstream/crates/metal2vulkan", default-features = false }
+[profile.release]
+opt-level = 2
+codegen-units = 32
+
+[features]
+server = []

@@ -1,5 +1,9 @@
 # yudi Android FKI 内核
 
+[同一内核的 Android 与 macOS 两种内存配置](DUAL-BOOT-STUDY.md#复现同一内核的两种配置)目前只做了离线验证，常规安装仍按本文执行。
+
+开发中的[分段内存实验](FKI-EXTENTS.md)复用当前 FKI 接口，默认关闭。
+
 ## 如何选择内核
 
 先核对 Android 宿主内核，再准备 macOS 系统盘。宿主内核由[独立内核项目](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases)发布。macOS 安装器可以下载匹配的启动镜像，刷写 Android 分区由设备持有人另行完成。

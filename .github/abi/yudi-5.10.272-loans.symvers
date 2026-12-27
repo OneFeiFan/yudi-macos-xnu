@@ -1,0 +1,5 @@
+0x2cd90edd	__cfi_slowpath	vmlinux	EXPORT_SYMBOL
+0x2e0b1deb	dma_fence_get_status	vmlinux	EXPORT_SYMBOL
+0xe123f3d9	dma_fence_release	vmlinux	EXPORT_SYMBOL
+0x0296695f	refcount_warn_saturate	vmlinux	EXPORT_SYMBOL
+0x4dca08ee	sync_file_get_fence	vmlinux	EXPORT_SYMBOL

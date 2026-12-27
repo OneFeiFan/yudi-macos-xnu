@@ -90,6 +90,12 @@ done < <(LD_LIBRARY_PATH="$work/mesa/usr/lib/aarch64-linux-gnu" ldd "$turnip" 2>
 
 # The ICD manifest sits beside the launch configuration and names the library
 # beside it in the bundle.
+if [[ "$endpoint" = xm2v-hostcall ]]; then
+    # The Ubuntu 24.04 SONAMEs match but four Turnip WSI imports are missing.
+    python3 -B "$(dirname "$0")/prepare-turnip-libs.py" "$runtime" "$work/debs" --fetch
+    LD_LIBRARY_PATH="$runtime/lib" ldd -r "$runtime/lib/libvulkan_freedreno.so" > "$work/relocations" 2>&1
+    if grep -E 'undefined symbol:|not found' "$work/relocations"; then exit 1; fi
+fi
 cat > "$runtime/share/freedreno_icd.json" <<'JSON'
 {
     "ICD": {

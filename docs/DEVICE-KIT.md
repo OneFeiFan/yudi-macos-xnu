@@ -7,6 +7,8 @@
 
 ## 先确认图形套件
 
+`memory_profile` 默认是 `contiguous`。本页安装步骤适用于该配置。带 `fki-extents-v1` 或 `fki-loans-v1` 后缀的包仅供[分段内存实验](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/gpu-b13-source/docs/FKI-EXTENTS.md)，要求宿主无固定内存预留，尚未实机验收。
+
 默认构建使用 `legacy`。测试直接渲染时，在 **Build yudi installation kit → Run workflow** 选择 `graphics = b13`，下载同一次运行的 **yudi-install-kit**。两种套件共用以下安装命令。在包目录执行 `python3 -c "import json; print(json.load(open('guest/release/MANIFEST.json')).get('graphics','legacy'))"` 查看实际类型。
 
 B13 同时更换 Android 宿主和 macOS Metal 插件。保留旧套件及工作盘备份。请勿拼装不同运行的文件。B13 已做离线装配测试，新包实机首装、升级和回退待验收。

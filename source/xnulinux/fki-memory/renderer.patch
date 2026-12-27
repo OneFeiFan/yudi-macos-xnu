@@ -1,0 +1,62 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+--- a/source/xnulinux/gpu/xnu-cpu-metal/src/xnu-m2v-bridge/src/lib.rs
++++ b/source/xnulinux/gpu/xnu-cpu-metal/src/xnu-m2v-bridge/src/lib.rs
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ //! C ABI bridge over `metal2vulkan` and `metal2vulkan-runtime` for xnulinux CPU Metal.
+ 
++mod fki_render;
+ use metal2vulkan::bind::SamplerDescriptor;
+ use metal2vulkan::library::{FunctionConstantValue, FunctionConstantValues};
+ use metal2vulkan::metal::state::{DepthStencilDescriptor, StencilDescriptor};
+@@ -611,6 +612,9 @@
+     guard(std::ptr::null_mut(), || {
+         let dev = get(dev)?;
+         let opts = raw_opts(resource_options)?;
++        if let Some(buf) = fki_render::try_aligned(dev, length, resource_options, bytes) {
++            return Ok(boxed(buf));
++        }
+         // A dedicated Placement heap allocates its own VkDeviceMemory at offset 0,
+         // guaranteeing a page-aligned host mapping for mach_vm_remap physical-page aliasing.
+         let mut hd = HeapDescriptor::default();
+@@ -1141,7 +1145,7 @@
+     )
+     .map_err(|e| format!("get_bytes: copy_from_texture_to_buffer: {e:?}"))?;
+     enc.end_encoding().map_err(|e| format!("get_bytes: end_encoding: {e:?}"))?;
+-    cb.commit().map_err(|e| format!("get_bytes: commit: {e:?}"))?;
++    fki_render::commit(&cb).map_err(|e| format!("get_bytes: {e}"))?;
+     let _ = cb.wait_until_completed();
+     if cb.status() != CommandBufferStatus::Completed {
+         return Err(format!("get_bytes: the copy of the samples ended {:?}", cb.status()));
+@@ -1922,9 +1926,7 @@
+ #[no_mangle]
+ pub extern "C" fn xm2v_command_buffer_commit(cb: *mut CommandBuffer) -> bool {
+     guard(false, || {
+-        get(cb)?
+-            .commit()
+-            .map_err(|e| format!("commit: {e:?}"))?;
++        fki_render::commit(get(cb)?)?;
+         Ok(true)
+     })
+ }
+--- a/source/xnulinux/gpu/xnu-m2v-remote/host_dma.rs
++++ b/source/xnulinux/gpu/xnu-m2v-remote/host_dma.rs
+@@ -6,7 +6,7 @@
+     use std::io::{self, ErrorKind};
+     use std::os::fd::{BorrowedFd, OwnedFd};
+ 
+-    fn chunk(file: &Arc<OwnedFd>, base: usize, capacity: u64, start: usize, length: u64,
++    pub(super) fn chunk(file: &Arc<OwnedFd>, base: usize, capacity: u64, start: usize, length: u64,
+              alignment: u64, shared: bool) -> io::Result<DmaBufChunk> {
+         let invalid = || io::Error::from(ErrorKind::InvalidInput);
+         let offset = start.checked_sub(base).ok_or_else(invalid)? as u64;
+--- a/source/xnulinux/gpu/xnu-m2v-remote/build-host.sh
++++ b/source/xnulinux/gpu/xnu-m2v-remote/build-host.sh
+@@ -11,6 +11,7 @@
+ job=$(mktemp -d "$out/src.XXXXXXXX")
+ mkdir "$job/m2v-vendor-local"
+ if [[ $# == 2 ]]; then
++    rev=47db54873b09f943088499b2da3c9ac56ce42af7 # B13 manifest tree, incl. git-verified tarballs
+     git -C "$2" archive "$rev" | tar -x -C "$job/m2v-vendor-local"
+ else
+     curl -fsSL --retry 3 "https://codeload.github.com/steelbrain/metal2vulkan/tar.gz/$rev" |

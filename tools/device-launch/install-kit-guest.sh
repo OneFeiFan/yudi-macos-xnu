@@ -12,7 +12,7 @@ root=/data/adb/yudi-macos/releases/kit-$(printf '%.16s' "$sha")
 test "$(readlink -f "$root")" = "$root" || fail 'unexpected release path'
 test "$(stat -c '%u:%g:%a' "$root")" = 0:0:700 || fail 'release ownership'
 test "$(sha256sum "$root/start.sh" | cut -d ' ' -f1)" = "$sha" || fail 'launcher checksum'
-sh "$root/start.sh" --check
+sh "$root/start.sh" --check install
 disk=$(cat "$root/WORK-DISK")
 state=$disk.yudi
 if [ ! -e "$state" ]; then mkdir -m 700 "$state"; fi

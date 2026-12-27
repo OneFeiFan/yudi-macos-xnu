@@ -135,6 +135,13 @@ def prepare(args):
         scanout_only = b'yudi_profile=b13\0' in (modules / 'yudi_dma16.ko').read_bytes()
         if scanout_only != (runtime / 'GRAPHICS').exists():
             raise ValueError('DMA16 module and graphics profile do not match')
+        import runpy
+        profile = info.get('memory_profile', 'contiguous')
+        verify_memory = runpy.run_path(str(base / 'device-launch/bind-candidate.py'))['check_memory_profile']
+        verify_memory(profile, scanout_only, modules / 'xnu.ko',
+                      kernel / 'kernel-k27.macho' if profile != 'contiguous' else None,
+                      dma=modules / 'yudi_dma16.ko',
+                      renderer=runtime / 'lib/libxnu_m2v.so' if scanout_only else None)
         for part, folder in [('modules', modules), ('kernel', kernel)]:
             if (folder / 'SOURCE-REVISION').read_text().strip() != versions[part]:
                 raise ValueError(f'Unexpected source revision for {part}')
@@ -193,7 +200,7 @@ def prepare(args):
         (runtime/'MACOS-BUILD').write_text('26B123\n')
         stage_network(kit, runtime, args.network_dns)
         paired = runtime_files(runtime, json.loads((runtime/'guest/MANIFEST.json').read_text()), rev)
-        manifest = dict(kc=dict(kc_sha256=info['result_sha256']), graphics_source=rev,
+        manifest = dict(kc=dict(kc_sha256=info['result_sha256'], memory_profile=profile), graphics_source=rev,
                         android_module_sha256={f.name: sha(f) for f in modules.glob('*.ko')},
                         paired_runtime_sha256={f: sha(runtime / f) for f in paired})
         report = Path(temp) / 'manifest.json'

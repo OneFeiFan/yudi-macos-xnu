@@ -22,5 +22,5 @@ export XNUFB_DEVICE=/dev/xnufb XDG_RUNTIME_DIR="$RUN"
 export VK_DRIVER_FILES="$P/share/freedreno_icd.json"
 export YUDI_GPU_FRAME_LOG="$E/visible-ab/$TAG.frames.csv"
 exec "$LIB/ld-linux-aarch64.so.1" --library-path "$LIB" \
-    "$P/bin/display-bridge" /data/local/tmp/display_daemon.sock \
+    "$P/bin/display-bridge" "${YUDI_RECOVERY_SOCKET:-/data/local/tmp/display_daemon.sock}" \
     "$E/no-raw-fallback" 1280 800 "$E/input"

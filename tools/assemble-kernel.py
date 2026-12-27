@@ -33,7 +33,13 @@ def main():
         subprocess.run([sys.executable, '-B', 'scripts/kc-build.py', args.stock.resolve(),
                         'kernel-k27.macho', result, '--keep', *meta['keep'], '--native',
                         *['drivers/' + x + '.json' for x in meta['drivers']]], cwd=root, check=True)
-        subprocess.run([sys.executable, '-B', 'scripts/verify-hosted-kc.py', result],
+        profile = meta.get('memory_profile', 'contiguous')
+        if profile not in ('contiguous', 'fki-extents-v1', 'fki-loans-v1'):
+            raise ValueError('Unknown FKI memory profile')
+        options = ['--fki-extents'] if profile != 'contiguous' else []
+        if profile == 'fki-loans-v1':
+            options.append('--fki-loans')
+        subprocess.run([sys.executable, '-B', 'scripts/verify-hosted-kc.py', result, *options],
                        cwd=root, check=True)
         if sha(result) != meta['result_sha256']:
             raise SystemExit('Final collection differs from the Actions build')

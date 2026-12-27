@@ -1,4 +1,4 @@
-"""Offline B13 release, update and work-disk binding. All components are text fixtures."""
+"""Offline B13 delivery. Only the optional FKI test reads local build artifacts."""
 
 import http.client
 import json
@@ -39,6 +39,7 @@ class Delivery(unittest.TestCase):
             module.write(ROOT / "magisk/launch.sh", "launch.sh")
         shutil.copyfile(TOOLS / "prepare-kit.py", kit / "prepare.py")
         shutil.copyfile(TOOLS / "device-launch/bind-candidate.py", kit / "device-launch/bind-candidate.py")
+        shutil.copyfile(TOOLS / "device-launch/fki-budget.sh", kit / "device-launch/fki-budget.sh")
         for name in (
             "start",
             "boot-probe",
@@ -50,8 +51,10 @@ class Delivery(unittest.TestCase):
             "watch-iosurface-import",
         ):
             shutil.copyfile(TOOLS / f"device-launch/{name}.sh", rt / f"{name}.sh")
-            if name not in ("run-startup-worker", "capture-startup-kernel"):
+            if name != "run-startup-worker":
                 shutil.copyfile(rt / f"{name}.sh", kit / f"device-launch/{name}.sh")
+        # Simulate the pinned archive with the old timeout-only reader.
+        (rt / "capture-startup-kernel.sh").write_text("timeout 3600 dmesg -w\n")
         for name in (
             "bin/xm2v-hostcall",
             "bin/display-bridge",
@@ -122,26 +125,7 @@ class Delivery(unittest.TestCase):
             )
         )
 
-    def test_download_bind_and_update(self):
-        assets = self.parent / "assets"
-        CHANNEL["pack"](self.kit, assets)
-        meta = json.loads(next(assets.glob("*.json")).read_bytes())
-        self.assertEqual(meta["graphics"], "b13")
-        prior = self.parent / "prior"
-        shutil.copytree(self.kit, prior)
-        (prior / "guest/release/MANIFEST.json").write_text('{"graphics":"legacy"}')
-        (prior / "host/yudi-host-runtime-linux-arm64.tar.gz").write_text("legacy")
-        fetched = []
-
-        def download(name, path):
-            fetched.append(name)
-            return assets / name
-
-        updated = self.parent / "updated"
-        CHANNEL["rebuild"](meta, prior, updated, download)
-        self.assertCountEqual(fetched, ["yudi-host.zip", "yudi-guest.zip"])
-        self.assertEqual(BUILD["verify"](updated), REV)
-        self.assertEqual(CHANNEL["graphics"](prior), "legacy")
+    def prepare_bound(self, updated):
         # Run the actual shipped tool from its unpacked location, without the source tree.
         out = self.parent / "prepared"
         subprocess.run(
@@ -168,6 +152,107 @@ class Delivery(unittest.TestCase):
             cwd=self.parent,
             check=True,
         )
+        return out
+
+    def test_extents_install_kit(self):
+        marker = b"_linux64_fki_holes_v1\0"
+        (self.kit / "modules/xnu.ko").write_bytes(
+            marker + b"parmtype=ram_min_mb:uint\0parmtype=host_guard_mb:uint\0")
+        (self.kit / "kernel/kernel-k27.macho").write_bytes(marker)
+        (self.fw / "kc.bin").write_bytes(marker)
+        meta = self.kit / "kernel/kernel.json"
+        info = json.loads(meta.read_bytes())
+        info.update(memory_profile="fki-extents-v1", result_sha256=sha(self.fw / "kc.bin"))
+        meta.write_text(json.dumps(info))
+        self.inventory()
+        with self.assertRaisesRegex(ValueError, "Experimental FKI"):
+            CHANNEL["pack"](self.kit, self.parent / "assets")
+        self.assertFalse((self.parent / "assets").exists())
+        out = self.prepare_bound(self.kit)
+        with tarfile.open(next(out.glob("kit-*.tar.gz"))) as archive:
+            probe = archive.extractfile("./boot-probe.sh").read().decode()
+            self.assertIn('yudi_fki_budget "$1" /proc /sys/module/fki/parameters', probe)
+            self.assertIn('set -- "ram_mb=$ram" "ram_min_mb=$ram_min" "host_guard_mb=$host_guard"', probe)
+            self.assertNotIn('ram=6000', probe)
+            self.assertNotIn('@MEMORY_PLAN@', probe)
+            self.assertEqual(archive.extractfile("./capture-startup-kernel.sh").read(),
+                             (TOOLS / "device-launch/capture-startup-kernel.sh").read_bytes())
+            self.assertIn(b'capture-startup-kernel.sh" recovery "$tag"',
+                          archive.extractfile("./start-main.sh").read())
+            subprocess.run(["sh", "-n"], input=probe, check=True, text=True)
+
+    @unittest.skipUnless(os.environ.get("YUDI_FKI_TEST_ARTIFACTS"), "requires local FKI build")
+    def test_extents_built_artifacts(self):
+        # Only kernel components are real. This temporary package must not be installed.
+        built = Path(os.environ["YUDI_FKI_TEST_ARTIFACTS"]).resolve(strict=True)
+        mods, guest = self.kit / "modules", self.kit / "kernel"
+        loans = (built / "pair/libxnu_m2v.so").is_file()
+        if loans:
+            rt = self.parent / "host"
+            for item in ("lib/libxnu_m2v.so", "bin/xm2v-hostcall"):
+                shutil.copyfile(built / "pair" / Path(item).name, rt / item)
+            with tarfile.open(self.kit / "host/yudi-host-runtime-linux-arm64.tar.gz", "w:gz",
+                              compresslevel=1) as tar:
+                tar.add(rt, arcname=".")
+        src = built / "modules" if loans else built
+        k27 = built / "guest" if loans else built
+        peers = {}
+        for name in ("xnu.ko", "yudi_dma16.ko", "yudi_scanout.ko"):
+            module = mods / name
+            shutil.copyfile(src / name, module)
+            versions = subprocess.check_output(["modprobe", "--dump-modversions", module])
+            (mods / (name + ".versions")).write_bytes(versions)
+            if name != "xnu.ko":
+                for line in subprocess.check_output(["readelf", "-sW", module], text=True).splitlines():
+                    row = line.split()
+                    if len(row) >= 8 and row[6] == "ABS" and row[7].startswith("__crc_"):
+                        peers[row[7][6:]] = "0x" + row[1][-8:]
+        (mods / "peers.versions").write_text("".join(f"{crc} {key}\n" for key, crc in peers.items()))
+        abi = ROOT / ".github/abi"
+        (mods / "Module.symvers").write_bytes(
+            (abi / "yudi-5.10.272.symvers").read_bytes() +
+            (abi / "yudi-5.10.272-extents.symvers").read_bytes())
+        if loans:
+            with (mods / "Module.symvers").open("ab") as out:
+                out.write((abi / "yudi-5.10.272-loans.symvers").read_bytes())
+        shutil.copyfile(k27 / "kc-k27.bin", self.fw / "kc.bin")
+        shutil.copyfile(k27 / "kernel-k27.macho", guest / "kernel-k27.macho")
+        metadata = guest / "kernel.json"
+        info = json.loads(metadata.read_bytes())
+        info.update(memory_profile="fki-loans-v1" if loans else "fki-extents-v1", result_sha256=sha(self.fw / "kc.bin"))
+        metadata.write_text(json.dumps(info))
+        self.inventory()
+        output = self.prepare_bound(self.kit)
+        with tarfile.open(next(output.glob("kit-*.tar.gz"))) as package:
+            probe = package.extractfile("./boot-probe.sh").read().decode()
+            self.assertIn("yudi_fki_budget", probe)
+            self.assertIn(sha(src / "xnu.ko"), probe)
+            self.assertIn(sha(k27 / "kc-k27.bin"), probe)
+            self.assertEqual("fki_loan=1" in probe, loans)
+            self.assertNotIn("@MEMORY_PLAN@", probe)
+            subprocess.run(["sh", "-n"], input=probe, check=True, text=True)
+
+    def test_download_bind_and_update(self):
+        assets = self.parent / "assets"
+        CHANNEL["pack"](self.kit, assets)
+        meta = json.loads(next(assets.glob("*.json")).read_bytes())
+        self.assertEqual(meta["graphics"], "b13")
+        prior = self.parent / "prior"
+        shutil.copytree(self.kit, prior)
+        (prior / "guest/release/MANIFEST.json").write_text('{"graphics":"legacy"}')
+        (prior / "host/yudi-host-runtime-linux-arm64.tar.gz").write_text("legacy")
+        fetched = []
+
+        def download(name, path):
+            fetched.append(name)
+            return assets / name
+
+        updated = self.parent / "updated"
+        CHANNEL["rebuild"](meta, prior, updated, download)
+        self.assertCountEqual(fetched, ["yudi-host.zip", "yudi-guest.zip"])
+        self.assertEqual(BUILD["verify"](updated), REV)
+        self.assertEqual(CHANNEL["graphics"](prior), "legacy")
+        out = self.prepare_bound(updated)
         with tarfile.open(next(out.glob("kit-*.tar.gz"))) as tar:
             self.assertIn("./bin/xm2v-hostcall", tar.getnames())
             self.assertEqual(tar.extractfile("./GRAPHICS").read(), b"b13\n")

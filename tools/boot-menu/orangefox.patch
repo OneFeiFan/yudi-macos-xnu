@@ -1,0 +1,452 @@
+--- a/gui/action.cpp
++++ b/gui/action.cpp
+@@ -37,6 +37,7 @@
+ #include <dirent.h>
+ #include <private/android_filesystem_config.h>
+ #include <android-base/properties.h>
++#include "yudi-once.hpp"
+ 
+ #include <string>
+ #include <sstream>
+@@ -211,6 +212,7 @@
+ #define ADD_ACTION_EX(name, func) mf[name] = &GUIAction::func
+       // These actions will be run in the caller's thread
+       ADD_ACTION(reboot);
++      ADD_ACTION(yudiHost);
+       ADD_ACTION(home);
+       ADD_ACTION(key);
+       ADD_ACTION(page);
+@@ -704,6 +706,23 @@
+ 
+ int GUIAction::reboot(std::string arg)
+ {
++  if (arg == "yudi-probe" || arg == "yudi-desktop") {
++    if (simulate || geteuid() != 0 || DataManager::GetIntValue(TW_ACTION_BUSY) ||
++        DataManager::GetIntValue("tw_reboot_system") != 1 ||
++        DataManager::GetStrValue("tw_back") == "fastboot" ||
++        android::base::GetProperty("ro.product.device", "") != "yudi" ||
++        !PartitionManager.Is_Mounted_By_Path("/data") ||
++        !yudi::stage("/data/adb/yudi-macos", "/data/adb/modules/yudi.macos.launcher",
++                     arg.substr(5), android::base::GetProperty("ro.boot.slot_suffix", ""), time(nullptr))) {
++      gui_changePage("main");
++      gui_err("yudi_unavailable=Check data unlock, boot module and active kit.");
++      return 1;
++    }
++    arg = "system";
++    DataManager::SetValue("tw_reboot_param", arg);
++    DataManager::SetValue("need_reboot", 1);
++    DataManager::SetValue("tw_reboot_arg", arg);
++  }
+   sync();
+   DataManager::SetValue("tw_gui_done", 1);
+   DataManager::SetValue("tw_reboot_arg", arg);
+--- a/gui/objects.hpp
++++ b/gui/objects.hpp
+@@ -559,6 +559,7 @@
+ 	static std::set<std::string> setActionsRunningInCallerThread;
+ 
+ 	// GUI actions
++	int yudiHost(std::string arg);
+ 	int reboot(std::string arg);
+ 	int home(std::string arg);
+ 	int key(std::string arg);
+--- a/startupArgs.cpp
++++ b/startupArgs.cpp
+@@ -34,6 +34,9 @@
+ }
+ 
+ bool startupArgs::processRecoveryArgs(std::vector<std::string> args, int index) {
++		// Includes commands discovered after decrypting /data.
++		if (args[index].find_first_not_of(" \t\r\n") != std::string::npos)
++			DataManager::SetValue("tw_yudi_automated", 1);
+ 		if (args[index].find(RESCUE_PARTY) != std::string::npos) {
+ 		      gui_print("\n\n");
+ 		      gui_msg(Msg(msg::kError, "rescue_party0=Android Rescue Party trigger! Possible solutions? Either:"));
+--- a/twrp.cpp
++++ b/twrp.cpp
+@@ -277,6 +277,8 @@
+ 	if (cacheDir == DATA_LOGS_DIR)
+ 		cacheDir = "/data/cache";
+ 	std::string orsFile = cacheDir + "/recovery/openrecoveryscript";
++	if (skip_decryption || TWFunc::Path_Exists(SCRIPT_FILE_TMP) || TWFunc::Path_Exists(orsFile))
++		DataManager::SetValue("tw_yudi_automated", 1);
+ 	if ((DataManager::GetIntValue(TW_IS_ENCRYPTED) == 0 || skip_decryption || !PartitionManager.Storage_Is_Encrypted()) && (TWFunc::Path_Exists(SCRIPT_FILE_TMP) || TWFunc::Path_Exists(orsFile))) {
+ 		OpenRecoveryScript::Run_OpenRecoveryScript();
+ 	}
+--- a/minuitwrp/events.cpp
++++ b/minuitwrp/events.cpp
+@@ -384,7 +384,7 @@
+             fprintf(stderr,"/dev/input/%s\n", de->d_name);
+ #endif
+             if(strncmp(de->d_name,"event",5)) continue;
+-            fd = openat(dirfd(dir), de->d_name, O_RDONLY);
++            fd = openat(dirfd(dir), de->d_name, O_RDONLY | O_CLOEXEC);
+             if(fd < 0) continue;
+ 
+ 			ev_fds[ev_count].fd = fd;
+@@ -409,6 +409,17 @@
+     gettimeofday(&lastInputStat, NULL);
+ 
+     return 0;
++}
++
++// Count a real touchscreen, not just the power-key event node.
++bool yudi_touch_ready() {
++    for (unsigned i = 0; i < ev_count; ++i) {
++        struct input_absinfo x {}, y {};
++        if (!evs[i].ignored && ioctl(ev_fds[i].fd, EVIOCGABS(ABS_MT_POSITION_X), &x) == 0 &&
++            ioctl(ev_fds[i].fd, EVIOCGABS(ABS_MT_POSITION_Y), &y) == 0 &&
++            x.maximum > x.minimum && y.maximum > y.minimum) return true;
++    }
++    return false;
+ }
+ 
+ void ev_exit(void)
+@@ -419,6 +430,9 @@
+ 			evs[ev_count].vk_count = 0;
+ 		}
+ 		close(ev_fds[ev_count].fd);
++		// The next scan may reuse a blacklisted or pressed slot for touch.
++		evs[ev_count] = {};
++		ev_fds[ev_count] = {};
+ 	}
+ 	ev_count = 0;
+ }
+--- a/minuitwrp/graphics_drm.cpp
++++ b/minuitwrp/graphics_drm.cpp
+@@ -620,6 +620,26 @@
+ 
+ }
+ 
++// Retain OrangeFox's framebuffer allocations but release *all* active planes
++// and DRM master. Restore the existing atomic KMS state on the same file.
++bool yudi_drm_handoff(bool release) {
++    static bool yielded = false;
++    if (drm_fd < 0) return false;
++    if (release) {
++        int flags = fcntl(drm_fd, F_GETFD);
++        if (yielded || flags < 0 || fcntl(drm_fd, F_SETFD, flags | FD_CLOEXEC) < 0)
++            return false;
++        drm_blank(nullptr, true);
++        if (!current_blank_state || drmDropMaster(drm_fd) != 0) return false;
++        yielded = true;
++        return true;
++    }
++    if (yielded && drmSetMaster(drm_fd) != 0) return false;
++    yielded = false;
++    drm_blank(nullptr, false);
++    return !current_blank_state;
++}
++
+ static void drm_destroy_surface(struct drm_surface *surface) {
+     if(!surface) return;
+ 
+@@ -941,7 +961,7 @@
+     int ret = asprintf(&dev_name, DRM_DEV_NAME, DRM_DIR_NAME, i);
+     if (ret < 0) continue;
+ 
+-    drm_fd = open(dev_name, O_RDWR, 0);
++    drm_fd = open(dev_name, O_RDWR | O_CLOEXEC, 0);
+     free(dev_name);
+     if (drm_fd < 0) continue;
+ 
+--- a/minuitwrp/graphics.cpp
++++ b/minuitwrp/graphics.cpp
+@@ -692,6 +692,16 @@
+     return 0;
+ }
+ 
++bool yudi_display_handoff(bool release) {
++#ifdef HAS_DRM
++    extern bool yudi_drm_handoff(bool);
++    if (gr_backend == open_drm() && gr_draw)
++        return yudi_drm_handoff(release);
++#endif
++    // No takeover on an unsupported backend. No state to restore either.
++    return !release;
++}
++
+ void gr_exit(void)
+ {
+     gr_backend->exit(gr_backend);
+--- a/gui/gui.cpp
++++ b/gui/gui.cpp
+@@ -60,6 +60,8 @@
+ #include "../fox_fifo/fox_screen_stream.hpp"
+ #include "blanktimer.hpp"
+ #include "tw_atomic.hpp"
++#include "yudi-once.hpp"
++#include <android-base/properties.h>
+ 
+ // Enable to print render time of each frame to the log file
+ //#define PRINT_RENDER_TIME 1
+@@ -743,6 +745,7 @@
+ 	} while (1);
+ }
+ 
++static bool yudi_requested = false;
+ static int runPages(const char *page_name, const int stop_on_page_done)
+ {
+ 	DataManager::SetValue("tw_page_done", 0);
+@@ -772,6 +775,9 @@
+ 	for (;;)
+ 	{
+ 		loopTimer(input_timeout_ms);
++		// Do not accept a new FIFO command after the final swipe.
++		if (yudi_requested)
++			break;
+ 		FD_ZERO(&fdset);
+ 		timeout.tv_sec = 0;
+ 		timeout.tv_usec = 1;
+@@ -1155,7 +1161,60 @@
+ 	return gui_startPage("main", 1, 0);
+ }
+ 
+-extern "C" int gui_startPage(const char *page_name, const int allow_commands, int stop_on_page_done)
++// The GUI thread owns minui. A slider may request a handoff but may never
++// create a reboot argument or leave the top-level GUI on its own.
++extern bool yudi_display_handoff(bool);
++extern bool yudi_touch_ready();
++static bool yudi_main = false;
++
++struct YudiRecoveryHost {
++    bool idle() {
++        return yudi::consumer_gone("/sys/module/xnu", "/tmp/yudi-recovery-live");
++    }
++    bool ready() {
++        return geteuid() == 0 &&
++               android::base::GetProperty("ro.product.device", "") == "yudi" &&
++               !DataManager::GetIntValue(TW_ACTION_BUSY) &&
++               !DataManager::GetIntValue(TW_ZIP_QUEUE_COUNT) &&
++               !Fox_Remote_State::CommandActive(orsout != nullptr) &&
++               !Fox_Remote_State::ScreenStreamActive() &&
++               !DataManager::GetIntValue("tw_yudi_automated") &&
++               !DataManager::GetIntValue("tw_action_thread_running") &&
++               !DataManager::GetIntValue("tw_enable_fastboot") &&
++               DataManager::GetStrValue("tw_back") != "fastboot" &&
++               DataManager::GetIntValue(TW_IS_DECRYPTED) == 1 &&
++               android::base::GetProperty("twrp.user.0.decrypt", "") == "1" &&
++               PartitionManager.Is_Mounted_By_Path("/data") &&
++               !TWFunc::Path_Exists("/tmp/openrecoveryscript") &&
++               !TWFunc::Path_Exists("/data/cache/recovery/openrecoveryscript") &&
++               yudi_touch_ready() && idle();
++    }
++    bool command(bool check) { return yudi::recovery_command(check); }
++    void release_input() { ev_exit(); }
++    bool release_display() { return yudi_display_handoff(true); }
++    bool resume_display() { return yudi_display_handoff(false); }
++    bool resume_input() {
++        if (ev_init() == 0 && yudi_touch_ready()) return true;
++        ev_exit();
++        return false;
++    }
++    void pause() { sleep(2); }
++};
++
++int GUIAction::yudiHost(std::string arg)
++{
++    YudiRecoveryHost host;
++    if (arg != "start" || simulate || !yudi_main || yudi_requested ||
++        PageManager::GetCurrentPage() != "yudi_native" || !host.ready()) {
++        gui_err("yudi_blocked=Unlock user 0 in a fresh, idle recovery session.");
++        return 1;
++    }
++    yudi_requested = true;
++    DataManager::SetValue("tw_gui_done", 1);
++    return 0;
++}
++
++static int yudi_run_page(const char *page_name, const int allow_commands, int stop_on_page_done)
+ {
+ 	if (!gGuiInitialized)
+ 		return -1;
+@@ -1181,6 +1240,33 @@
+ 	return runPages(page_name, stop_on_page_done);
+ }
+ 
++extern "C" int gui_startPage(const char *page_name, const int allow_commands, int stop_on_page_done)
++{
++    bool resumed = false;
++    for (;;) {
++        yudi_main = allow_commands && !stop_on_page_done && page_name &&
++            (!strcmp(page_name, "main") || !strcmp(page_name, "reapply_settings"));
++        int rc = yudi_run_page(page_name, allow_commands, stop_on_page_done);
++        yudi_main = false;
++        if (!yudi_requested) {
++            if (!resumed || (rc == 0 && !DataManager::GetStrValue("tw_reboot_arg").empty()))
++                return rc;
++            // Even failed GUI recovery must not fall through to rb_system.
++            sleep(2);
++            continue;
++        }
++        yudi_requested = false;
++        resumed = true;
++        page_name = "main";
++        DataManager::SetValue("tw_gui_done", 0);
++        DataManager::SetValue("tw_reboot_arg", "");
++        YudiRecoveryHost host;
++        if (!yudi::handoff(host))
++            gui_err("yudi_failed=Independent start failed. Check the recovery log.");
++        blankTimer.resetTimerAndUnblank();
++    }
++}
++
+ 
+ extern "C" void set_scale_values(float w, float h)
+ {
+--- a/gui/theme/portrait_hdpi/pages/reboot.xml
++++ b/gui/theme/portrait_hdpi/pages/reboot.xml
+@@ -45,6 +45,24 @@
+ 					<action function="set">tw_action_param=edl</action>
+ 					<action function="page">rebootcheckoverlay</action>
+ 				</listitem>
++				<listitem name="{@yudi_native}">
++					<condition var1="tw_yudi_automated" op="!=" var2="1"/>
++					<condition var1="tw_back" op="!=" var2="fastboot"/>
++					<icon res="android"/>
++					<action function="page">yudi_native</action>
++				</listitem>
++				<listitem name="{@yudi_probe}">
++					<condition var1="tw_reboot_system" var2="1"/>
++					<condition var1="tw_back" op="!=" var2="fastboot"/>
++					<icon res="android"/>
++					<action function="page">yudi_probe</action>
++				</listitem>
++				<listitem name="{@yudi_desktop}">
++					<condition var1="tw_reboot_system" var2="1"/>
++					<condition var1="tw_back" op="!=" var2="fastboot"/>
++					<icon res="android"/>
++					<action function="page">yudi_desktop</action>
++				</listitem>
+ 			</listbox>
+ 
+ 		
+@@ -219,5 +237,92 @@
+ 				<action function="page">action_page</action>
+ 			</action>
+ 		</page>
++
++		<page name="yudi_native">
++			<template name="base_ex"/>
++			<text style="text_ab_title">
++				<placement x="%col1_x%" y="%row1_2_y%" placement="2"/>
++				<text>{@yudi_native}</text>
++			</text>
++			<text style="text_ab_subtitle">
++				<placement x="%col1_x%" y="%row2_1a_y%"/>
++				<text>{@yudi_rescue}</text>
++			</text>
++			<text style="caption">
++				<placement x="%center_x%" y="%slider_text_y%" placement="5"/>
++				<text>{@yudi_swipe}</text>
++			</text>
++			<slider style="slider_action">
++				<placement x="%center_x%" y="%slider_y%" placement="5"/>
++				<action function="yudiHost">start</action>
++			</slider>
++			<template name="gestures"/>
++			<action>
++				<touch key="home"/>
++				<action function="page">main</action>
++			</action>
++			<action>
++				<touch key="back"/>
++				<action function="page">main</action>
++			</action>
++		</page>
++
++		<page name="yudi_probe">
++			<template name="base_ex"/>
++			<text style="text_ab_title">
++				<placement x="%col1_x%" y="%row1_2_y%" placement="2"/>
++				<text>{@yudi_probe}</text>
++			</text>
++			<text style="text_ab_subtitle">
++				<placement x="%col1_x%" y="%row2_1a_y%"/>
++				<text>{@yudi_unlock}</text>
++			</text>
++			<text style="caption">
++				<placement x="%center_x%" y="%slider_text_y%" placement="5"/>
++				<text>{@swipe_reboot}</text>
++			</text>
++			<slider style="slider_action">
++				<placement x="%center_x%" y="%slider_y%" placement="5"/>
++				<action function="reboot">yudi-probe</action>
++			</slider>
++			<template name="gestures"/>
++			<action>
++				<touch key="home"/>
++				<action function="page">main</action>
++			</action>
++			<action>
++				<touch key="back"/>
++				<action function="page">main</action>
++			</action>
++		</page>
++
++		<page name="yudi_desktop">
++			<template name="base_ex"/>
++			<text style="text_ab_title">
++				<placement x="%col1_x%" y="%row1_2_y%" placement="2"/>
++				<text>{@yudi_desktop}</text>
++			</text>
++			<text style="text_ab_subtitle">
++				<placement x="%col1_x%" y="%row2_1a_y%"/>
++				<text>{@yudi_unlock}</text>
++			</text>
++			<text style="caption">
++				<placement x="%center_x%" y="%slider_text_y%" placement="5"/>
++				<text>{@swipe_reboot}</text>
++			</text>
++			<slider style="slider_action">
++				<placement x="%center_x%" y="%slider_y%" placement="5"/>
++				<action function="reboot">yudi-desktop</action>
++			</slider>
++			<template name="gestures"/>
++			<action>
++				<touch key="home"/>
++				<action function="page">main</action>
++			</action>
++			<action>
++				<touch key="back"/>
++				<action function="page">main</action>
++			</action>
++		</page>
+ 	</pages>
+ </recovery>
+--- a/gui/theme/common/languages/en.xml
++++ b/gui/theme/common/languages/en.xml
+@@ -189,6 +189,15 @@
+ 		<string name="usb_stor_mnt2">Be sure to safely remove your device</string>
+ 		<string name="usb_stor_mnt3">from your computer before unmounting!</string>
+ 		<string name="unmount_btn">Unmount</string>
++		<string name="yudi_native">macOS · Recovery host</string>
++		<string name="yudi_rescue">Unlock data first. Exit to return here.</string>
++		<string name="yudi_swipe">Swipe to start without Android</string>
++		<string name="yudi_blocked">Unlock user 0 in a fresh, idle recovery session.</string>
++		<string name="yudi_failed">Independent start failed. Check the recovery log.</string>
++		<string name="yudi_probe">macOS · Check only</string>
++		<string name="yudi_desktop">macOS · Start once</string>
++		<string name="yudi_unlock">Unlock Android after reboot.</string>
++		<string name="yudi_unavailable">Check data unlock, boot module and active kit.</string>
+ 		<string name="rb_system_btn">System</string>
+ 		<string name="rb_poweroff_btn">Power Off</string>
+ 		<string name="rb_recovery_btn">Recovery</string>
+--- a/gui/theme/extra-languages/languages/zh_CN.xml
++++ b/gui/theme/extra-languages/languages/zh_CN.xml
+@@ -221,6 +221,15 @@
+         <string name="usb_stor_mnt2">在安全地移除你的设备之前</string>
+         <string name="usb_stor_mnt3">请务必将其从计算机中弹出！</string>
+         <string name="unmount_btn">取消挂载</string>
++        <string name="yudi_native">macOS · 独立启动</string>
++        <string name="yudi_rescue">请先解锁数据。退出后返回橙狐。</string>
++        <string name="yudi_swipe">滑动启动，不进入 Android</string>
++        <string name="yudi_blocked">请在空闲的手动恢复会话中解锁主用户。</string>
++        <string name="yudi_failed">独立启动失败，请查看恢复日志。</string>
++        <string name="yudi_probe">macOS · 仅检查</string>
++        <string name="yudi_desktop">macOS · 启动一次</string>
++        <string name="yudi_unlock">重启后请解锁 Android 主用户。</string>
++        <string name="yudi_unavailable">请检查数据解锁、启动模块和当前安装包。</string>
+         <string name="rb_system_btn">系统</string>
+         <string name="rb_poweroff_btn">关机</string>
+         <string name="rb_recovery_btn">Recovery</string>

@@ -24,10 +24,22 @@ T=out/k27/xnu
 # Stage the entire series before updating any source. Unchanged files retain
 # their mtime so the kernel builder can reuse incremental objects.
 P="$src/xnu-patches"
-python3 "$src/scripts/apply-hosted-patches.py" "$T" "$P"
+case "${YUDI_FKI_EXTENTS:-0}" in
+  0) memory_args=() ;;
+  1)
+    [[ ${YUDI_KC_BUILD_ONLY:-0} == 1 ]] || { echo "FKI extents require build-only mode" >&2; exit 2; }
+    memory_args=(--fki-extents) ;;
+  *) echo "Unknown YUDI_FKI_EXTENTS option" >&2; exit 2 ;;
+esac
+python3 "$src/scripts/apply-hosted-patches.py" "$T" "$P" "${memory_args[@]}"
 # the machine layer's headers (shared with xnu.ko), where every component's sources find them
 mkdir -p $T/EXTERNAL_HEADERS/linux64
 for h in "$P"/include/*.h; do cmp -s "$h" "$T/EXTERNAL_HEADERS/linux64/$(basename "$h")" || cp "$h" "$T/EXTERNAL_HEADERS/linux64/"; done
+if [ "${YUDI_FKI_LOANS:-0}" = 1 ]; then
+    for name in loan.h guest-loan.h guest-exchange.h guest-service.h; do
+        cp "$src/fki-memory/$name" "$T/EXTERNAL_HEADERS/linux64/$name"
+    done
+fi
 # Hosted yudi supplies the virtual generic timer. The physical timer control
 # register is outside its platform interface. The K27 builder refreshes the
 # timer object when applying its per-object flags.
@@ -98,7 +110,8 @@ if [ -e out/kc/kc27.bin ]; then
     PYTHONPATH="$PWD/scripts" python3 -B "$linker_root/scripts/kc-build.py" \
       out/kc/kc27.bin out/k27/kernel-k27.macho "$manifest_dir/verified.bin" \
       --keep "${keep[@]}" "${disk_images[@]}" --native "${native_files[@]}" >out/k27/kc-build.log
-    python3 -B "$src/scripts/verify-hosted-kc.py" "$manifest_dir/verified.bin"
+    if [[ ${YUDI_FKI_LOANS:-0} == 1 ]]; then memory_args+=(--fki-loans); fi
+    python3 -B "$src/scripts/verify-hosted-kc.py" "$manifest_dir/verified.bin" "${memory_args[@]}"
     mv "$manifest_dir/verified.bin" out/k27/kc-k27.bin
     exit 0
   fi

@@ -3,6 +3,12 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
+      fki_extents:
+        type: string
+        default: '0'
+      fki_loans:
+        type: string
+        default: '0'
       graphics:
         type: string
         default: legacy
@@ -19,6 +25,8 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 160
     env:
+      YUDI_FKI_EXTENTS: ${{ inputs.fki_extents || '0' }}
+      YUDI_FKI_LOANS: ${{ inputs.fki_loans || '0' }}
       YUDI_GRAPHICS: ${{ inputs.graphics || 'legacy' }}
       FKI_REVISION: 82bdfaa2874b02ff07b61e857a7db7f73cc58c2d
       CLANG_REVISION: 6e3223f76384455acde43affde3df0ea9df66c0d

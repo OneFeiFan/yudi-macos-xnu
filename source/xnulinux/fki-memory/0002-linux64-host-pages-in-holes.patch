@@ -1,0 +1,112 @@
+SPDX-License-Identifier: APSL-2.0
+Subject: [PATCH] linux64: exclude host-owned frames from the low-level pmap
+
+FKI only returns 2 MiB aligned runs. The same read-only summary is used
+by page enumeration and the internal managed-page predicate, including
+directly mapped, already aligned DMA-BUF pages inside the guest span.
+
+--- a/osfmk/arm/pmap/pmap.h
++++ b/osfmk/arm/pmap/pmap.h
+@@ -622,6 +622,37 @@
+ extern bool arm_vm_excluded_range(pmap_paddr_t pa, pmap_paddr_t *base, pmap_paddr_t *end);
+ extern uint64_t arm_vm_excluded_bytes(pmap_paddr_t start, pmap_paddr_t end);
+ extern bool pmap_page_is_excluded(ppnum_t pn);
++
++/* The loader validates 2 MiB runs in a span of at most 16 GiB. */
++#define YUDI_FKI_SHIFT 21
++#define YUDI_FKI_SPAN (16ULL << 30)
++struct yudi_pmap_holes {
++	uint64_t base;
++	uint64_t bits[128];
++};
++extern struct yudi_pmap_holes yudi_fki_holes;
++
++static inline bool
++yudi_fki_add_hole(struct yudi_pmap_holes *h, uint64_t start, uint64_t end)
++{
++	if (start < h->base || end <= start || end - h->base > YUDI_FKI_SPAN ||
++	    ((start | end | h->base) & ((1ULL << YUDI_FKI_SHIFT) - 1))) {
++		return false;
++	}
++	uint64_t limit = (end - h->base) >> YUDI_FKI_SHIFT;
++	for (uint64_t i = (start - h->base) >> YUDI_FKI_SHIFT; i < limit; i++) {
++		h->bits[i >> 6] |= 1ULL << (i & 63);
++	}
++	return true;
++}
++
++static inline bool
++yudi_fki_excluded(uint64_t pa)
++{
++	uint64_t offset = pa - yudi_fki_holes.base;
++	uint64_t i = offset >> YUDI_FKI_SHIFT;
++	return offset < YUDI_FKI_SPAN && (yudi_fki_holes.bits[i >> 6] & (1ULL << (i & 63)));
++}
+ 
+ extern boolean_t pmap_is_empty(pmap_t pmap, vm_map_offset_t start, vm_map_offset_t end);
+ 
+--- a/osfmk/arm/pmap/pmap_data.h
++++ b/osfmk/arm/pmap/pmap_data.h
+@@ -74,7 +74,7 @@
+ static inline bool
+ pa_valid(pmap_paddr_t pa)
+ {
+-	return (pa >= vm_first_phys) && (pa < vm_last_phys);
++	return (pa >= vm_first_phys) && (pa < vm_last_phys) && !yudi_fki_excluded(pa);
+ }
+ 
+ /**
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -2809,10 +2809,7 @@
+ bool
+ pmap_page_is_excluded(ppnum_t pn)
+ {
+-	const pmap_paddr_t pa = ptoa(pn);
+-	pmap_paddr_t base, end;
+-
+-	return arm_vm_excluded_range(pa, &base, &end) && base <= pa;
++	return yudi_fki_excluded(ptoa(pn));
+ }
+ 
+ unsigned int
+@@ -11958,7 +11955,7 @@
+ pmap_valid_page(
+ 	ppnum_t pn)
+ {
+-	return pa_valid(ptoa(pn)) && !pmap_page_is_excluded(pn);
++	return pa_valid(ptoa(pn));
+ }
+ 
+ boolean_t
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -377,6 +377,7 @@
+ 
+ /* Set by the linux64 loader before arm_init. A missing symbol stops a split boot. */
+ __attribute__((used)) uint64_t linux64_fki_holes_v1 = ~0ULL;
++SECURITY_READ_ONLY_LATE(struct yudi_pmap_holes) yudi_fki_holes;
+ 
+ typedef struct {
+ 	pmap_paddr_t base;
+@@ -541,6 +542,10 @@
+ 	    linux64_fki_holes_v1 != ((mem_size - args->memSizeActual) | 1)) {
+ 		panic("linux64: missing or invalid paired FKI handoff");
+ 	}
++	if (mem_size > YUDI_FKI_SPAN || ((gPhysBase | mem_size) & ((1ULL << YUDI_FKI_SHIFT) - 1))) {
++		panic("linux64: invalid FKI physical span");
++	}
++	yudi_fki_holes.base = gPhysBase;
+ 	if (linux64_fki_holes_v1 == 1) {
+ 		return;
+ 	}
+@@ -559,6 +564,9 @@
+ 		if (base <= gPhysBase || end <= base || end >= span_end ||
+ 		    ((base | size) & PAGE_MASK) || (count && table[count - 1].end >= base)) {
+ 			panic("linux64: invalid or overlapping FKI hole");
++		}
++		if (!yudi_fki_add_hole(&yudi_fki_holes, base, end)) {
++			panic("linux64: unaligned FKI exclusion");
+ 		}
+ 		table[count].base = base;
+ 		table[count++].end = end;

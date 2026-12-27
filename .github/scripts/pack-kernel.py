@@ -1,9 +1,9 @@
 """Export only source-built parts. Replay the final link outside the build tree."""
-import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -22,9 +22,9 @@ def copy(source, name):
     shutil.copyfile(source, dest)
 
 
-def sha(path):
-    with open(path, 'rb') as f:
-        return hashlib.file_digest(f, 'sha256').hexdigest()
+# Keep the packer and the standalone assembler on the same streaming hash.
+assembler = src.parents[1] / 'tools/assemble-kernel.py'
+sha = runpy.run_path(str(assembler))['sha']
 
 
 copy('out/k27/kernel-k27.macho', 'kernel-k27.macho')
@@ -49,7 +49,7 @@ for patch in ['kc-compact-prelink.patch', 'kc-preserve-checks.patch']:
     subprocess.run(['git', 'apply', '--whitespace=error', src / 'scripts' / patch],
                    cwd=dst, env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(root)), check=True)
 copy(src / 'scripts/verify-hosted-kc.py', 'scripts/verify-hosted-kc.py')
-copy(src.parents[1] / 'tools/assemble-kernel.py', 'assemble-kernel.py')
+copy(assembler, 'assemble-kernel.py')
 disk = re.search(r'^DI_KEXTS="(com\.apple\.driver\.DiskImages[^"]*)"$',
                  Path('k27/try.sh').read_text(), re.M)
 if not disk:
@@ -59,10 +59,12 @@ metadata = {
     'dvm': 'https://github.com/Droid-VM/macOS-DroidVM/tree/' + os.environ['DVM_REVISION'],
     'source': os.environ['GITHUB_SHA'],
     'stock_sha256': sha(stock),
-    'result_sha256': sha('out/k27/kc-k27.bin'),
+    'result_sha256': sha(root / 'out/k27/kc-k27.bin'),
     'drivers': drivers,
     'keep': Path('configs/kc-keep.txt').read_text().splitlines() + disk[1].split(),
 }
+if os.environ.get('YUDI_FKI_EXTENTS') == '1':
+    metadata['memory_profile'] = 'fki-loans-v1' if os.environ.get('YUDI_FKI_LOANS') == '1' else 'fki-extents-v1'
 (dst / 'kernel.json').write_text(json.dumps(metadata, indent=2) + '\n')
 (dst / 'SOURCE-REVISION').write_text(metadata['source'] + '\n')
 with tempfile.TemporaryDirectory() as tmp:

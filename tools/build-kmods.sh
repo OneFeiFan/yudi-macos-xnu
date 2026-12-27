@@ -27,6 +27,25 @@ case "${YUDI_GRAPHICS:-legacy}" in
     b13) dma_args=(KCFLAGS=-DYUDI_SCANOUT_ONLY=1) ;;
     *) echo "Unknown graphics profile" >&2; exit 2 ;;
 esac
+case "${YUDI_FKI_EXTENTS:-0}" in
+    0) ;;
+    1)
+        test "${YUDI_GRAPHICS:-legacy}" = b13 || { echo "Split RAM requires B13" >&2; exit 2; }
+        patch -s --batch --forward --fuzz=0 -d "$writer" -p1 < "$root/source/xnulinux/fki-memory/xnu-ko.patch"
+        ;;
+    *) echo "Unknown YUDI_FKI_EXTENTS option" >&2; exit 2 ;;
+esac
+case "${YUDI_FKI_LOANS:-0}" in
+    0) ;;
+    1)
+        [[ ${YUDI_FKI_EXTENTS:-0} == 1 ]] || { echo "Loans require split memory" >&2; exit 2; }
+        loan="$root/source/xnulinux/fki-memory"
+        patch -s --batch --forward --fuzz=0 -d "$dma" -p1 < "$loan/dma-loan.patch"
+        patch -s --batch --forward --fuzz=0 -d "$writer" -p1 < "$loan/host-service.patch"
+        cp "$loan"/{loan,host-loan,host-exchange,host-service}.h "$writer/"
+        ;;
+    *) echo "Unknown YUDI_FKI_LOANS option" >&2; exit 2 ;;
+esac
 PATH="$ACK_BIN:$PATH" make "${args[@]}" M="$dma" "${dma_args[@]}" modules
 PATH="$ACK_BIN:$PATH" make "${args[@]}" M="$scanout" KBUILD_EXTRA_SYMBOLS="$dma/Module.symvers" modules
 PATH="$llvm14:$PATH" make "${args[@]}" M="$writer" CC=clang AS=clang GCC_TOOLCHAIN=/ ccflags-remove-y= \

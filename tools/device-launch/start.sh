@@ -26,7 +26,21 @@ case "$consumer" in
 esac
 case "$tag" in zero-diag-[a-z]*) : ;; *) printf '%s\n' 'STARTUP_FAILED invalid session tag' >&2; exit 2 ;; esac
 case "$tag" in *[!a-zA-Z0-9_-]*) printf '%s\n' 'STARTUP_FAILED invalid tag characters' >&2; exit 2 ;; esac
-case "$mode" in observe) : ;; *) printf '%s\n' 'STARTUP_FAILED invalid observation mode' >&2; exit 2 ;; esac
+recovery=0
+case "$mode" in
+    recovery)
+        # Match the recovery-owned socket. Never switch an ordinary launch
+        # based on a stale environment variable or a package on the tablet.
+        test "$endpoint" = xm2v-hostcall
+        test "$(getprop init.svc.recovery)" = running
+        test -S /tmp/yudi-recovery-live/display.sock
+        test -z "${YUDI_RECOVERY_SOCKET:-}"
+        export YUDI_RECOVERY_SOCKET=/tmp/yudi-recovery-live/display.sock
+        recovery=1
+        mode=observe
+        ;;
+    observe) unset YUDI_RECOVERY_SOCKET ;;
+    *) printf '%s\n' 'STARTUP_FAILED invalid observation mode' >&2; exit 2 ;; esac
 mkdir -p "$s" "$r"
 base=$r/$tag
 test ! -e "$base.launcher.status" || { printf '%s\n' 'STARTUP_FAILED session tag already used' >&2; exit 2; }
@@ -62,6 +76,11 @@ launch() {
     role=$1
     logfile=$2
     shift 2
+    # The recovery session may return to the menu before the diagnostic
+    # timeouts expire. Keep each pipeline and its timeout child identifiable.
+    case "$recovery:$role" in
+        1:kernel|1:watch|1:pool) set -- setsid "$@" ;;
+    esac
     rm -f "$base.$role.pid" "$base.$role.starttime"
     nohup sh "$repair/run-startup-worker.sh" "$base" "$role" "$@" >> "$logfile" 2>&1 < /dev/null &
     supervisor=$!
@@ -121,13 +140,18 @@ surface_ready() {
         grep -F 'SurfaceView' | grep -F "$consumer/" |
         grep -v '!handle' | grep -q .
 }
-require 'consumer force-stop failed' am force-stop "$consumer"
-require 'consumer launch failed' am start -W -n "$consumer/com.anland.consumer.MainActivity" --es socket_path /data/local/tmp/display_daemon.sock
-for i in $(seq 1 80); do
-    surface_ready && break
-    sleep .25
-done
-surface_ready || fail 'consumer framebuffer did not become ready'
+if [ "$recovery" = 1 ]; then
+    require 'recovery consumer unavailable' test -S "$YUDI_RECOVERY_SOCKET"
+    record event=native_consumer_ready
+else
+    require 'consumer force-stop failed' am force-stop "$consumer"
+    require 'consumer launch failed' am start -W -n "$consumer/com.anland.consumer.MainActivity" --es socket_path /data/local/tmp/display_daemon.sock
+    for i in $(seq 1 80); do
+        surface_ready && break
+        sleep .25
+    done
+    surface_ready || fail 'consumer framebuffer did not become ready'
+fi
 stage=trace
 record event=stage_start
 trace=/sys/kernel/tracing/instances/$tag
@@ -144,9 +168,13 @@ cut -d ' ' -f1 /proc/uptime > "$base.start"
 cat /proc/sys/kernel/random/boot_id > "$base.boot-id"
 stage=capture
 record event=stage_start
-kernel_seconds=600
-if [ "$endpoint" = xm2v-hostcall ]; then kernel_seconds=3600; fi
-launch kernel "$base.kernel.log" sh "$repair/capture-startup-kernel.sh" "$kernel_seconds"
+if [ "$recovery" = 1 ]; then
+    launch kernel "$base.kernel.log" sh "$repair/capture-startup-kernel.sh" recovery "$tag"
+else
+    kernel_seconds=600
+    if [ "$endpoint" = xm2v-hostcall ]; then kernel_seconds=3600; fi
+    launch kernel "$base.kernel.log" sh "$repair/capture-startup-kernel.sh" "$kernel_seconds"
+fi
 launch watch "$base.watch.log" sh "$repair/watch-iosurface-import.sh" "$tag" "$trace" "$mode" 600
 marker="YUDI_STARTUP_CAPTURE_READY $tag"
 printf '<6>%s\n' "$marker" > /dev/kmsg
@@ -181,7 +209,7 @@ require 'host exited before bridge startup' kill -0 "$hp"
 stage=bridge
 record event=stage_start
 launch bridge "$base.bridge.log" sh "$here/bridge-runtime.sh" "$runtime_dir" "$tag"
-if [ -f "$here/network/dns" ]; then
+if [ "$recovery" = 0 ] && [ -f "$here/network/dns" ]; then
     stage=network
     launch net "$base.net.log" sh "$here/network/runtime.sh"
 fi

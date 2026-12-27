@@ -2,6 +2,9 @@ name: Build yudi device kit
 on:
   workflow_call:
     inputs:
+      fki_loans:
+        type: string
+        default: '0'
       graphics:
         type: string
         default: legacy
@@ -17,6 +20,7 @@ jobs:
     uses: ./.github/workflows/host-display.yml
     with:
       graphics: ${{ inputs.graphics || 'legacy' }}
+      fki_loans: ${{ inputs.fki_loans || '0' }}
   guest:
     uses: ./.github/workflows/guest-metal.yml
     with:

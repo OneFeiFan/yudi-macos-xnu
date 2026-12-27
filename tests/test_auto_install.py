@@ -46,6 +46,49 @@ class Installer(unittest.TestCase):
             getter.extract(archive, self.root/'bad', 'sha256:' + yudi.sha(archive))
         self.assertFalse((self.root/'outside').exists())
 
+    def test_select_exact_kit_profile(self):
+        spec = importlib.util.spec_from_file_location('getter', ROOT/'tools/get-yudi-kit.py')
+        getter = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(getter)
+        profiles = [('b13', 'fki-loans-v1'), ('b13', 'fki-extents-v1'), ('b13', 'contiguous'),
+                    ('legacy', 'contiguous')]
+        runs = [dict(id=i, event='workflow_dispatch',
+                     display_title='Yudi install kit · ' + g + (' · ' + m if i < 3 else ''))
+                for i, (g, m) in enumerate(profiles, 1)]
+        for idx, (graphics, memory) in enumerate(profiles, 1):
+            out = self.root/str(idx)
+            archive = self.root/f'{idx}.zip'
+            files = {'yudi.py': b'fixture', 'REVISIONS.json': b'{"installer":"r"}',
+                     'guest/release/MANIFEST.json': json.dumps({'graphics':graphics}).encode(),
+                     'kernel/kernel.json': json.dumps({'memory_profile':memory} if idx < 3 else {}).encode()}
+            with zipfile.ZipFile(archive, 'w') as z:
+                for name, data in files.items():
+                    z.writestr(name, data)
+                z.writestr('SHA256SUMS', ''.join(hashlib.sha256(data).hexdigest()+'  ./'+name+'\n'
+                                               for name, data in files.items()))
+
+            def api(repo, path, *, out=None):
+                if path.startswith('workflows/'):
+                    return json.dumps({'workflow_runs':runs})
+                if path == f'runs/{idx}':
+                    return json.dumps(dict(runs[idx-1], conclusion='success', head_branch='main',
+                        path='.github/workflows/install-kit.yml', head_repository={'full_name':repo},
+                        head_sha='r', html_url='fixture'))
+                if path == f'runs/{idx}/artifacts?per_page=100':
+                    name = 'yudi-install-kit' + ('-' + memory if idx < 3 else '')
+                    return json.dumps({'artifacts':[dict(name=name, expired=False, id=idx,
+                         size_in_bytes=archive.stat().st_size, digest='sha256:' + yudi.sha(archive))]})
+                self.assertEqual(path, f'artifacts/{idx}/zip')
+                out.write(archive.read_bytes())
+
+            args = ['getter', '--output', str(out), '--graphics', graphics]
+            if idx < 3:
+                args += ['--memory-profile', memory]
+            with patch.object(getter, 'api', api), patch.object(getter.shutil, 'which', return_value='gh'), \
+                    patch.object(getter.os, 'umask'), patch.object(sys, 'argv', args):
+                getter.main()
+            self.assertTrue((out/'kernel/kernel.json').is_file())
+
     def test_check_guest_pair_before_disk_io(self):
         kit = self.root/'guest/release'
         kit.mkdir(parents=True)
@@ -154,6 +197,9 @@ class Installer(unittest.TestCase):
             meta = Path(tmp)/'guest/release/MANIFEST.json'
             meta.parent.mkdir(parents=True)
             meta.write_text('{"graphics":"b13"}')
+            kernel = Path(tmp)/'kernel/kernel.json'
+            kernel.parent.mkdir()
+            kernel.write_text('{}')
             common = ['yudi', '5.10.272', '0']
             tail = ['', '', '', 'package:' + yudi.LEGACY]
             dev.shell = Mock(side_effect=common + ['missing'])
@@ -166,6 +212,27 @@ class Installer(unittest.TestCase):
             meta.write_text('{"graphics":"legacy"}')
             dev.shell = Mock(side_effect=common + tail)
             self.assertEqual(dev.preflight(graphics=True), yudi.LEGACY)
+
+    def test_split_preflight_before_disk_or_upgrade(self):
+        with patch.dict(os.environ, ADB='adb'), patch.object(yudi, 'KIT', self.root):
+            dev = yudi.Device('test')
+            for file, value in [('guest/release/MANIFEST.json', '{"graphics":"b13"}'),
+                                ('kernel/kernel.json', '{"memory_profile":"fki-loans-v1"}')]:
+                meta = self.root/file
+                meta.parent.mkdir(parents=True)
+                meta.write_text(value)
+            (self.root/'device-launch').symlink_to(ROOT/'tools/device-launch')
+            for install, fn in [(True, 'yudi_fki_budget install'), (False, 'yudi_fki_host')]:
+                dev.shell = Mock(side_effect=['yudi', '5.10.272', '0', 'ok', ValueError('fixed carve')])
+                with self.assertRaisesRegex(ValueError, 'fixed carve'):
+                    dev.preflight(install=install, graphics=True)
+                command, root, data = dev.shell.call_args.args
+                self.assertEqual((command, root), ('sh -s', True))
+                self.assertEqual(data.decode().splitlines()[-1], fn + ' /proc /sys/module/fki/parameters')
+                subprocess.run(['sh', '-n'], input=data, check=True)
+            # A blocked candidate cannot disable inspection or rollback.
+            dev.shell = Mock(side_effect=['yudi', '5.10.272', '0', '', '', '', 'package:' + yudi.LEGACY])
+            self.assertEqual(dev.preflight(), yudi.LEGACY)
 
     def test_preflight_guards_and_reuses_existing_app(self):
         with patch.dict(os.environ, ADB='adb'):

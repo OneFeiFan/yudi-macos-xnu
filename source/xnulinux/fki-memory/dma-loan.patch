@@ -1,0 +1,153 @@
+SPDX-License-Identifier: GPL-2.0-only
+--- a/yudi_dma16.c
++++ b/yudi_dma16.c
+@@ -803,10 +803,39 @@
+ 	unsigned int vmap_refs;
+ 	void *vaddr;
+ 	struct module *borrower;
++	struct list_head borrowed;
++	void (*loan_released)(void *, u64);
++	void *loan_slot;
++	u64 loan_seq;
+ 	struct yudi_pool *pool;
+ };
+ 
+ static_assert(MAX_BUFFER / GROUP_BYTES <= U16_MAX);
++
++/* Existing scanout references may predate the loan request. New exports
++ * serialize with the offer in xnu.ko. Never hold this mutex on callback. */
++static DEFINE_MUTEX(yudi_borrow_lock);
++static LIST_HEAD(yudi_borrowed);
++
++bool yudi_older_borrower(const u64 *groups, unsigned int count);
++bool yudi_older_borrower(const u64 *groups, unsigned int count)
++{
++	struct yudi_buffer *b;
++	bool overlap = false;
++	mutex_lock(&yudi_borrow_lock);
++	list_for_each_entry(b, &yudi_borrowed, borrowed) {
++		for (unsigned int i = 0; i < b->groups; ++i)
++			for (unsigned int j = 0; j < count; ++j)
++				if (page_to_pfn(b->group_heads[i]) == PHYS_PFN(groups[j])) {
++					overlap = true;
++					goto out;
++				}
++	}
++out:
++	mutex_unlock(&yudi_borrow_lock);
++	return overlap;
++}
++EXPORT_SYMBOL(yudi_older_borrower);
+ 
+ struct yudi_attachment {
+ 	struct list_head next;
+@@ -1039,10 +1068,8 @@
+ 
+ static void yudi_free(struct yudi_buffer *buffer, enum yudi_recycle_reason reason)
+ {
+-	/* Borrowed scanout pages stay with their owner. */
+-	if (buffer->borrower) {
+-		module_put(buffer->borrower);
+-	} else {
++	/* Borrowed pages never enter the Linux page-group cache. */
++	if (!buffer->borrower) {
+ 		/* Sample the existing refill memory floor once for this release. */
+ 		bool demand_memory_available = reason == YUDI_RECYCLE_RELEASE &&
+ 			yudi_recycle_cap && READ_ONCE(yudi_return_demand_groups) &&
+@@ -1051,8 +1078,17 @@
+ 		for (unsigned int i = 0; i < buffer->groups; i++)
+ 			yudi_recycle_put(buffer->group_heads[i], reason, demand_memory_available);
+ 	}
++	if (buffer->borrower && !list_empty(&buffer->borrowed)) {
++		mutex_lock(&yudi_borrow_lock);
++		list_del(&buffer->borrowed);
++		mutex_unlock(&yudi_borrow_lock);
++	}
+ 	kvfree(buffer->group_heads);
+ 	yudi_uncharge(buffer->pool, buffer->size);
++	if (buffer->loan_released)
++		buffer->loan_released(buffer->loan_slot, buffer->loan_seq);
++	if (buffer->borrower)
++		module_put(buffer->borrower);
+ 	kfree(buffer);
+ }
+ 
+@@ -1349,11 +1385,10 @@
+  * guest mappings. Keep the whole DRAM allocation alive while any DMA attachment
+  * can reach it. The borrowed pages are accounted to this display pool.
+  */
+-int yudi_import_guest_groups(struct module *owner, u64 base, u64 length, const u64 *groups,
+-			    unsigned int count);
+-int yudi_import_guest_groups(struct module *owner, u64 base, u64 length, const u64 *groups,
+-			    unsigned int count)
+-{
++static int yudi_export_groups(struct module *owner, u64 base, u64 length, const u64 *groups,
++			      unsigned int count, void (*released)(void *, u64), void *slot, u64 seq)
++{
++	struct yudi_pool *pool = released ? &normal_pool : &scanout_pool;
+ 	struct yudi_buffer *buffer;
+ 	struct dma_buf *dma;
+ 	size_t size;
+@@ -1379,7 +1414,7 @@
+ 	fd = get_unused_fd_flags(O_CLOEXEC);
+ 	if (fd < 0)
+ 		return fd;
+-	if (!yudi_charge(&scanout_pool, size)) {
++	if (!yudi_charge(pool, size)) {
+ 		put_unused_fd(fd);
+ 		return -ENOMEM;
+ 	}
+@@ -1391,8 +1426,9 @@
+ 		goto uncharge;
+ 	}
+ 
++	INIT_LIST_HEAD(&buffer->borrowed);
+ 	buffer->borrower = owner;
+-	buffer->pool = &scanout_pool;
++	buffer->pool = pool;
+ 	buffer->size = size;
+ 	mutex_init(&buffer->lock);
+ 	INIT_LIST_HEAD(&buffer->attachments);
+@@ -1410,13 +1446,41 @@
+ 		put_unused_fd(fd);
+ 		return PTR_ERR(dma);
+ 	}
++	/* The callback is armed only after the last fallible operation. */
++	buffer->loan_slot = slot;
++	buffer->loan_seq = seq;
++	buffer->loan_released = released;
++	if (!released) {
++		mutex_lock(&yudi_borrow_lock);
++		list_add(&buffer->borrowed, &yudi_borrowed);
++		mutex_unlock(&yudi_borrow_lock);
++	}
+ 	fd_install(fd, dma->file);
+ 	return fd;
+ 
+ uncharge:
+-	yudi_uncharge(&scanout_pool, size);
++	yudi_uncharge(pool, size);
+ 	put_unused_fd(fd);
+ 	return -ENOMEM;
++}
++
++int yudi_export_guest_loan(struct module *owner, u64 base, u64 length, const u64 *groups,
++			   unsigned int count, void (*released)(void *, u64), void *slot, u64 seq);
++int yudi_export_guest_loan(struct module *owner, u64 base, u64 length, const u64 *groups,
++			   unsigned int count, void (*released)(void *, u64), void *slot, u64 seq)
++{
++	if (!owner || !released || !slot || !seq)
++		return -EINVAL;
++	return yudi_export_groups(owner, base, length, groups, count, released, slot, seq);
++}
++EXPORT_SYMBOL(yudi_export_guest_loan);
++
++int yudi_import_guest_groups(struct module *owner, u64 base, u64 length, const u64 *groups,
++			    unsigned int count);
++int yudi_import_guest_groups(struct module *owner, u64 base, u64 length, const u64 *groups,
++			    unsigned int count)
++{
++	return yudi_export_groups(owner, base, length, groups, count, NULL, NULL, 0);
+ }
+ EXPORT_SYMBOL(yudi_import_guest_groups);
+ 

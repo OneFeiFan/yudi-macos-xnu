@@ -58,6 +58,16 @@ test "$FKI_REVISION" = 82bdfaa2874b02ff07b61e857a7db7f73cc58c2d
 abi="$root/.github/abi/yudi-5.10.272.symvers"
 echo "9cf6c855fa735e3e566e132dbb7c45d882b18532a194dec3eff9906bcc745670  $abi" | sha256sum -c -
 awk '{print $0 "\t"}' "$abi" > "$out/Module.symvers"
+if [[ ${YUDI_FKI_EXTENTS:-0} == 1 ]]; then
+    extra="$root/.github/abi/yudi-5.10.272-extents.symvers"
+    echo "8701c61918e429824a8abe484bee4b38130f20620de15a3474ac5d0f37767bb1  $extra" | sha256sum -c -
+    awk '{print $0 "\t"}' "$extra" >> "$out/Module.symvers"
+fi
+if [[ ${YUDI_FKI_LOANS:-0} == 1 ]]; then
+    extra="$root/.github/abi/yudi-5.10.272-loans.symvers"
+    echo "61753e8864c3ea0728181e4c006bb624fe6ff7cfcd48a54e90ba1e9c1c22c714  $extra" | sha256sum -c -
+    awk '{print $0 "\t"}' "$extra" >> "$out/Module.symvers"
+fi
 grep -qw fki_file_sync "$out/Module.symvers"
 bash tools/build-kmods.sh "$out" "$root/out/kmods"
 cp out/kmods/{yudi_dma16,yudi_scanout,xnu}.ko "$dist/"

@@ -2,6 +2,9 @@ name: Build yudi host display stack
 on:
   workflow_call:
     inputs:
+      fki_loans:
+        type: string
+        default: '0'
       graphics:
         type: string
         default: legacy
@@ -21,6 +24,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 100
     env:
+      YUDI_FKI_LOANS: ${{ inputs.fki_loans || '0' }}
       YUDI_GRAPHICS: ${{ inputs.graphics || 'legacy' }}
     steps:
       - uses: actions/checkout@v4
@@ -28,7 +32,9 @@ jobs:
         if: inputs.graphics == 'b13'
         run: |
           python3 -B tools/gpu-b13/verify-inputs.py
-          python3 -B tools/gpu-b13/prepare.py "$RUNNER_TEMP/b13"
+          args=()
+          if [[ "$YUDI_FKI_LOANS" == 1 ]]; then args+=(--fki-loans); fi
+          python3 -B tools/gpu-b13/prepare.py "${args[@]}" "$RUNNER_TEMP/b13"
       - uses: actions/checkout@v4
         with:
           repository: SuperTurtleDev/anland

@@ -76,8 +76,28 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('tree', type=Path)
     parser.add_argument('patches', type=Path)
+    parser.add_argument('--fki-extents', action='store_true',
+                        help='Append the experimental linux64 disjoint RAM patch')
     args = parser.parse_args()
     try:
-        apply_series(args.tree.resolve(), sorted(args.patches.resolve().glob('*.patch')))
+        tree = args.tree.resolve()
+        patches = args.patches.resolve()
+        series = sorted(patches.glob('*.patch'))
+        arm = tree / 'osfmk/arm64/arm_vm_init.c'
+        loans = os.environ.get("YUDI_FKI_LOANS", "0")
+        if loans not in ("0", "1") or (loans == "1" and not args.fki_extents):
+            raise ValueError("YUDI_FKI_LOANS=1 requires --fki-extents")
+        guest = tree / "osfmk/vm/vm_resident.c"
+        if loans != "1" and guest.is_file() and b"linux64/guest-service.h" in guest.read_bytes():
+            raise ValueError("Loan peer installed. Use a clean tree to disable it.")
+        if args.fki_extents:
+            memory = patches.parent / 'fki-memory'
+            series.extend([memory / '0001-linux64-exclude-unowned-ranges.patch',
+                           memory / '0002-linux64-host-pages-in-holes.patch'])
+            if loans == "1":
+                series.append(memory / "guest-service.patch")
+        elif arm.is_file() and b'linux64_fki_holes_v1' in arm.read_bytes():
+            raise ValueError('FKI extents source detected. Use a clean standard build tree.')
+        apply_series(tree, series)
     except (OSError, ValueError) as exc:
         raise SystemExit(str(exc))

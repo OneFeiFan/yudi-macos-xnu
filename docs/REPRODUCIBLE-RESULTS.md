@@ -30,6 +30,26 @@ printf '源码目录 %s\n' "$dest"
 
 ## 不接平板的复现
 
+[橙狐内独立启动](DUAL-BOOT-STUDY.md#在橙狐内独立启动)覆盖设备补丁、菜单、双缓冲原生消费者、B13 启动条件和停机交接。ARM64 静态显示端已编译，真实 Anland 生产端与消费者通过跨进程协议测试，KMS 和触摸使用模拟输入。2026-12-27 已完成整树构建。100 MiB 的 v4 Recovery 不带内核，设备树测试密钥验签、解包内容与 ZIP 一致性检查通过。尚未在平板验证启动、解密、真实显示与停机。
+
+[跨进程采样用例](../tools/gpu-b13/direct/README.md#跨进程采样用例)将真实 Metal AIR 的顶点和片元程序用于 B13 双进程模型。软件 Vulkan 校验 4 帧共 10,988 个像素，覆盖 320 → 384 字节行距、偏心区域、同一帧两次采样共用一次上传，以及第五帧内容改变后的拒收。5 份缓冲按原文件身份交接并归还。保留[离线 SPIR-V 对照](../tools/gpu-b13/direct/README.md#片元纹理采样)。没有使用真机 IOSurface、ARM64 最终服务或 Adreno，此路径尚未替换桌面的 B13。
+
+[同一通道多次绘制](../tools/gpu-b13/direct/README.md)用 3 条管线完成 6 次绘制、1 次实际提交和 1 次取消。72 个软件渲染像素和行尾填充符合预期。输入为离线生成的 SPIR-V。正常卸载软件驱动时泄漏检查报告 240 字节，保持驱动映射到进程结束时检查通过，归属未定。本轮交叉编译了 ARM64 C 解码器，尚未重链接完整服务端或接通真实跨进程 AIR 多绘制。上一轮 ELF 不含本次改动。
+
+[橙狐一次性启动与宿主预检](DUAL-BOOT-STUDY.md#橙狐一次性启动实验)提供固定版本的菜单补丁、可选模块、离线用例和单文件 Android 编译检查。已用模拟系统服务和帧日志验证重启请求、分段预算、工作盘校验、单次消费和本次共享帧识别。未编译完整 recovery，未验证设备解锁与实际启动。
+
+[双进程窗口交接](../tools/gpu-b13/direct/README.md#验证跨进程领取)沿用插件交接头文件和原 B13 授权。软件模型完成五次同一内存交接，四次输出正确，最后一次在代次不变时故意改动像素，接收方拒绝。13 份映射均解除。独立 ARM64 服务端已链接。真实 IOSurface、Adreno 呈现和完整桌面功能仍未验收。
+
+[Turnip 直接录制实验](../tools/gpu-b13/direct/README.md)用 B13 客户端生成三角形列表，限定条件下共享环发布量从 144 降到 64 字节。可复现源端合并、拒绝路径和 ARM64 链接。保留 Mesa Vulkan 内部接口，尚无实机像素或帧率结论。
+
+同一实验的 [Metal AIR 路径](../tools/gpu-b13/direct/README.md#metal-编译与跨进程交接)已用实际 AIR、B13 客户端和 CPU 软件 Vulkan 绘制验证。跨进程共享缓冲的 2,747 个 BGRA 像素、行尾和页尾均通过，丢失完成回执时禁止交接。ARM64 已链接 Turnip KGSL。实机 DMA-BUF、Apple metallib、IOSurface 和桌面接入仍待验证。
+
+[B13 服务端绘制实验](../tools/gpu-b13/direct/README.md)使用现有共享环、客户端和 `server.c` 的绘制子集。两个进程的离线用例取消一次、完成两次，验证 6,178 个像素和行尾填充。完成后无待处理授权。软件驱动验证流程，ARM64 链接检查符号。未替换默认桌面。
+
+[FKI 分段内存与 GPU 借页实验](FKI-EXTENTS.md)包含 8、12、16 GiB 模拟预算、地址空洞、B13 提交、围栏、异常退出和归还检查。运行 `python3 -B tests/test_fki_extents.py` 和 `python3 -B -m unittest discover -s tests -p test_candidate_binding.py -k paired_loan -k mixed_memory -k budget` 可复现离线用例。借页仅覆盖受限的页对齐缓冲，默认关闭。三档容量均未实机验收。
+
+[实验安装包](FKI-EXTENTS.md#从-actions-构建配套实验包)从同一组选项生成模块、KC 材料与 B13 宿主。`python3 -B tests/test_fki_workflow.py` 检查参数传递和发布隔离。`python3 -B tests/test_fki_extents.py -k budget_to_loader` 把 27 组内存预算交给真实分配器，用模拟 FKI 测 162 次申请与归还。未在 GitHub 上触发本轮构建。
+
 从本分支的 [Build public components](../.github/workflows/ci.yml) 下载同一次运行的 `yudi-source`，解压外层 ZIP。也可从干净 Git 提交运行[源码导出](SOURCE-RELEASE.md#从导出包构建)。以下命令从含 `SHA256SUMS` 的目录开始。使用 Ubuntu 24.04，安装工作流所列依赖，准备 Python 3、C/C++、Rust、patch 和 GNU 构建工具。
 
 ~~~bash

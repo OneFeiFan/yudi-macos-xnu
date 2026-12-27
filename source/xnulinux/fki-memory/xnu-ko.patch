@@ -1,0 +1,192 @@
+SPDX-License-Identifier: APSL-2.0
+--- a/xnu_main.c
++++ b/xnu_main.c
+@@ -81,6 +81,20 @@
+ module_param(assert_fatal, int, 0444);
+ 
+ static struct xnu_image img;
++
++/* Experimental K27 peer. Only mode 3 with a matching memory contract. */
++static fki_u64 yudi_host_free_bytes(void)
++{
++	struct sysinfo info;
++	si_meminfo(&info);
++	return (fki_u64)info.freeram * info.mem_unit;
++}
++
++#include "fki_extents.h"
++static struct yudi_ram guest_ram;
++static unsigned int ram_min_mb, host_guard_mb;
++module_param(ram_min_mb, uint, 0444);
++module_param(host_guard_mb, uint, 0444);
+ static unsigned long l2page;
+ static unsigned long long *window_slot, *window_l1;
+ static unsigned char window_owned[512];
+@@ -260,12 +274,11 @@
+ module_param(vm16k, int, 0444);
+ 
+ 
+-/* Walk XNU's kernel tables (inside its contiguous DRAM) for va and log the descriptors. */
++/* Only resolve tables in actual FKI allocations. */
+ static unsigned long long *tbl_va(u64_t desc)
+ {
+ 	u64_t pa = desc & 0x0000fffffffff000ULL;
+-	if (pa < img.region.pa || pa >= img.region.pa + img.region.size) return 0;
+-	return (unsigned long long *)((char *)img.region.va + (pa - img.region.pa));
++	return yudi_ram_va(&guest_ram, pa, PAGE_SIZE);
+ }
+ 
+ static void walk_log(const char *what, u64_t va, const unsigned long long *l1)
+@@ -835,11 +848,14 @@
+ 	adt_node(&a, 22 + (boot_uuid ? 1 : 0) + (preboot_uuid ? 1 : 0) +
+ 		 (root_matching[0] ? 1 : 0) + (empty_syscfg ? 1 : 0) +
+ 		 (dram_type && *dram_type) + (dram_vendor && *dram_vendor) +
+-		 (disk_medium && *disk_medium), 3);	/* /chosen */
++		 (disk_medium && *disk_medium) + !!guest_ram.gaps, 3);	/* /chosen */
+ 	if (root_matching[0]) adt_prop_str(&a, "root-matching", root_matching);
+ 	if (boot_uuid) adt_prop_str(&a, "boot-uuid", boot_uuid);
+ 	if (preboot_uuid) adt_prop_str(&a, "apfs-preboot-uuid", preboot_uuid);
+ 	adt_prop_str(&a, "name", "chosen");
++	if (guest_ram.gaps)
++		adt_prop(&a, "darwinboot-memory-excluded", guest_ram.holes,
++			 guest_ram.gaps * sizeof(guest_ram.holes[0]));
+ 	if (dram_type && *dram_type) adt_prop_str(&a, "dram-type", dram_type);
+ 	if (dram_vendor && *dram_vendor) adt_prop_str(&a, "dram-vendor", dram_vendor);
+ 	if (disk_medium && *disk_medium) adt_prop_str(&a, "disk-medium-type", disk_medium);
+@@ -1501,6 +1517,16 @@
+ extern int yudi_import_guest_groups(struct module *owner, u64 base, u64 length,
+ 				   const u64 *groups, unsigned int count);
+ 
++static int import_owned_groups(const u64 *groups, unsigned int count)
++{
++	if (count != YUDI_SURFACE_GROUPS)
++		return -EINVAL;
++	for (unsigned int i = 0; i < count; ++i)
++		if (!yudi_ram_va(&guest_ram, groups[i], YUDI_SCANOUT_GROUP_BYTES))
++			return -EINVAL;
++	return yudi_import_guest_groups(THIS_MODULE, img.region.pa, guest_ram.span, groups, count);
++}
++
+ static noinline int xnufb_export_surface(void __user *arg)
+ {
+ 	struct yudi_surface_export request;
+@@ -1519,7 +1545,7 @@
+ 
+ 	mutex_lock(&fb_shared_lock);
+ 	ret = !img.region.va || mode != 3 || READ_ONCE(stop_run) ? -EAGAIN :
+-	      yudi_import_guest_groups(THIS_MODULE, img.region.pa, img.region.size, groups, request.count);
++	      import_owned_groups(groups, request.count);
+ 	mutex_unlock(&fb_shared_lock);
+ 	kfree(groups);
+ 	return ret;
+@@ -1571,9 +1597,12 @@
+ 	frame = state->frame;
+ 	if (copy_to_user(arg, &frame, sizeof(frame)))
+ 		result = -EFAULT;
+-	else
+-		result = yudi_import_guest_groups(THIS_MODULE, img.region.pa, img.region.size,
+-						  (const u64 *)state->groups, YUDI_BORROW_GROUPS);
++	else {
++		/* Hold a stable snapshot between the ownership check and import. */
++		u64 *snapshot = kmemdup(state->groups, sizeof(state->groups), GFP_KERNEL);
++		result = snapshot ? import_owned_groups(snapshot, YUDI_BORROW_GROUPS) : -ENOMEM;
++		kfree(snapshot);
++	}
+ 	if (result < 0) {
+ 		if (result == -EINVAL)
+ 			pr_info_ratelimited("xnu: borrowed IOSurface %u pages rejected first=%#llx guest=%#llx\n",
+@@ -1851,7 +1880,7 @@
+ }
+ 
+ /*
+- * M2b: XNU at its own link address in the top foreign window, on physically contiguous memory with real
++ * M2b: XNU at its link address in the top foreign window, on disjoint runs with real
+  * physical addresses, so that the page tables XNU builds can be walked by the hardware.
+  */
+ #define XNU_WINDOW_BASE (img.vmlow & ~0x1fffffULL)	/* 2 MiB aligned, at or below the image's vmlow */
+@@ -1861,7 +1890,13 @@
+ 	u64_t image_size = img.vmhigh - img.vmlow;
+ 	if (img.vmlow < 0xffffffe000000000ULL) { logs("xnu: unexpected link address"); return -22; }
+ 	u64_t image_off = img.vmlow - XNU_WINDOW_BASE;
+-	u64_t want = image_off + image_size + 0x60000 + BOOT_EXTRA + ((u64_t)ram_mb << 20);
++	u64_t early = image_off + image_size + 0x60000 + BOOT_EXTRA;
++	u64_t contract = macho_sym(&img, "_linux64_fki_holes_v1");
++	if (contract < img.vmlow || contract > img.vmhigh - sizeof(u64_t) ||
++	    (contract & 7) || early < image_size || early > YUDI_CHUNK) {
++		logs("xnu: missing paired memory ABI or invalid bootstrap size");
++		return -ENOEXEC;
++	}
+ 	/* The bootstrap table needs one ordinary physical page. Allocate it
+ 	 * before reserving the guest's contiguous DRAM. */
+ 	l2page = get_zeroed_page(GFP_KERNEL);
+@@ -1869,11 +1904,14 @@
+ 		logs("xnu: cannot allocate bootstrap L2 page");
+ 		return -ENOMEM;
+ 	}
+-	int err = fki_contig_alloc(want, &img.region);
+-	if (err) { logkv("xnu: contiguous allocation failed, err", (u64_t)err); return err; }
+-	logkv("xnu: contiguous DRAM at phys", img.region.pa);
+-	logkv("xnu: contiguous DRAM size", img.region.size);
+-	if (img.region.pa & 0x1fffff) { logs("xnu: region not 2 MiB aligned"); return -22; }
++	int err = yudi_ram_alloc(&guest_ram, early, ram_min_mb * YUDI_MIB,
++				 ram_mb * YUDI_MIB, host_guard_mb * YUDI_MIB);
++	if (err)
++		return err;
++	img.region = guest_ram.runs[0]; /* only this region is linearly CPU-addressable */
++	logkv("xnu: FKI runs", guest_ram.nr);
++	logkv("xnu: FKI owned", guest_ram.owned);
++	logkv("xnu: FKI span", guest_ram.span);
+ 
+ 	unsigned long long *l2 = (void *)l2page;
+ 	unsigned first = (XNU_WINDOW_BASE >> 21) & 511;
+@@ -1884,7 +1922,7 @@
+ 	 */
+ 	u64_t boot_map = img.region.size;
+ 	if (boot_map > ((u64_t)(512 - first) << 21)) boot_map = (u64_t)(512 - first) << 21;
+-	if (boot_map < image_off + image_size + 0x60000 + BOOT_EXTRA + (64ULL << 20)) {
++	if (boot_map < early + yudi_boot_reserve(guest_ram.span)) {
+ 		logs("xnu: image and boot data do not fit in the bootstrap window"); return -22;
+ 	}
+ 	logkv("xnu: bootstrap window base", XNU_WINDOW_BASE);
+@@ -1907,10 +1945,18 @@
+ 	logs("xnu: bootstrap window mapped");
+ 
+ 	unsigned char *base = (unsigned char *)XNU_WINDOW_BASE;
+-	macho_copy(&img, base + image_off);
++	err = macho_copy(&img, base + image_off);
++	if (err)
++		return err;
+ 	img.slide = 0;
+-	struct boot_args_v2 *ba = build_boot(base, img.region.pa, img.region.size, image_off, image_size);
+-	if (!ba) return -22;
++	if (*(u64_t *)contract != ~0ULL)
++		return -ENOEXEC;
++	*(u64_t *)contract = (guest_ram.span - guest_ram.owned) | 1;
++	struct boot_args_v2 *ba = build_boot(base, img.region.pa, guest_ram.span, image_off, image_size);
++	if (!ba || ba->topOfKernelData < img.region.pa ||
++	    ba->topOfKernelData - img.region.pa > early)
++		return -EINVAL;
++	ba->memSizeActual = guest_ram.owned;
+ 	if (fb_off && FB_SIZE) {
+ 		if (!fb_direct) {
+ 			fb_snap[0] = vmalloc(FB_SIZE);
+@@ -1938,6 +1984,9 @@
+ 	const void *data; unsigned long size;
+ 	int err;
+ 
++	if (mode != 3 || vm16k != 1 || ram_mb <= 0 || !ram_min_mb ||
++	    ram_min_mb > ram_mb || host_guard_mb < 512)
++		return -EINVAL;
+ 	if (fki_version() != 0)
+ 		return -22;
+ 	if (ramdisk) {
+@@ -2010,7 +2059,8 @@
+ 		if (last >= 0) fki_window_set(&window_l1[last], 0);
+ 	}
+ 	if (mode == 3) {
+-		if (img.region.va) fki_contig_free(&img.region);
++		yudi_ram_release(&guest_ram);
++		img.region = (struct fki_region){ 0 };
+ 	} else if (img.region.va) fki_region_free(&img.region);
+ 	if (l2page) free_page(l2page);
+ 	if (blob) fki_blob_put(blob);

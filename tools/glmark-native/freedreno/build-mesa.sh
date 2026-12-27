@@ -38,7 +38,7 @@ prepare_link() {
     done <"$s/link.sha256"
     (cd link && sha256sum -c "$s/link.sha256")
 }
-prepare_link
+if [[ ${3:-} != --prepare-only ]]; then prepare_link; fi
 fetch "https://codeload.github.com/lfdevs/mesa-for-android-container/tar.gz/$ref" "$cache/source.tgz" "$sum"
 mkdir mesa
 tar -xzf "$cache/source.tgz" --strip-components=1 -C mesa --no-same-owner
@@ -72,6 +72,8 @@ cpp_args=['-ffile-prefix-map=$W=.', '-isystem', '$W/mesa/.yudi-sysroot/usr/inclu
 c_link_args=['-Wl,-rpath-link,$W/mesa/.yudi-sysroot/usr/lib/aarch64-linux-gnu']
 cpp_link_args=['-Wl,-rpath-link,$W/mesa/.yudi-sysroot/usr/lib/aarch64-linux-gnu']
 EOF
+# The Turnip experiment needs the same pinned Mesa and cross sysroot only.
+if [[ ${3:-} == --prepare-only ]]; then exit 0; fi
 export SOURCE_DATE_EPOCH=1797130890
 meson setup build mesa --cross-file cross.ini --prefix=/usr --libdir=lib/aarch64-linux-gnu --wrap-mode=nofallback --buildtype=release -Doptimization=2 -Db_ndebug=true -Dplatforms=[] -Dgallium-drivers=freedreno -Dfreedreno-kmds=kgsl -Dvulkan-drivers=[] -Dllvm=disabled -Degl=enabled -Dgbm=enabled -Dgles1=disabled -Dgles2=enabled -Dglx=disabled -Dopengl=true -Dglvnd=enabled -Degl-native-platform=surfaceless -Dgallium-va=disabled -Dvideo-codecs=[] -Dbuild-tests=false -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled -Dxmlconfig=disabled
 python3 - "$W" <<'PY_RPATH'

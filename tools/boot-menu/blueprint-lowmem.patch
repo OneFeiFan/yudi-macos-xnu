@@ -1,0 +1,84 @@
+--- a/bootstrap/command.go
++++ b/bootstrap/command.go
+@@ -160,10 +160,14 @@
+ 		return ninjaDeps, nil
+ 	}
+ 
+-	providersValidationChan := make(chan []error, 1)
+-	go func() {
+-		providersValidationChan <- ctx.VerifyProvidersWereUnchanged()
+-	}()
++	// Validate before allocating the manifest writers on memory-limited hosts.
++	if errs := ctx.VerifyProvidersWereUnchanged(); errs != nil {
++		return nil, proptools.MergeErrors(errs)
++	}
++	if n := ctx.ReleaseValidatedProviderHashes(); n > 0 {
++		debug.FreeOSMemory()
++		fmt.Fprintf(os.Stderr, "YUDI_FOX_BLUEPRINT validated_hash_bytes=%d\n", n)
++	}
+ 
+ 	var out blueprint.StringWriterWriter
+ 	var buf *bufio.Writer
+@@ -181,7 +185,7 @@
+ 			return nil, fmt.Errorf("error opening Ninja file: %s", err)
+ 		}
+ 		defer f.Close()
+-		buf = bufio.NewWriterSize(f, 16*1024*1024)
++		buf = bufio.NewWriterSize(f, 128*1024)
+ 		out = buf
+ 	}
+ 
+@@ -200,11 +204,6 @@
+ 		if err := ctx.CacheAllBuildActions(config.(BootstrapConfig).SoongOutDir()); err != nil {
+ 			return nil, fmt.Errorf("error cache build actions: %s", err)
+ 		}
+-	}
+-
+-	providerValidationErrors := <-providersValidationChan
+-	if providerValidationErrors != nil {
+-		return nil, proptools.MergeErrors(providerValidationErrors)
+ 	}
+ 
+ 	if args.Memprofile != "" {
+--- a/context.go
++++ b/context.go
+@@ -4181,7 +4181,7 @@
+ 		}
+ 		close(toProcess)
+ 	}()
+-	for i := 0; i < 1000; i++ {
++	for i := 0; i < min(2, runtime.GOMAXPROCS(0)); i++ {
+ 		wg.Add(1)
+ 		go func() {
+ 			var errors []error
+@@ -4220,6 +4220,21 @@
+ 	return errors
+ }
+ 
++// ReleaseValidatedProviderHashes drops only the initial comparison values
++// after the final provider check on a non-incremental build. The providers
++// themselves and all module actions remain available to the manifest writer.
++func (c *Context) ReleaseValidatedProviderHashes() uint64 {
++	if c.GetIncrementalEnabled() {
++		return 0
++	}
++	var bytes uint64
++	for m := range c.iterateAllVariants() {
++		bytes += uint64(cap(m.providerInitialValueHashes)) * 8
++		m.providerInitialValueHashes = nil
++	}
++	return bytes
++}
++
+ // WriteBuildFile writes the Ninja manifest text for the generated build
+ // actions to w.  If this is called before PrepareBuildActions successfully
+ // completes then ErrBuildActionsNotReady is returned.
+@@ -4604,7 +4619,7 @@
+ 						errorCh <- err
+ 					}
+ 				}()
+-				buf := bufio.NewWriterSize(f, 16*1024*1024)
++				buf := bufio.NewWriterSize(f, 128*1024)
+ 				defer func() {
+ 					err := buf.Flush()
+ 					if err != nil {

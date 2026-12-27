@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: APSL-2.0
+/* Test the actual two peers. Only memory allocation, the DT and panic are mocked. */
+#define _GNU_SOURCE
+#include <assert.h>
+#include <errno.h>
+#include <setjmp.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mman.h>
+
+typedef uint64_t fki_u64;
+struct fki_region { void *va; fki_u64 pa, size; void *handle; };
+static uint64_t yudi_host_free_bytes(void);
+static int fki_contig_alloc(uint64_t, struct fki_region *);
+static void fki_contig_free(struct fki_region *);
+#include "fki_extents.h"
+
+#define M YUDI_MIB
+#define BOOT (128 * M)
+#define GUARD (1024 * M)
+static struct yudi_ram ram;
+static uint64_t initial, free_bytes, pressure, max_request;
+static unsigned int attempts, issued, released, fail_call, pressure_at;
+static unsigned int active[YUDI_MAX_RUNS];
+static uint64_t addresses[YUDI_MAX_RUNS];
+
+static void reset(uint64_t bytes)
+{
+	assert(!ram.nr && !ram.gaps && !ram.owned && !ram.span && issued == released);
+	initial = free_bytes = bytes;
+	attempts = issued = released = pressure = fail_call = pressure_at = 0;
+	max_request = YUDI_CHUNK;
+	for (unsigned int i = 0; i < YUDI_MAX_RUNS; ++i)
+		addresses[i] = (2048 + (i ^ 1) * 576) * M;
+}
+
+static uint64_t yudi_host_free_bytes(void) { return free_bytes; }
+
+static int fki_contig_alloc(uint64_t bytes, struct fki_region *p)
+{
+	assert(bytes >= YUDI_UNIT && bytes <= YUDI_CHUNK && !(bytes & (bytes - 1)));
+	assert(free_bytes >= bytes + GUARD);
+	if (++attempts == fail_call)
+		return -EIO;
+	if (bytes > max_request)
+		return -ENOMEM;
+	unsigned int i = issued++;
+	assert(i < YUDI_MAX_RUNS && !active[i]);
+	active[i] = 1;
+	p->pa = addresses[i];
+	p->size = bytes;
+	p->va = mmap(NULL, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	assert(p->va != MAP_FAILED);
+	p->handle = (void *)(uintptr_t)(((i + 1) << 6) | (i & 1));
+	free_bytes -= bytes;
+	if (issued == pressure_at) {
+		assert(free_bytes >= pressure);
+		free_bytes -= pressure;
+	}
+	return 0;
+}
+
+static void fki_contig_free(struct fki_region *p)
+{
+	unsigned int i = ((uintptr_t)p->handle >> 6) - 1;
+	assert(i < issued && active[i] && addresses[i] == p->pa);
+	assert(!munmap(p->va, p->size));
+	active[i] = 0;
+	free_bytes += p->size;
+	++released;
+}
+
+static void finish(void)
+{
+	yudi_ram_release(&ram);
+	yudi_ram_release(&ram);
+	assert(!ram.nr && !ram.gaps && !ram.owned && !ram.span && released == issued);
+	assert(free_bytes + (pressure_at && issued >= pressure_at ? pressure : 0) == initial);
+}
+
+typedef uint64_t pmap_paddr_t;
+typedef struct { uint64_t memSize, topOfKernelData, memSizeActual; } boot_args;
+typedef int DTEntry;
+#define SECURITY_READ_ONLY_LATE(t) t
+#define MIN(a,b) ((a) < (b) ? (a) : (b))
+#define MAX(a,b) ((a) > (b) ? (a) : (b))
+#define PAGE_MASK 16383ULL
+#define kSuccess 0
+static uint64_t gPhysBase, mem_size, avail_start;
+static int linux64_hook = 1;
+static unsigned int dtlen;
+static jmp_buf error;
+#define panic(...) longjmp(error, 1)
+static int SecureDTLookupEntry(void *unused, const char *name, DTEntry *dt)
+{
+	assert(!unused && !strcmp(name, "/chosen"));
+	*dt = 1;
+	return 0;
+}
+static int SecureDTGetProperty(DTEntry dt, const char *name, const void **p, unsigned int *len)
+{
+	assert(dt == 1 && !strcmp(name, "darwinboot-memory-excluded"));
+	*p = ram.holes;
+	*len = dtlen;
+	return dtlen ? 0 : -1;
+}
+static void *phystokv(uint64_t pa)
+{
+	static struct yudi_gap space[YUDI_MAX_RUNS];
+	assert(yudi_ram_va(&ram, pa, sizeof(space)));
+	return space;
+}
+static uint64_t vm_first_phys, vm_last_phys;
+#include "guest.inc"
+
+static int parse(uint64_t tag, unsigned int len)
+{
+	memset(&yudi_fki_holes, 0, sizeof(yudi_fki_holes));
+	vm_first_phys = gPhysBase = ram.runs[0].pa;
+	vm_last_phys = vm_first_phys + ram.span;
+	mem_size = ram.span;
+	avail_start = gPhysBase + BOOT;
+	dtlen = len;
+	linux64_fki_holes_v1 = tag;
+	arm_vm_excluded_count = arm_vm_excluded_size = 0;
+	boot_args args = { mem_size, avail_start, ram.owned };
+	if (setjmp(error))
+		return -EINVAL;
+	arm_vm_excluded_init(&args);
+	return 0;
+}
+
+static void check_layout(void)
+{
+	uint64_t missing = ram.span - ram.owned;
+	unsigned int len = ram.gaps * sizeof(ram.holes[0]);
+	assert(!parse(missing | 1, len));
+	assert(arm_vm_excluded_count == ram.gaps && arm_vm_excluded_size == missing);
+	assert(arm_vm_excluded_bytes(gPhysBase, gPhysBase + ram.span) == missing);
+	assert(!yudi_ram_va(&ram, 0, 16384) && !yudi_ram_va(&ram, UINT64_MAX, 16384));
+	assert(!yudi_ram_va(&ram, gPhysBase, 0));
+	uint64_t pages = 0;
+	for (uint64_t pa = gPhysBase; pa < gPhysBase + ram.span; pa += 16384) {
+		uint64_t base, end;
+		bool excluded = arm_vm_excluded_range(pa, &base, &end) && base <= pa;
+		assert(!!yudi_ram_va(&ram, pa, 16384) == !excluded);
+		/* A naturally aligned host buffer may bypass the 4K alias code. */
+		for (unsigned int i = 0; i < 16384; i += 4096)
+			assert(pa_valid(pa + i) == !excluded);
+		pages += !excluded;
+	}
+	assert(pages * 16384 == ram.owned);
+	assert(!pa_valid(gPhysBase - 4096) && !pa_valid(vm_last_phys));
+	assert(parse(0, len) && parse(UINT64_MAX, len));
+	if (ram.gaps) {
+		uint64_t saved = ram.holes[0].base;
+		assert(!yudi_ram_va(&ram, saved - 4096, 16384));
+		assert(parse(1, len));
+		assert(parse(missing | 1, 0) && parse(missing | 1, len - 1));
+		assert(parse((missing + M) | 1, len));
+		ram.holes[0].base += 16384;
+		assert(parse(missing | 1, len)); /* 16K aligned but not a 2 MiB FKI boundary */
+		ram.holes[0].base = saved + 1;
+		assert(parse(missing | 1, len));
+		ram.holes[0].base = gPhysBase + BOOT;
+		assert(parse(missing | 1, len));
+		ram.holes[0].base = saved;
+		if (ram.gaps > 1) {
+			ram.holes[0].base = ram.holes[1].base;
+			assert(parse(missing | 1, len));
+			ram.holes[0].base = saved;
+		}
+	}
+}
+
+/* Accept the launcher's actual numeric outputs. An aligned fixture isolates
+ * rounding from the separate test for physical holes. */
+static void check_budget(unsigned int free_mb, unsigned int guard_mb,
+			 unsigned int min_mb, unsigned int target_mb)
+{
+	const uint64_t boots[] = { 16384, 64*M - 16384, 64*M, 64*M + 16384,
+				   128*M + 16384, 448*M };
+	for (unsigned int i = 0; i < sizeof(boots) / sizeof(boots[0]); ++i) {
+		reset(free_mb * M);
+		for (unsigned int j = 0; j < YUDI_MAX_RUNS; ++j)
+			addresses[j] = (2048 + j * 512) * M;
+		assert(!yudi_ram_alloc(&ram, boots[i], min_mb * M, target_mb * M, guard_mb * M));
+		assert(ram.owned >= min_mb * M + boots[i] && free_bytes >= guard_mb * M);
+		finish();
+	}
+}
+
+int main(int argc, char **argv)
+{
+	if (argc == 2 && !strcmp(argv[1], "--budget")) {
+		unsigned int free_mb, guard_mb, min_mb, target_mb, n = 0;
+		while (scanf("%u %u %u %u", &free_mb, &guard_mb, &min_mb, &target_mb) == 4) {
+			check_budget(free_mb, guard_mb, min_mb, target_mb);
+			++n;
+		}
+		assert(feof(stdin) && n);
+		printf("%u launcher budgets, six bootstrap layouts each, released in full\n", n);
+		return 0;
+	}
+	assert(argc == 1);
+	for (unsigned int gb = 8; gb <= 16; gb += 4) {
+		/* Synthetic capacities, not recommended shipping profiles. */
+		uint64_t goal = (4096 + (gb - 8) * 768) * M;
+		reset(gb * 1024 * M);
+		assert(!yudi_ram_alloc(&ram, BOOT, 2048 * M, goal - BOOT, GUARD));
+		assert(ram.owned == goal && ram.gaps + 1 == ram.nr);
+		printf("%u GiB mock: %u runs, %llu MiB, %u gaps\n",
+		       gb, ram.nr, ram.owned / M, ram.gaps);
+		check_layout();
+		finish();
+	}
+	for (int n = 1; n <= 20; ++n) {
+		reset(16384 * M);
+		fail_call = n;
+		assert(yudi_ram_alloc(&ram, BOOT, 2 * GUARD, 10112 * M, GUARD) == -EIO);
+		assert(!ram.nr && issued == released);
+		finish();
+	}
+	reset(8192 * M);
+	max_request = 256 * M;
+	for (unsigned int i = 0; i < YUDI_MAX_RUNS; ++i)
+		addresses[i] = (2048 + (i ^ 1) * 320) * M;
+	assert(!yudi_ram_alloc(&ram, BOOT, GUARD, 3981 * M, GUARD));
+	assert(ram.nr == 16 && ram.owned == 4096 * M && attempts == 17);
+	check_layout();
+	finish();
+	reset(8192 * M);
+	pressure_at = 4;
+	pressure = 4096 * M;
+	assert(!yudi_ram_alloc(&ram, BOOT, 2048 * M, 4992 * M, GUARD));
+	assert(ram.owned == 3072 * M && free_bytes == GUARD);
+	check_layout();
+	finish();
+	reset(8192 * M);
+	pressure_at = 4;
+	pressure = 5500 * M;
+	assert(yudi_ram_alloc(&ram, BOOT, GUARD, 4992 * M, GUARD) == -ENOMEM);
+	assert(!ram.nr && issued == released);
+	finish();
+	reset(8192 * M);
+	addresses[1] = addresses[0] + YUDI_CHUNK;
+	assert(!yudi_ram_alloc(&ram, BOOT, 512 * M, 896 * M, GUARD));
+	assert(ram.gaps == 0);
+	check_layout();
+	finish();
+	reset(8192 * M);
+	addresses[2] = 1024 * M;
+	assert(!yudi_ram_alloc(&ram, BOOT, 512 * M, 960 * M, GUARD));
+	assert(issued == 3 && released == 1 && ram.nr == 2);
+	check_layout();
+	finish();
+	reset(8192 * M);
+	addresses[1] = addresses[0];
+	assert(yudi_ram_alloc(&ram, BOOT, GUARD, 2048 * M, GUARD) == -EINVAL);
+	assert(!ram.nr && issued == released);
+	finish();
+	reset(8192 * M);
+	max_request = 128 * M;
+	assert(yudi_ram_alloc(&ram, BOOT, 512 * M, 896 * M, GUARD) == -ERANGE);
+	finish();
+	reset(8192 * M);
+	addresses[1] = 24576 * M;
+	assert(yudi_ram_alloc(&ram, BOOT, 512 * M, 896 * M, GUARD) == -ERANGE);
+	finish();
+	reset(1536 * M);
+	assert(yudi_ram_alloc(&ram, BOOT, 1024 * M, 2048 * M, GUARD) == -ENOMEM);
+	assert(!ram.nr && issued == released);
+	finish();
+	struct fki_region run = { &ram, 0x200000, YUDI_UNIT, (void *)4 };
+	assert(yudi_ram_insert(&ram, run) == -EINVAL);
+	run.handle = (void *)0x102;
+	assert(yudi_ram_insert(&ram, run) == -EINVAL);
+	run.handle = (void *)0x100;
+	run.pa++;
+	assert(yudi_ram_insert(&ram, run) == -EINVAL);
+	run.pa = (1ULL << 48) - 2 * M;
+	assert(yudi_ram_insert(&ram, run) == -EINVAL);
+	memset(&yudi_fki_holes, 0, sizeof(yudi_fki_holes));
+	yudi_fki_holes.base = 2 * M;
+	assert(yudi_fki_add_hole(&yudi_fki_holes, YUDI_MAX_SPAN, YUDI_MAX_SPAN + 2 * M));
+	assert(yudi_fki_excluded(YUDI_MAX_SPAN + 2 * M - 1));
+	assert(!yudi_fki_excluded(YUDI_MAX_SPAN + 2 * M));
+	assert(!yudi_fki_add_hole(&yudi_fki_holes, YUDI_MAX_SPAN, YUDI_MAX_SPAN + 4 * M));
+	puts("peer, pmap, pressure and rollback cases passed");
+}

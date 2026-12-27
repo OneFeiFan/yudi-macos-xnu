@@ -38,7 +38,10 @@ jobs:
       - name: Install cross compiler
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu clang libobjc-13-dev liblz4-1 libvulkan-dev libdrm-dev libegl-dev libgl-dev libslirp-dev
+          sudo apt-get install -y python3-yaml gcc-aarch64-linux-gnu libc6-dev-arm64-cross clang libobjc-13-dev liblz4-1 libvulkan-dev libdrm-dev libegl-dev libgl-dev libslirp-dev
+      - name: Cross-compile the optional recovery display from the export
+        working-directory: ${{ runner.temp }}/yudi-check
+        run: bash tools/boot-native/build.sh "$RUNNER_TEMP/yudi-native-display"
       - name: Validate the module from the exported source
         working-directory: ${{ runner.temp }}/yudi-check
         run: python3 -B tools/build.py verify

@@ -1,5 +1,5 @@
 name: Build yudi installation kit
-run-name: Yudi install kit · ${{ inputs.graphics || 'legacy' }}
+run-name: Yudi install kit · ${{ inputs.graphics || 'legacy' }}${{ inputs.memory_profile && inputs.memory_profile != 'contiguous' && format(' · {0}', inputs.memory_profile) || '' }}
 on:
   workflow_dispatch:
     inputs:
@@ -8,6 +8,11 @@ on:
         type: choice
         options: [legacy, b13]
         default: legacy
+      memory_profile:
+        description: Experimental split RAM and page loans require b13 and a compatible Android boot
+        type: choice
+        options: [contiguous, fki-extents-v1, fki-loans-v1]
+        default: contiguous
   push:
     branches: [main]
     paths:
@@ -37,19 +42,47 @@ permissions:
   contents: read
   actions: read
 jobs:
+  profile:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    outputs:
+      extents: ${{ steps.select.outputs.extents }}
+      loans: ${{ steps.select.outputs.loans }}
+    steps:
+      - id: select
+        env:
+          GRAPHICS: ${{ inputs.graphics }}
+          MEMORY: ${{ inputs.memory_profile || 'contiguous' }}
+        run: |
+          case "$GRAPHICS/$MEMORY" in
+            legacy/contiguous|b13/contiguous) extents=0; loans=0 ;;
+            b13/fki-extents-v1) extents=1; loans=0 ;;
+            b13/fki-loans-v1) extents=1; loans=1 ;;
+            *) echo "::error::Unsupported graphics and memory pair"; exit 2 ;;
+          esac
+          printf 'extents=%s\nloans=%s\n' "$extents" "$loans" >> "$GITHUB_OUTPUT"
   components:
+    needs: profile
     if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/device-kit.yml
     with:
       graphics: ${{ inputs.graphics }}
+      fki_loans: ${{ needs.profile.outputs.loans }}
   modules:
+    needs: profile
     if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/fki-modules.yml
     with:
       graphics: ${{ inputs.graphics }}
+      fki_extents: ${{ needs.profile.outputs.extents }}
+      fki_loans: ${{ needs.profile.outputs.loans }}
   kernel:
+    needs: profile
     if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/hosted-kernel.yml
+    with:
+      fki_extents: ${{ needs.profile.outputs.extents }}
+      fki_loans: ${{ needs.profile.outputs.loans }}
   guest-network:
     runs-on: ubuntu-24.04-arm
     steps:
@@ -124,7 +157,11 @@ jobs:
           path: ${{ runner.temp }}/acceptance/
           if-no-files-found: error
       - name: Assemble and check the offline installer
-        run: bash .github/scripts/install-kit.sh inputs dist
+        env:
+          MEMORY: ${{ inputs.memory_profile || 'contiguous' }}
+        run: |
+          bash .github/scripts/install-kit.sh inputs dist
+          jq -e --arg expected "$MEMORY" '(.memory_profile // "contiguous") == $expected' dist/kernel/kernel.json
       - name: Test installer and local Anland signing with a disposable CI key
         run: |
           export PATH="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1):$PATH"
@@ -140,9 +177,13 @@ jobs:
           (cd tests && python3 -B -m unittest test_candidate_binding test_guest_permissions test_b13_delivery)
           python3 -B tests/test_runtime_update.py
           node tests/test_update_channel.js
+      - name: Package the standard release channel only
+        if: ${{ !inputs.memory_profile || inputs.memory_profile == 'contiguous' }}
+        run: |
           python3 -B dist/updates.py pack --kit dist --output release-assets
           jq -e --arg profile "${{ inputs.graphics || 'legacy' }}" '.graphics==$profile' release-assets/yudi-runtime-*.json
       - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.memory_profile || inputs.memory_profile == 'contiguous' }}
         with:
           name: yudi-release-assets
           path: release-assets/
@@ -150,6 +191,6 @@ jobs:
           compression-level: 0
       - uses: actions/upload-artifact@v4
         with:
-          name: yudi-install-kit
+          name: ${{ inputs.memory_profile && inputs.memory_profile != 'contiguous' && format('yudi-install-kit-{0}', inputs.memory_profile) || 'yudi-install-kit' }}
           path: dist/
           if-no-files-found: error
