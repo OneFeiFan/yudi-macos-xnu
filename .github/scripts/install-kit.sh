@@ -20,7 +20,7 @@ LC_ALL=C readelf -sW "$mods"/yudi_{dma16,scanout}.ko | \
   awk '$7=="ABS" && $8~/^__crc_/ {print "0x" substr($2,length($2)-7),substr($8,7)}' > "$dest/modules/peers.versions"
 test -s "$dest/modules/peers.versions"
 cp -R "$source_dir/yudi-guest-kernel-arm64e/." "$dest/kernel/"
-if [[ "$GITHUB_EVENT_NAME" = push ]]; then
+if [[ "$GITHUB_EVENT_NAME" = push && "$GITHUB_REF" = refs/heads/main ]]; then
     cp .github/kit-inputs.json "$dest/INPUTS.json"
 else
     for part in "$dest" "$dest/modules" "$dest/kernel"; do

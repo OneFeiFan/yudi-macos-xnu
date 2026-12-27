@@ -25,10 +25,20 @@ class FkiWorkflow(unittest.TestCase):
         for cfg, event in ((kit, "workflow_dispatch"), (device, "workflow_call"), (metal, "workflow_call")):
             flag = cfg["on"][event]["inputs"]["b13_intel"]
             self.assertEqual((flag["type"], flag["default"]), ("boolean", "false"))
-        self.assertEqual(kit["jobs"]["components"]["with"]["b13_intel"], "${{ inputs.b13_intel }}")
+        self.assertEqual(kit["jobs"]["components"]["with"]["b13_intel"], "${{ github.event_name == 'push' || inputs.b13_intel }}")
         self.assertEqual(device["jobs"]["guest"]["with"]["b13_intel"], "${{ inputs.b13_intel || false }}")
         self.assertEqual(metal["jobs"]["guest-metal"]["runs-on"],
                          "${{ inputs.graphics == 'b13' && inputs.b13_intel && 'macos-26-intel' || 'macos-26' }}")
+
+    def test_development_build_requires_explicit_push_marker(self):
+        jobs = workflow("install-kit")["jobs"]
+        gate = jobs["profile"]["if"]
+        self.assertIn("github.ref == 'refs/heads/codex/gpu-b13-source' && startsWith(github.event.head_commit.message, '[b13-intel-kit] ')", gate)
+        self.assertIn("github.event_name == 'push' && 'fki-loans-v1'", jobs["profile"]["steps"][0]["env"]["MEMORY"])
+        self.assertIn("github.ref == 'refs/heads/main'", jobs["assemble"]["if"])
+        self.assertIn("needs.profile.result == 'success'", jobs["guest-network"]["if"])
+        for job in ("components", "modules"):
+            self.assertEqual(jobs[job]["with"]["graphics"], "${{ needs.profile.outputs.graphics }}")
 
     def test_profiles(self):
         jobs = workflow("install-kit")["jobs"]
@@ -55,7 +65,7 @@ class FkiWorkflow(unittest.TestCase):
                         continue
                     self.assertEqual(result.returncode, 0, result.stderr)
                     flags = dict(row.split("=") for row in output.read_text().splitlines())
-                    self.assertEqual(flags, dict(extents=expected[0], loans=expected[1]))
+                    self.assertEqual(flags, dict(graphics=graphics, memory=memory, extents=expected[0], loans=expected[1]))
                     env["YUDI_FKI_LOANS"] = flags["loans"]
                     # Capture the command line without fetching or building the renderer.
                     stub = 'python3() { printf "%s\\n" "$@"; }\n'
@@ -83,7 +93,7 @@ class FkiWorkflow(unittest.TestCase):
                    or s.get("with", {}).get("name") == "yudi-release-assets"]
         self.assertEqual(len(publish), 2)
         for step in publish:
-            self.assertEqual(step["if"], "${{ !inputs.memory_profile || inputs.memory_profile == 'contiguous' }}")
+            self.assertEqual(step["if"], "${{ !needs.profile.outputs.memory || needs.profile.outputs.memory == 'contiguous' }}")
 
 
 if __name__ == "__main__":

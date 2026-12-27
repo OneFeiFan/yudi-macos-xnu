@@ -6,6 +6,8 @@
 
 在 ARM64 macOS 构建机排队超时时，可以从 `Build yudi installation kit` 选择 `graphics=b13`，勾选 `b13_intel`。这个选项只切换访客编译机，默认关闭。交付的插件仍为 `arm64e`，播放器仍为 `arm64`。Intel 构建机用同一份播放器源码另编一个本机临时程序检查 x420，临时程序不会打进安装包。ARM 播放器的实际播放仍需在平板验收。
 
+在 `codex/gpu-b13-source` 开发分支上，修改 `install-kit.yml` 监听的文件且推送的最后一条提交消息以 `[b13-intel-kit] ` 开头时，Actions 会按 B13、`fki-loans-v1` 和 Intel Mac 组合从当前提交构建。该组合只生成实验安装包，保持主分支固定输入与发布渠道不变。
+
 ### 访客关机检查
 
 `0031-linux64-decline-shutdown-stackshots.patch` 只在 hosted XNU 已进入关机时拒绝新的用户态栈快照。此时可能少一份卡顿报告。内核发起的诊断、已有报告读取、启动记录和 APFS 卸载保持原流程。只换宿主程序不会改变正在运行的访客内核。
