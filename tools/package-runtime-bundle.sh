@@ -92,7 +92,11 @@ done < <(LD_LIBRARY_PATH="$work/mesa/usr/lib/aarch64-linux-gnu" ldd "$turnip" 2>
 # beside it in the bundle.
 if [[ "$endpoint" = xm2v-hostcall ]]; then
     # The Ubuntu 24.04 SONAMEs match but four Turnip WSI imports are missing.
-    python3 -B "$(dirname "$0")/prepare-turnip-libs.py" "$runtime" "$work/debs" --fetch
+    # Drivers without the corresponding WSI imports do not need the overlay.
+    readelf -W --dyn-syms "$turnip" > "$work/turnip-symbols"
+    if grep -Eq ' UND (wl_display_create_queue_with_name|xcb_dri3_(free_syncobj|import_syncobj_checked)|xcb_present_pixmap_synced)(@|$)' "$work/turnip-symbols"; then
+        python3 -B "$(dirname "$0")/prepare-turnip-libs.py" "$runtime" "$work/debs" --fetch
+    fi
     LD_LIBRARY_PATH="$runtime/lib" ldd -r "$runtime/lib/libvulkan_freedreno.so" > "$work/relocations" 2>&1
     if grep -E 'undefined symbol:|not found' "$work/relocations"; then exit 1; fi
 fi
