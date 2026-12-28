@@ -1,0 +1,17 @@
+Subject: [PATCH] linux64: keep Preboot mounted through the first unmount pass
+
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -1756,8 +1756,9 @@
+ 			if (error) {
+ 				printf("MOUNT-BY-ROLE (%d) failed! (%d)", mount_role, error);
+ 			} else {
+-				// NOT YET - need to qualify how this interacts with shutdown, ERP/ERB, etc
+-				/* Mark volume associated with system volume */
+-				//mp->mnt_kern_flag |= MNTK_SYSTEM;
++				/* Keep Preboot available until userspace is suspended. */
++				if (mount_role == VFS_PREBOOT_ROLE) {
++					mp->mnt_kern_flag |= MNTK_SYSTEM;
++				}
+ 				/* Attempt to acquire the mnt_devvp and set it up */
+ 				struct vnode *mp_devvp = NULL;

@@ -36,6 +36,14 @@ case "${YUDI_FKI_EXTENTS:-0}" in
   *) echo "Unknown YUDI_FKI_EXTENTS option" >&2; exit 2 ;;
 esac
 python3 "$src/scripts/apply-hosted-patches.py" "$T" "$P" "${memory_args[@]}"
+# Apply last, also to existing FKI trees whose optional memory patches are
+# already installed. Archived builds keep their exact original series.
+python3 -IB - "$src/scripts/apply-hosted-patches.py" "$T" "$P/preboot/0032-linux64-system-preboot.patch" <<'PREBOOT'
+import runpy, sys
+from pathlib import Path
+script, tree, patch = map(Path, sys.argv[1:])
+runpy.run_path(str(script))['apply_series'](tree.resolve(), [patch.resolve()])
+PREBOOT
 # the machine layer's headers (shared with xnu.ko), where every component's sources find them
 mkdir -p $T/EXTERNAL_HEADERS/linux64
 for h in "$P"/include/*.h; do cmp -s "$h" "$T/EXTERNAL_HEADERS/linux64/$(basename "$h")" || cp "$h" "$T/EXTERNAL_HEADERS/linux64/"; done

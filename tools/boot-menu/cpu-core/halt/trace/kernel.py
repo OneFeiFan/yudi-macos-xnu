@@ -31,6 +31,19 @@ SEVEN = {'kern_exec.c','kern_stackshot.c','linux64_host.c','vm_unix.c',
          'vm_resident.c','pmap.c','arm_vm_init.c'}
 
 
+def validate_sources(files, series_count):
+    manifest = json.loads((HERE/'source-inputs.json').read_text())
+    need(series_count == 28 and manifest['reference_tree'] == RELEASE,
+         'unexpected FKI reference series')
+    expected = manifest['sha256']
+    names = [p.relative_to(ROOT).as_posix() for p in files]
+    need(len(names) == len(expected) and set(names) == set(expected),
+         'unexpected FKI source list')
+    for path, name in zip(files, names):
+        need(sha256(path.read_bytes()).hexdigest() == expected[name],
+             'changed input '+name)
+
+
 def source_overlay(work):
     src = ROOT/'source/xnulinux'
     memory = src/'fki-memory'
@@ -40,16 +53,8 @@ def source_overlay(work):
     headers = list((src/'xnu-patches/include').glob('*.h')) + [
         memory/n for n in ('loan.h','guest-loan.h','guest-exchange.h','guest-service.h')]
     script = src/'scripts/apply-hosted-patches.py'
-    # The recovery tree is not a branch. Match its exact archived inputs without
-    # checking out the tree, reading the index or touching other work.
-    need(len(series)==28, 'unexpected series')
-    listing = subprocess.check_output(['git','--no-optional-locks','ls-tree','-r',RELEASE,'--',
-            'source/xnulinux'],cwd=ROOT,text=True)
-    pins = {l.split('\t',1)[1]:l.split()[2] for l in listing.splitlines()}
-    for file in [script,*series,*headers]:
-        oid = subprocess.check_output(['git','--no-optional-locks','hash-object','--no-filters',
-                                       file],cwd=ROOT,text=True).strip()
-        need(oid==pins.get(file.relative_to(ROOT).as_posix()),'changed input '+file.name)
+    # Validate archived inputs even in a source tarball without Git objects.
+    validate_sources([script,*series,*headers], len(series))
     overlay = work/'sources'
     files = {Path(line[6:].split('\t')[0]) for p in series for line in p.read_text().splitlines()
              if line.startswith(('+++ b/','--- a/'))}
