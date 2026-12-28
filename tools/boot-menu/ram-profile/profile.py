@@ -26,7 +26,10 @@ MEDIA = 'f64088b9cfadf104ec0f93e8c74951c7c25c6557de6d92048feab3b1f22549e5'
 MEDIA_PROBE = 'caa99e3999cb954920ceb1dbbe8117e87df4897118b8dc66f5f4d01a66089e74'
 CARD = 'a0c26a4ba036cbf371bbecc910a359a55348345606c25d491372fc2bde5eb182'
 CARD_PROBE = '9cfb2cb368375523bb36a6d8287a0593477fcc97827283cc9fbee4faa27f27ce'
-ARCHIVES = {CARD:'14ef924a5b9dc9956cc998c4a2ebad5bfec1f37229a097963ce0de836cb5762b',
+CHANNELS = '0df7ab8360209e1c0c955c55ec45d603b50190dd4a9da7e4047e597de0b01145'
+CHANNELS_PROBE = 'e782af6ac82fb1cce59dc21adf6ad69aee2796006e9a7c1c757ba060fff6603f'
+ARCHIVES = {CHANNELS:'b76d012c5a6539f0b276095a24a376971f1d5398ed9f6a8d627b131305814873',
+            CARD:'14ef924a5b9dc9956cc998c4a2ebad5bfec1f37229a097963ce0de836cb5762b',
             MEDIA:'c0e603f6bdab22c3ac600929723e87afd216906393282d1a19fb58cb4e93f96a',
             BSD:'22dc13de7c73d670d921c2a256602c14087f8cc7f503b03c48e105d59895e6b8',
             LAUNCHER:KIT, HOME:'9e41ffb0f401cd2ef59544e734dad6145b1f485724102dd702b2bd02e6711f02'}
@@ -63,7 +66,7 @@ def verify(archive, *, launcher=LAUNCHER):
         files = {f.name.removeprefix('./'): tar.extractfile(f).read() for f in tar
                  if f.isfile() and f.name.removeprefix('./') in
                  ('boot-probe.sh', 'start.sh', 'capture-startup-kernel.sh')}
-    if (hashlib.sha256(files['boot-probe.sh']).hexdigest() != {BSD:BSD_PROBE, MEDIA:MEDIA_PROBE, CARD:CARD_PROBE}.get(launcher, PROBE) or
+    if (hashlib.sha256(files['boot-probe.sh']).hexdigest() != {BSD:BSD_PROBE, MEDIA:MEDIA_PROBE, CARD:CARD_PROBE, CHANNELS:CHANNELS_PROBE}.get(launcher, PROBE) or
             hashlib.sha256(files['start.sh']).hexdigest() != launcher or
             any(s.encode() not in files['boot-probe.sh'] for s in (budget, guard)) or
             lease.encode() not in files['capture-startup-kernel.sh']):

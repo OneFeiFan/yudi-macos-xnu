@@ -4,7 +4,7 @@
 
 安装桌面请从[安装指南](INSTALL.md)开始。下面的 OpenGL 代码供独立实验，普通安装仍选用 `legacy`。所有实机记录都来自已有配套开发环境和独立工作盘。glmark2 已连续完成 33 项，检测到软件回退。全新系统盘首次安装、新版 B13 连续压力验收和 glmark2 全程硬件跑分仍待完成。
 
-**2026 年 12 月 28 日 · [独立桌面 6e4ab088](REC-JOINT-HOME.md)**　已更新 A 槽橙狐和运行包。重启后六个组件匹配，启动预检通过。已从菜单进入 macOS 桌面。宿主能扫描，访客 Wi-Fi 接口未就绪。[首次注册修复](REC-WIFI-BSD.md)已在实机恢复 en2。[无线介质修正](REC-WIFI-MEDIA.md)已在实机让 `airportd` 识别 `en2`，但仍不能开启 Wi-Fi。[控制器能力查询](REC-WIFI-CARD.md)仅完成本地构建与隔离演练。
+**2026 年 12 月 28 日 · [独立桌面 6e4ab088](REC-JOINT-HOME.md)**　已更新 A 槽橙狐和运行包。重启后六个组件匹配，启动预检通过。已从菜单进入 macOS 桌面。宿主能扫描，访客 Wi-Fi 接口未就绪。[首次注册修复](REC-WIFI-BSD.md)已在实机恢复 en2。[无线介质修正](REC-WIFI-MEDIA.md)已让 `airportd` 识别 `en2`。[控制器能力查询](REC-WIFI-CARD.md)已在实机恢复默认接口和开启状态。[信道与工作模式修正](REC-WIFI-CHANNELS.md)已上机，系统识别 22 个信道，原生设置页显示附近网络。连接开放热点时设置私有地址失败，未验证联网和切换。
 
 **2026 年 12 月 28 日 · 配套维护**　实机已[隔离失败的上一启动项](REC-JOINT-RESCUE.md)，运行了[内存预检](REC-RAM-PROFILE.md)。[文件助手](REC-TRANSFER-CONTINUITY.md)已随橙狐分发，真实传输待验收。[小内存模拟](REC-COMPACT.md)和 [GPU 预分配实验](REC-HEADROOM.md)均未启用。
 

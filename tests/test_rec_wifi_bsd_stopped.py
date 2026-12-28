@@ -11,6 +11,27 @@ DRIVER = runpy.run_path(str(FIX['MENU']/'wifi/queue/bsd/stopped-host.py'))
 
 
 class StoppedHost(unittest.TestCase):
+    def test_media_shutdown(self):
+        driver = runpy.run_path(str(FIX['MENU']/'wifi/queue/media/stopped-host.py'))
+        code = driver['render']()
+        for name in ('REC_SCRIPT', 'LAUNCHER', 'KC'):
+            self.assertIn(driver[name], code)
+        self.assertNotIn(DRIVER['LAUNCHER'], code)
+        self.assertIn('|| die outstanding', code)
+        self.assertIn('|| die referenced', code)
+        self.assertIn('|| die supervisor', code)
+        self.assertNotIn('rmmod -f', code)
+        subprocess.run(['sh', '-n'], input=code, text=True, check=True)
+        # Exercise the generated loan predicate with normal files only.
+        check = next(line for line in code.splitlines() if '|| die loans' in line)
+        predicate = check.split(' "$m/parameters/fki_loan_status"')[0]
+        self.assertTrue(predicate.strip().startswith('grep -Fxq '))
+        actual = driver['LOANS']
+        for key in ('', 'owner=0', 'pages=0', 'stopped=1', 'failed=0', 'returned=2', 'wait_mask=0'):
+            sample = actual.replace(key, key[:-1]+'3') if key else actual
+            r = subprocess.run(['sh', '-c', predicate], input=sample+'\n', text=True)
+            self.assertEqual(r.returncode, int(bool(key)), key)
+
     def test_shutdown_only(self):
         code = DRIVER['render']()
         subprocess.run(['sh', '-n'], input=code, text=True, check=True)
