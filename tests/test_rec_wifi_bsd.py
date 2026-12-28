@@ -34,6 +34,22 @@ class BSDAttachment(unittest.TestCase):
             with patch.dict(os.environ,{'YUDI_PUBLISH_PRIOR':str(int(prior))}):
                 runner('test_publication').test_publication()
 
+    def test_wireless_registration(self):
+        import subprocess
+        recipe = WIFI/'queue/media'
+        OUT.mkdir(exist_ok=True, parents=True)
+        with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+            projected = runpy.run_path(str(recipe/'stage.py'))['stage'](Path(tmp)/'projected')
+            unit = (projected/'station-probe.cpp').read_text()
+            port = (projected/'skywalk-port.inc').read_text()
+            self.assertLess(unit.index('!ywPublishMedia(parent)'), unit.index('!IO80211InfraProtocol::initRadio'))
+            self.assertLess(port.index('!ywStationMedia(q.registration)'), port.index('q.registration + YW_REG_MAC'))
+            binary = Path(tmp)/'check'
+            subprocess.run(['clang++','-std=c++17','-Wall','-Wextra','-Werror',
+                            '-fsanitize=address,undefined','-I',recipe,
+                            ROOT/'tests/test_rec_wifi_bsd_media.cpp','-o',binary],check=True)
+            subprocess.run([binary],check=True)
+
     def test_active_image_timing(self):
         self.replay(True)
 

@@ -22,7 +22,10 @@ KIT = 'a7cb35766ad895ba4d11cce6a3114ad747487543f17d684ac96627034e5e84e1'
 HOME = '6e4ab0884be5dd9f1aa93641c91413c209e8bb53e36db01179d362dbf6daf6db'
 BSD = 'c16a96c61c7306e6a0d33ec4cff3bca9a9ef3af2b74e82f0efeec87194807c74'
 BSD_PROBE = '70ae1df45240dbb9541bfc0c40dbeb6f9c01dd356019d75469218f499595418b'
-ARCHIVES = {BSD:'22dc13de7c73d670d921c2a256602c14087f8cc7f503b03c48e105d59895e6b8',
+MEDIA = 'f64088b9cfadf104ec0f93e8c74951c7c25c6557de6d92048feab3b1f22549e5'
+MEDIA_PROBE = 'caa99e3999cb954920ceb1dbbe8117e87df4897118b8dc66f5f4d01a66089e74'
+ARCHIVES = {MEDIA:'c0e603f6bdab22c3ac600929723e87afd216906393282d1a19fb58cb4e93f96a',
+            BSD:'22dc13de7c73d670d921c2a256602c14087f8cc7f503b03c48e105d59895e6b8',
             LAUNCHER:KIT, HOME:'9e41ffb0f401cd2ef59544e734dad6145b1f485724102dd702b2bd02e6711f02'}
 BOOT = 94846976
 
@@ -57,7 +60,7 @@ def verify(archive, *, launcher=LAUNCHER):
         files = {f.name.removeprefix('./'): tar.extractfile(f).read() for f in tar
                  if f.isfile() and f.name.removeprefix('./') in
                  ('boot-probe.sh', 'start.sh', 'capture-startup-kernel.sh')}
-    if (hashlib.sha256(files['boot-probe.sh']).hexdigest() != (BSD_PROBE if launcher==BSD else PROBE) or
+    if (hashlib.sha256(files['boot-probe.sh']).hexdigest() != {BSD:BSD_PROBE, MEDIA:MEDIA_PROBE}.get(launcher, PROBE) or
             hashlib.sha256(files['start.sh']).hexdigest() != launcher or
             any(s.encode() not in files['boot-probe.sh'] for s in (budget, guard)) or
             lease.encode() not in files['capture-startup-kernel.sh']):
