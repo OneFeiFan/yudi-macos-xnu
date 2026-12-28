@@ -13,7 +13,7 @@ FIX=runpy.run_path(str(ROOT/'tests/test_rec_joint_home_live.py'))
 SERVICE=runpy.run_path(str(ROOT/'tests/test_rec_joint_home_service.py'))
 
 
-def check(prior, target):
+def check(prior, target, *, privacy=False):
     old,new=(json.loads((d/'build.json').read_bytes()) for d in (prior,target))
     for k,expected in [('launcher','NOW'),('recovery','OLD')]:
         assert old[k]==T[expected]
@@ -24,12 +24,15 @@ def check(prior, target):
     assert new['paired'] and new['matched']['desktop']=='desktop-bsd-v1'
     a,b=FIX['payload'](prior,old['archive']),FIX['payload'](target,new['archive'])
     assert a.keys()==b.keys() and len(b)==82 and b['./firmware/kc.bin']==T['KC']
-    assert {k for k in b if a[k]!=b[k]}=={'./'+k for k in (
+    expected={'./'+k for k in (
             'firmware/kc.bin','boot-probe.sh','start.sh','sha256.installed','REC-INPUT.json','REC-INPUT.sha256')}
+    if privacy:
+        expected.add('./rec-wifi/radio.sh')
+    assert {k for k in b if a[k]!=b[k]}==expected
     assert old['ramdisk'].keys()==new['ramdisk'].keys()
     assert {k for k in new['ramdisk'] if old['ramdisk'][k]!=new['ramdisk'][k]}=={'system/bin/yudi-recovery.sh'}
     assert (target/'service/recovery-a.sh').read_bytes()==T['script']()
-    print('only the KC and five bindings changed; only REC startup script changed',flush=True)
+    print('paired runtime delta',sorted(expected),'REC startup script only',flush=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         FIX['KIT']['simulate'](Path(tmp),target,previous_pair=(prior,T['NOW'],T['OLD']))
     env=SERVICE['replay'].__globals__

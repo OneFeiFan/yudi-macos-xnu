@@ -28,7 +28,13 @@ CARD = 'a0c26a4ba036cbf371bbecc910a359a55348345606c25d491372fc2bde5eb182'
 CARD_PROBE = '9cfb2cb368375523bb36a6d8287a0593477fcc97827283cc9fbee4faa27f27ce'
 CHANNELS = '0df7ab8360209e1c0c955c55ec45d603b50190dd4a9da7e4047e597de0b01145'
 CHANNELS_PROBE = 'e782af6ac82fb1cce59dc21adf6ad69aee2796006e9a7c1c757ba060fff6603f'
-ARCHIVES = {CHANNELS:'b76d012c5a6539f0b276095a24a376971f1d5398ed9f6a8d627b131305814873',
+ADDRESS = 'beae619006542f560e91d21cd9c612a6d5a29724632d89438a66b0fe729ccf56'
+ADDRESS_PROBE = '3869fc75c47a30516d28c3ca4fa6f405ac7e5333a2bec2b202e3a9b908027b77'
+SEGMENTS = '6eb415aaca89ebca41724e573895d65ce847465573d83a3d19097529aa33a9a0'
+SEGMENTS_PROBE = '1026184d0e015b2a7a51deb4eb7cc38a30162a6652b0e436f606ab5716f565b6'
+ARCHIVES = {SEGMENTS:'30e67663c473c09f1ac514a14d0863f6a2250354affdb79e35808f71e4940610',
+            ADDRESS:'9b5bc94bff7aee875389543b3d644a6e2b95a04d2e5f2841ecb9d20b301f62bd',
+            CHANNELS:'b76d012c5a6539f0b276095a24a376971f1d5398ed9f6a8d627b131305814873',
             CARD:'14ef924a5b9dc9956cc998c4a2ebad5bfec1f37229a097963ce0de836cb5762b',
             MEDIA:'c0e603f6bdab22c3ac600929723e87afd216906393282d1a19fb58cb4e93f96a',
             BSD:'22dc13de7c73d670d921c2a256602c14087f8cc7f503b03c48e105d59895e6b8',
@@ -66,7 +72,7 @@ def verify(archive, *, launcher=LAUNCHER):
         files = {f.name.removeprefix('./'): tar.extractfile(f).read() for f in tar
                  if f.isfile() and f.name.removeprefix('./') in
                  ('boot-probe.sh', 'start.sh', 'capture-startup-kernel.sh')}
-    if (hashlib.sha256(files['boot-probe.sh']).hexdigest() != {BSD:BSD_PROBE, MEDIA:MEDIA_PROBE, CARD:CARD_PROBE, CHANNELS:CHANNELS_PROBE}.get(launcher, PROBE) or
+    if (hashlib.sha256(files['boot-probe.sh']).hexdigest() != {BSD:BSD_PROBE, MEDIA:MEDIA_PROBE, CARD:CARD_PROBE, CHANNELS:CHANNELS_PROBE, ADDRESS:ADDRESS_PROBE, SEGMENTS:SEGMENTS_PROBE}.get(launcher, PROBE) or
             hashlib.sha256(files['start.sh']).hexdigest() != launcher or
             any(s.encode() not in files['boot-probe.sh'] for s in (budget, guard)) or
             lease.encode() not in files['capture-startup-kernel.sh']):

@@ -293,6 +293,8 @@ jobs:
           python3 -IB tests/test_rec_wifi_bsd_stopped.py -v
           python3 -IB tests/test_rec_wifi_bsd_card.py -v
           python3 -IB tests/test_rec_wifi_bsd_channels.py -v
+          python3 -IB tests/test_rec_wifi_bsd_address.py -v
+          python3 -IB tests/test_rec_wifi_bsd_segments.py -v
           python3 -IB tests/test_fox_workday_wifi.py
           python3 -IB tests/test_rec_workday_power.py
           python3 -IB tests/test_rec_halt_trace.py -v
