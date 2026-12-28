@@ -30,7 +30,7 @@ def staged(root, pair, launcher):
     assert sha(release/'start.sh')==launcher
 
 
-def replay(tmp, target):
+def replay(tmp, target, *, isolated=None):
     assert API['script']()==(target/'service/recovery-a.sh').read_bytes()
     raw = API['script']().decode()
     assert raw.count('test -b ')==2
@@ -77,7 +77,7 @@ esac
             timeout=60,capture_output=True,text=True)
         assert (r.returncode!=0)==refused,(action,r.stderr[-280:])
         return r.stderr+r.stdout
-    prior = owner/('selection-kit-'+old[:16])
+    prior = owner/('selection-kit-'+(isolated or old)[:16])
     prior.mkdir(mode=0o700)
     assert 'isolate previous' in run('backup',True)
     prior.rmdir()

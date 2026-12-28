@@ -91,7 +91,7 @@ def project(kit, projection, inputs, panel, *, home=None):
     return changes, delta
 
 
-def runtime(kit, inputs, image, dest, binding, *, home=False):
+def runtime(kit, inputs, image, dest, binding, *, home=False, desktop='desktop-init-v1'):
     api = runpy.run_path(str(kit/MENU/'rec-local.py'))
     base = dest.parent.parent
     original = inputs/'image'
@@ -108,10 +108,10 @@ def runtime(kit, inputs, image, dest, binding, *, home=False):
                     '--output', work, '--rec-wlan', inputs/'station', '--rec-files',
                     '--rec-power', inputs/'power', '--rec-switch', inputs/'projection',
                     '--rec-desktop-wifi', inputs/'desktop', inputs/'client'], check=True)
-    return seal_runtime(kit, image, dest, work, home=home)
+    return seal_runtime(kit, image, dest, work, home=home, desktop=desktop)
 
 
-def seal_runtime(kit, image, dest, work, *, home):
+def seal_runtime(kit, image, dest, work, *, home, desktop='desktop-init-v1'):
     api = runpy.run_path(str(kit/MENU/'rec-local.py'))
     archive, = work.glob('kit-*.tar.gz')
     dest.mkdir(mode=0o700)
@@ -126,7 +126,7 @@ def seal_runtime(kit, image, dest, work, *, home):
     require(runpy.run_path(str(HERE/'selection.py'))['verify_launcher'](dest, home=home) == launcher,
             'selection collision')
     require(matched['files'] == 80 and matched['approval'] == 'two-open' and
-            matched['desktop'] == 'desktop-init-v1' and matched['bundled_wifi_client'] and
+            desktop in ('desktop-init-v1','desktop-bsd-v1') and matched['desktop'] == desktop and matched['bundled_wifi_client'] and
             matched['wifi'] == 'route-v2' and matched['exchange'] == 'single-selection-v1' and
             matched['onboard'] == 'finder-once-v1' and matched['power'] == 'power-wifi15-v1' and
             matched['ramdisk'] == 18 and matched['recovery'] == sha(image/'recovery.img') and

@@ -72,6 +72,7 @@ on:
       - 'tests/test_rec_restore_safety.py'
       - 'tests/test_rec_wifi_init.py'
       - 'tests/test_rec_wifi_init.cpp'
+      - 'tests/test_rec_wifi_bsd*'
       - 'tests/test_fox_workday_wifi.py'
       - 'tests/test_fox_workday_wifi.c'
       - 'tests/test_rec_workday_power.py'
@@ -288,6 +289,7 @@ jobs:
           python3 -IB tests/test_rec_input_day.py -v
           python3 -IB tests/test_rec_restore_safety.py -v
           python3 -IB tests/test_rec_wifi_init.py -v
+          python3 -IB tests/test_rec_wifi_bsd.py -v
           python3 -IB tests/test_fox_workday_wifi.py
           python3 -IB tests/test_rec_workday_power.py
           python3 -IB tests/test_rec_halt_trace.py -v
