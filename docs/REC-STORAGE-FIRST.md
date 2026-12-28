@@ -1,6 +1,6 @@
 # 首次领取空间助手
 
-八件包已通过独立的离线领取和收件验证，并与一份新的安装包、双热点菜单和未签名 CPIO 完成离线配对。现役橙狐、安装包和首取控制器均未更新。请保留原配套，勿把预览包改名覆盖 `Yudi-Exchange.zip`。
+八件包已通过独立的离线领取和收件验证，新测试恢复镜像与八核启动包也已完成离线配对。尚未在平板上启动。现役橙狐、安装包和首取控制器均未更新。请保留原配套，勿把预览包改名覆盖 `Yudi-Exchange.zip`。
 
 输入是[已领取过的桌面确认版](REC-DESKTOP-FETCH.md)，SHA-256 为 `e979e982187bf4ebb7dc768ee3de40f729b17b286ba503b5ff6e6134fc050621`。从该版本安装器的 `rec-files/` 获取原 ZIP。四文件普通版、解压后重新压缩的文件及其他版本都会被拒绝。
 
@@ -84,9 +84,45 @@ python3 -IB tools/boot-menu/storage/first/pair.py check "$REC_FIRST_PAIR" \
   92ddcde91a0bf42d6b8455c3e2329900aba766c5e4057702a711837684747e5d
 ```
 
-## 整包与恢复边界
+## 八核测试恢复镜像与实际启动包
 
-1. 新 CPIO 不能直接刷入。下轮可接[现有打包流程](../tools/boot-menu/repack-panel.sh)中 `mkbootfs` 后的压缩与镜像生成步骤，保留原 `image/kit`。仍需匹配的 Fox 构建工具、LZ4、mkbootimg、AVB 工具、对应签名环境和原构建参数。完成后重新开包对比 CPIO，核对镜像、目录及权限，再生成该镜像的 `SHA256SUMS`。本轮未使用密钥、签名、刷机或重建橙狐。
-2. 全量导出时需将投影里的 `files/onboard/{delivery.lock.json,Yudi-Watch.command,WATCH.md}` 及更新后的验证脚本、family 配对纳入正式构建，按版本调整首取测试的成员和权限。使用同批新安装包、新镜像和新 `projection/` 准备启动包，经 `input-pair.py` 生成 `REC-INPUT.json` 和 `REC-INPUT.sha256`，用新安装包内的 `rec-local.py --check-pair` 验证。保留原六件包、原投影、原镜像及其配套启动包，回退须成组切换。
-3. 装配后从橙狐完成一次真实领取，再用领到的助手验证手动打开、通知权限和退出。与早期 `65cd6ba2…` KC 配合时只能提供用户卷和电量提醒。该助手检查主目录所在卷，不能预判另一个目标卷能否保存，也不保证提示在所有写入之前出现。
-4. 能提示平板实际工作盘余量还需要同时配套[新桥与 XnuInput](REC-STORAGE-HOST.md)，重新链接并核验 KC。未拿到新鲜有效的 `YudiWorkSpace` 前，不能将访客 Data 剩余容量当作平板余量。
+[镜像脚本](../tools/boot-menu/storage/first/image.sh)只重打已核对的 CPIO。沿用[橙狐原打包流程](../tools/boot-menu/repack-panel.sh)锁定的压缩、镜像头、AVB 测试参数与公开测试键，先验原镜像，再验新镜像，比较 AVB 配置和解包后的完整 CPIO。没有重编橙狐或更改设备的签名策略。此测试镜像不适用于其它机型或正式发布。
+
+[配对脚本](../tools/boot-menu/storage/first/bind.py)用原 launcher 的前缀区分两份本地安装器。`fd25f84d` 使用 `c03b3c03…` 的 `xnu.ko`，`4f7b4bfc` 使用 `0981d9a0…`。选定模块和对应的 `route-host.json` 后，重新生成文件交换和首取回执。仅前一版完成了整套新镜像配对，后一版只核对原输入身份和拒绝混配。
+
+在主仓根目录沿用上节 `REC_FIRST_PAIR`、`REC_FIRST_IMAGE`。还需要同批只读的 Fox16 工具树和编译产物、确认过的私人安装状态、固件及桌面配套。下例明确指定所有输入。没有本机状态时止于测试镜像和新安装器，不借用他人的工作盘配置。`REC_FIRST_FINAL` 应为未占用的新目录。
+
+```sh
+umask 077
+export REC_FIRST_FINAL="$PWD/out/rec-storage-first-image"
+export REC_FIRST_ORIGINAL="$PWD/out/rec-fki-end-1228"
+mkdir "$REC_FIRST_FINAL"
+export TMPDIR="$REC_FIRST_FINAL"
+first=tools/boot-menu/storage/first
+B="$REC_FIRST_FINAL"
+kit="$B/installer"
+bash "$first/image.sh" ../yudi-orangefox/orangefox_16 out/fox-image-1227/candidate/objects \
+  "$REC_FIRST_IMAGE" "$REC_FIRST_PAIR" "$B/image"
+python3 -IB "$first/bind.py" fd25f84d "$REC_FIRST_ORIGINAL/candidate/installer" "$REC_FIRST_PAIR" "$kit"
+S=out/rec-join-1228/local-set
+python3 -IB "$kit/prepare.py" --rec-tune --rec-all-cpus --rec-cache "$kit/rec-memory" \
+  --rec-state private/independent-1227 --firmware "$S/firmware" --output "$B/prepared" \
+  --rec-guest "$S/guest" --rec-inputs "$S/bridge" "$B/image" "$S/pen" "$S/scan" \
+  --rec-wlan out/rec-wifi-return/guest --rec-files --rec-power out/rec-shift-1228/power \
+  --rec-switch "$REC_FIRST_PAIR/projection" \
+  --rec-desktop-wifi out/rec-airfix-1228/native/guest out/rec-desklife-1228/ui
+python3 -IB "$kit/rec/tools/boot-menu/rec-local.py" --check-pair "$B/image" "$B/prepared"
+python3 -IB tests/test_rec_storage_first_image.py -v
+```
+
+以下为本地这套输入的记录，换工作盘绑定后启动标识会变化。`prepared/` 含本机启动配套及设备身份，必须留在本地。不得上传、直接复用到另一台机器或与旧镜像混装。
+
+- 测试镜像 SHA-256 为 `0f284a593340c9e977a556dfb7897b6a2af8224cba4d843fc1c8804b853b6a90`，安装器 `SHA256SUMS` 摘要为 `1d4d50f390241bb7f69cf254c9bf5eef55b8726beda5e87cff081ac30f69349b`。启动标识 `ee622f63c85f22ac` 对应 `YUDI_REC_PAIR_OK`，覆盖 80 个运行文件和 18 项 ramdisk 配对。
+- 与 `fd25f84d` 的 `sha256.installed` 清单对照，变化仅在 `REC-INPUT.json` 和 `REC-INPUT.sha256` 两项。前者更新 `recovery_sha256`、`exchange` 和 `switch`。清单和外层启动器随之重新绑定。模块、访客 KC、显示桥、CPU 启动脚本与内存工具均保持原版本。
+- [三项验收](../tests/test_rec_storage_first_image.py)通过。实际启动包的桌面配置为 8 核，两份原始安装器的模块身份可区分，新镜像配旧启动包会被原配对检查拒绝。证据在 `out/rec-storage-first-image/{build.log,bind.log,kit.log,check.log,tests.log}`。本轮没有上传、刷写或操作工作盘。
+- 旧六件镜像、旧安装器和已验证启动包仍保留。回退时恢复整套配对。全量导出时仍需将投影里的 `files/onboard/{delivery.lock.json,Yudi-Watch.command,WATCH.md}`、更新的验证脚本和 family 配置纳入正式构建，按版本调整首取测试的成员与权限。
+
+## 仍待实机确认
+
+- 装配后从橙狐完成一次真实领取，再用领到的助手验证手动打开、通知权限和退出。与早期 `65cd6ba2…` KC 配合时只能提供用户卷和电量提醒。该助手检查主目录所在卷，不能预判另一个目标卷能否保存，也不保证提示在所有写入之前出现。
+- 能提示平板实际工作盘余量还需要同时配套[新桥与 XnuInput](REC-STORAGE-HOST.md)，重新链接并核验 KC。未拿到新鲜有效的 `YudiWorkSpace` 前，不能将访客 Data 剩余容量当作平板余量。

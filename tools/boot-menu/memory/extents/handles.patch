@@ -1,0 +1,150 @@
+SPDX-License-Identifier: APSL-2.0
+--- a/fki_extents.h
++++ b/fki_extents.h
+@@ -10,9 +10,13 @@
+ #define YUDI_UNIT (64 * YUDI_MIB)
+ #define YUDI_CHUNK (512 * YUDI_MIB)
+ 
++/* Keep the control loop at 64 runs. Only the host's sorted owner table
++ * grows. The guest v1 handoff still accepts at most 63 actual gaps. */
++#define YUDI_EXTRA_CALLS (1024U + 4U + 5U)
++#define YUDI_HANDLE_MAX (YUDI_MAX_RUNS + YUDI_EXTRA_CALLS)
+ struct yudi_gap { fki_u64 base, size; };
+ struct yudi_ram {
+-	struct fki_region runs[YUDI_MAX_RUNS];
++	struct fki_region runs[YUDI_HANDLE_MAX];
+ 	struct yudi_gap holes[YUDI_MAX_RUNS - 1];
+ 	unsigned int nr, gaps;
+ 	fki_u64 owned, span;
+@@ -58,7 +62,7 @@
+ 	    (unsigned long)p.handle == 4 || ((unsigned long)p.handle & 2) ||
+ 	    ((p.pa | p.size) & ((2 * YUDI_MIB) - 1)) ||
+ 	    p.pa >= (1ULL << 48) || p.size > (1ULL << 48) - p.pa ||
+-	    r->nr == YUDI_MAX_RUNS)
++	    r->nr >= YUDI_HANDLE_MAX)
+ 		return -EINVAL;
+ 	while (i < r->nr && r->runs[i].pa < p.pa)
+ 		++i;
+@@ -95,6 +99,8 @@
+ 		fki_u64 end = r->runs[i-1].pa + r->runs[i-1].size;
+ 		if (r->runs[i].pa != end) {
+ 			fki_u64 length = r->runs[i].pa - end;
++			if (r->gaps >= YUDI_MAX_RUNS - 1)
++				return -E2BIG;
+ 			r->holes[r->gaps++] = (struct yudi_gap){ end, length };
+ 			missing += length;
+ 		}
+@@ -106,25 +112,37 @@
+  * REC opt-in only. Called once from the serial XNU loader, before publication.
+  * The scratch copy aliases existing handles. Never free it as a second RAM.
+  */
++/* Both objects live in module storage. Never duplicate the unused capacity
++ * on each group. Before publication only a committed range is authoritative. */
++static void yudi_copy_live(struct yudi_ram *dst, const struct yudi_ram *src)
++{
++	__builtin_memcpy(dst->runs, src->runs, src->nr * sizeof(src->runs[0]));
++	__builtin_memcpy(dst->holes, src->holes, src->gaps * sizeof(src->holes[0]));
++	dst->nr = src->nr;
++	dst->gaps = src->gaps;
++	dst->owned = src->owned;
++	dst->span = src->span;
++}
++
+ static void yudi_ram_tail(struct yudi_ram *r, fki_u64 boot, fki_u64 goal,
+ 			  fki_u64 reserve)
+ {
+ 	static struct yudi_ram trial; /* too large for the kernel stack */
+-	struct fki_region pending[8], low[4];
++	static struct fki_region pending[32], low[4];
+ 	fki_u64 start = r->owned, chunk = YUDI_UNIT / 2;
+ 	unsigned int n = 0, skipped = 0, calls = 0, oom = 0;
+-	unsigned int initial = r->nr, split[3] = { 0 };
++	unsigned int initial = r->nr, split[5] = { 0 };
+ 	const char *stop = "goal";
+ 
+ 	while (r->owned < goal) {
+ 		fki_u64 left = YUDI_UNIT;
+-		trial = *r;
++		yudi_copy_live(&trial, r);
+ 		trial.span = 0;
+ 		trial.gaps = 0;
+ 		while (left) {
+ 			struct fki_region p = { 0 };
+ 			int rc;
+-			if (left / chunk > YUDI_MAX_RUNS - trial.nr) {
++			if (left / chunk > YUDI_HANDLE_MAX - trial.nr) {
+ 				stop = "slots";
+ 				goto done;
+ 			}
+@@ -132,9 +150,9 @@
+ 				stop = "guard";
+ 				goto done;
+ 			}
+-			/* At most 64 new slots, four low addresses and three misses.
++			/* Bound Linux first-fit walks even with spare owner slots.
+ 			 * Never retry an immediately released first-fit address. */
+-			if (calls >= YUDI_MAX_RUNS + 7) {
++			if (left / chunk > YUDI_EXTRA_CALLS - calls) {
+ 				stop = "limit";
+ 				goto done;
+ 			}
+@@ -142,8 +160,8 @@
+ 			rc = fki_contig_alloc(chunk, &p);
+ 			if (rc == -ENOMEM) {
+ 				++oom;
+-				if (chunk == YUDI_UNIT / 8) {
+-					stop = "oom8";
++				if (chunk == YUDI_UNIT / 32) {
++					stop = "oom2";
+ 					goto done;
+ 				}
+ 				chunk >>= 1;
+@@ -151,6 +169,11 @@
+ 			}
+ 			if (rc) {
+ 				stop = "error";
++				goto done;
++			}
++			if (n >= 32) {
++				fki_contig_free(&p);
++				stop = "invalid";
+ 				goto done;
+ 			}
+ 			pending[n++] = p;
+@@ -177,15 +200,18 @@
+ 			}
+ 			left -= chunk;
+ 		}
+-		if (trial.owned != r->owned + YUDI_UNIT || trial.owned > goal ||
+-		    yudi_ram_finish(&trial, boot)) {
+-			stop = "layout";
++		/* A single rejected group cannot corrupt the last valid layout.
++		 * Only inspect gaps after all candidates have been sorted. */
++		int final_rc = yudi_ram_finish(&trial, boot);
++		if (trial.owned != r->owned + YUDI_UNIT || trial.owned > goal || final_rc) {
++			stop = final_rc == -E2BIG ? "holes" : "layout";
+ 			break;
+ 		}
+-		*r = trial;
++		yudi_copy_live(r, &trial);
+ 		while (n) {
+ 			fki_u64 size = pending[--n].size;
+-			++split[size == YUDI_UNIT / 2 ? 0 : size == YUDI_UNIT / 4 ? 1 : 2];
++			++split[size == 32 * YUDI_MIB ? 0 : size == 16 * YUDI_MIB ? 1 :
++				size == 8 * YUDI_MIB ? 2 : size == 4 * YUDI_MIB ? 3 : 4];
+ 		}
+ 	}
+ done:
+@@ -193,10 +219,10 @@
+ 		fki_contig_free(&pending[i - 1]);
+ 	for (unsigned int i = skipped; i; --i)
+ 		fki_contig_free(&low[i - 1]);
+-	pr_info("YUDI_FKI_TAIL1 stop=%s base_mib=%llu base_nr=%u final_mib=%llu nr=%u calls=%u oom=%u low=%u partial=%u n32=%u n16=%u n8=%u\n",
++	pr_info("YUDI_FKI_EXTENTS1 stop=%s base_mib=%llu base_nr=%u final_mib=%llu nr=%u calls=%u oom=%u low=%u partial=%u n32=%u n16=%u n8=%u n4=%u n2=%u gaps=%u\n",
+ 		stop, (unsigned long long)(start >> 20), initial,
+ 		(unsigned long long)(r->owned >> 20), r->nr, calls, oom, skipped, n,
+-		split[0], split[1], split[2]);
++		split[0], split[1], split[2], split[3], split[4], r->gaps);
+ }
+ 
+ /* The caller supplies an explicit lower bound and host reserve, both in

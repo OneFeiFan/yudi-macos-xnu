@@ -132,3 +132,39 @@ nice -n 15 python3 -B tests/test_fox_wifi_queue_logger.py \
 | `guest/logger.json` | `9ec1eeeaec7f28472a97c249d3ba6e8d96e566c99b754f2f554afe6bd5cb6d9c` |
 
 此件为独立的 `rec-queue-logger-v1`，没有更改默认包和设备。后续实机核对加载身份后，使用 `YudiWifi: CoreCapture log unavailable before parent start`、`controller start failed logger=… stopped=…` 和 `parent started, station setup failed` 区分创建失败、父级失败和站点失败。日志位只能证明是否已观测本实例的全局流，无法替代成功注册。继续核对真实控制器、站点、BSD 和菜单，不主动联网。
+
+## 已开启的无线站点再次收到开启请求
+
+在 26B123 的 `SET_POWER` 回退路径上，系统会传递 24 字节的请求，调用控制器第 418 槽。只有成功后，系统才会通过第 366 槽发送事件 1。同版 AppleBCMWLANCore 在状态已经相同时允许直接返回。原候选连这种请求也一律拒绝。`assoc/audit.py` 在实际配套的系统类和新 KC 上核对这条分支，无法证明系统已在实机上选择该分支。
+
+`assoc/already-on.inc` 只接受本站点、活动控制器、版本 1、单无线设备、请求值 1 且同一身份的实时 R2 回报已开启。它不写电源，不重复发事件。关闭、从关闭切到开启、繁忙、站点不匹配、会话或 MAC 变化都会被拒绝。此改动不会赋予联网权限，也没有消除对队列、登记、去抖计时器和实际扫描的实机验证需求。
+
+沿用前文 `x` 和 `args` 定义，并保留上轮 `out/rec-wifi-next/guest` 与 `out/rec-wifi-logger/guest`。下列命令只在新的输出目录操作。
+
+```bash
+a="$x/assoc"
+u=$(mktemp -d out/rec-wifi-assoc.XXXXXX)
+prior=out/rec-fki-end-1228/candidate
+ui=out/rec-desklife-1228/ui
+nice -n 15 c++ -std=c++17 -Itools/boot-menu/wifi -Wall -Wextra -Werror -O1 \
+    -fno-sanitize-recover=all -fsanitize=address,undefined -no-pie \
+    tests/test_fox_wifi_queue_on.cpp -o "$u/replay"
+"$u/replay"
+nice -n 12 python3 -B "$a/link.py" "${args[@]}" "$u/guest"
+python3 -B "$a/check.py" "$u/guest" "$ui"
+nice -n 15 python3 -B "$a/overlay.py" "$prior/installer" \
+    out/rec-airfix-1228/native/projection "$u/guest" "$ui" "$u/overlay"
+nice -n 15 python3 -B tests/test_fox_wifi_queue_on_pair.py "$prior/installer" \
+    "$prior/prepared/kit-fd25f84d143927dd.tar.gz" "$u/guest" "$ui" "$u/overlay"
+```
+
+相对 `eca56d92`，只有 `controller-probe.o` 改变。`out/rec-wifi-assoc/` 保存 `link.log`、`replay.log`、`check.json`、`overlay/proof.json` 与 `binding.log`。两份配套回执都能通过实际校验函数，11 组错误组合或缺失字段均被拒绝。旧回执来自 fd25f84d 运行包，模拟的新回执仅在内存替换 `kc_sha256`、`desktop` 和 `switch`。本步未重新封装运行包。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| `guest/kc.bin` | `2da6c60fa8a5845152a3bf51e5d73bc26f2cb31f8d3f6054703dbde9d6fb090c` |
+| `guest/on.json` | `080cba4143e2b815d003743dbcc0de9507cbd2d01b2324f819d78cdabd68c1ed` |
+| 新启动脚本 | `0c3ee6a053b18b8fd596174f0a20e4f6020c3b017d517a7871177e9a33868944` |
+| `overlay/projection/switch.json` | `a2628fd7ad7a8e515d96e2e02e4276923223f29eb91922d2d7358d5f16bcc47d` |
+
+`overlay.py` 只对已锁定的这组安装器输入生成可选增量。集成时在副本叠加 `overlay/updates/` 下的五个文件，更新 `power-wake/pair.py` 与 `wifi/switch/menu/release.py`，补入 `wifi/queue/assoc/` 下的 `check.py`、`on.lock.json`、`menu.lock.json`。前三套菜单配置、站点、桌面助手及交换包不变。新菜单 `two-open-on-v1` 需要新启动脚本，仍须重新封包、生成清单、重打带相应脚本的 recovery 并做成套校验。不要直接替换现役 KC。现阶段未部署，也未证实原生菜单能启动、搜索或联网。

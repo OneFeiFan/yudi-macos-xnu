@@ -19,6 +19,7 @@ sha = PREP['sha']
 # Match the reproducible diagnostic, never adopt an arbitrary module by rehashing it.
 RECEIPT = '942df35383327fb82038917af26baa5ed89a3c01d304009ac40a19b45ee41c47'
 TAIL_RECEIPT = 'ee1ffd3e310ef75f32205ea1d24b34e3852acd4b86095da8f75ab5ea3336ad10'
+EXTENTS_RECEIPT = '4c8641c9986f93716b2cafcd1805542f1e4af5dc999890d88f6ffade3030ed1f'
 WRITER = 'rec-wlan/xnu.ko'
 ROUTE = 'rec-wlan/route-host.json'
 EXCHANGE = 'rec-files/files.json'
@@ -37,14 +38,22 @@ def check(kit):
     FIRST['verify'](kit)
 
 
-def project(kit, diag, dest, *, tail=False):
+def project(kit, diag, dest, *, tail=False, extents=False):
+    need(not (tail and extents), 'select only one projection')
     need(not dest.exists() and not dest.is_symlink(), 'destination already exists')
     need(kit not in dest.parents and diag not in dest.parents, 'nested output')
     check(kit)
     proof = diag / 'receipt.json'
-    need(sha(proof) == (TAIL_RECEIPT if tail else RECEIPT), 'unexpected diagnostic record')
+    expected = EXTENTS_RECEIPT if extents else TAIL_RECEIPT if tail else RECEIPT
+    need(sha(proof) == expected, 'unexpected diagnostic record')
     data = json.loads(proof.read_bytes())
-    if tail:
+    if extents:
+        table = data['extents']
+        need(data['parent'] == TAIL_RECEIPT and table['candidate'] == data['projected_header']
+             and table['patch'] == sha(HERE/'extents/handles.patch')
+             and table['generator'] == sha(HERE/'extents/project.py')
+             and data['extent_builder'] == sha(HERE/'extents/build.py'), 'wrong extent inputs')
+    if tail or extents:
         need(data['control'] == RECEIPT and data['tail'] == sha(HERE/'tail.h')
              and data['tail_builder'] == sha(HERE/'tail-build.py'), 'wrong fallback sources')
     blob = diag / 'xnu-diagnostic.ko'
@@ -83,7 +92,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('installer', 'diagnostic', 'output'):
         parser.add_argument(name, type=Path)
-    parser.add_argument('--tail', action='store_true', help='select reviewed fallback instead')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--extents', action='store_true', help='allow the larger owner table')
+    group.add_argument('--tail', action='store_true', help='select reviewed fallback instead')
     args = parser.parse_args()
     project(args.installer.resolve(strict=True), args.diagnostic.resolve(strict=True),
-            args.output.absolute(), tail=args.tail)
+            args.output.absolute(), tail=args.tail, extents=args.extents)

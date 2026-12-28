@@ -43,6 +43,11 @@ on:
       - 'tests/test_rec_mem_account.py'
       - 'tests/test_rec_idle_memory.py'
       - 'tests/test_rec_fki_*.py'
+      - 'tests/test_rec_extents*.py'
+      - 'tests/test_fki_extents.py'
+      - 'tests/fki_extents.c'
+      - 'tests/test_rec_memory_window.py'
+      - 'tests/test_fox_wifi_queue_on.cpp'
       - 'tests/test_rec_storage_first_pair.py'
       - 'tests/test_fox_wifi_queue_logger.cpp'
       - 'tests/test_rec_guest_space.py'
@@ -213,6 +218,13 @@ jobs:
           python3 -IB tests/test_rec_fki_trace.py -v
           python3 -IB tests/test_rec_fki_end.py -v
           python3 -IB tests/test_rec_fki_tail.py -v
+          python3 -IB tests/test_rec_memory_window.py -v
+          python3 -IB tests/test_rec_extents.py -v
+          python3 -IB tests/test_rec_extents_read.py -v
+          c++ -std=c++17 -O1 -Wall -Wextra -Werror -Itools/boot-menu/wifi \
+            -fno-sanitize-recover=all -fsanitize=address,undefined -no-pie \
+            tests/test_fox_wifi_queue_on.cpp -o "$RUNNER_TEMP/rec-wifi-on"
+          "$RUNNER_TEMP/rec-wifi-on"
           python3 -IB tests/test_rec_storage_first_pair.py -v
           c++ -std=c++17 -O1 -Wall -Wextra -Werror -Itools/boot-menu/wifi/queue \
             -fno-sanitize-recover=all -fsanitize=address,undefined -no-pie \
