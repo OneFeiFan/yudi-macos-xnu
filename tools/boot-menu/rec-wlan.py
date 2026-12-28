@@ -26,7 +26,7 @@ APPROVE = WIFI/'approve'
 
 def inputs():
     return {n:sha(WIFI/n) for n in ('scan-abi.h','leave-slot.h','leave.patch','leave-radio.inc',
-                                     'leave-producer.inc','leave-stage.py','leave-pair.py',
+                                     'leave-producer.inc','leave-stage.py','leave-pair.py','after-disk.patch',
                                      'xnu-net-route.patch','route-guest.lock.json')}
 
 
@@ -35,7 +35,7 @@ def module_record(path, host):
 
 
 def projector(tmp):
-    # Only the departure patch changes the host. Newer overlays affect the guest alone.
+    # Apply the boot ordering change only to the host module, after the leave overlay.
     folder = runpy.run_path(str(WIFI/'leave-stage.py'))['stage'](tmp/'overlay')
     code = runpy.run_path(str(WIFI/'leave-pair.py'))
     work = tmp/'work'

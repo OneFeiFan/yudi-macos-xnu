@@ -1,0 +1,39 @@
+--- a/scan-host.h
++++ b/scan-host.h
+@@ -10,4 +10,19 @@
+ static unsigned int yw_busy;
+ static bool yw_registered;
++// Matching the controller on IOResources can wait for the very IOBSD
++// publication that is still matching this driver. Reuse the RX worker
++// retry until XnuDisk services a real block read, not its 8-byte GPT probes.
++// Older collection projections did not verify the complete arm64e
++// family contract. Keep their data path on XnuEthernet. Only paired
++// launchers with a validated controller ABI may request station matching.
++static bool rec_wifi_native;
++module_param(rec_wifi_native, bool, 0400);
++static bool yw_media_ready;
++
++static inline void yw_media_read(unsigned long long write, long long result)
++{
++    if (!write && result >= 512 && !READ_ONCE(yw_media_ready))
++        WRITE_ONCE(yw_media_ready, true);
++}
+ 
+ static bool yw_enter(void)
+@@ -43,5 +58,7 @@
+         r->radio.abi = YW_STATION_ABI;
+         r->radio.status = YW_BUSY;
+-        if (yw_enter()) {
++        if (!rec_wifi_native)
++            r->radio.status = YW_STALE;
++        else if (READ_ONCE(yw_media_ready) && yw_enter()) {
+             yw_station_readback(&yw_air, r, fki_counter());
+             yw_leave();
+--- a/xnu_main.c
++++ b/xnu_main.c
+@@ -620,4 +620,5 @@
+ 		if (q) q->result = dk_file ? fki_file_rw(dk_file, (int)q->write, q->buf, (unsigned long)q->len, q->off) : -6;
+ 		if (q && q->result > 0) acct_disk_slot[this_slot()] += (unsigned long)q->result;
++		if (q) yw_media_read(q->write, q->result);
+ 		return 0;
+ 	}

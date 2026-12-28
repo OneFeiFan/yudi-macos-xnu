@@ -35,24 +35,24 @@ def task(root, step, pid, name, parent, cpu, allowed, command="", tid=None):
     put(root, f"{path}/schedstat", f"{12345678900 + step*5100} {33000 + step*1200} {8 + step}")
 
 
-def tree(root, step):
+def tree(root, step, first=4):
     put(root, "proc/sys/kernel/random/boot_id", BOOT)
     put(root, "proc/sys/kernel/sched_schedstats", 1)
     put(root, "proc/uptime", f"{20+step}.05 120.5")
     put(root, "sys/devices/system/cpu/online", "0-7")
     put(root, "sys/module/firmware_class/parameters/path", KIT + "/firmware")
-    for key, value in dict(cpus=4, cpu_first=4, park_secondaries=0, disk="/data/test.img").items():
+    for key, value in dict(cpus=8-first, cpu_first=first, park_secondaries=0, disk="/data/test.img").items():
         put(root, f"sys/module/xnu/parameters/{key}", value)
     put(root, BASE+".boot-id", BOOT)
     for role, pid, name in (("insmod", 30, "modules/xnu.ko"), ("host", 40, "bin/xm2v-hostcall"),
                             ("bridge", 50, "bin/display-bridge")):
         put(root, BASE+f".{role}.pid", pid)
         put(root, BASE+f".{role}.starttime", pid+100)
-        task(root, step, pid, "test ) worker", 1, 4, "4" if role == "insmod" else "0-7",
+        task(root, step, pid, "test ) worker", 1, first, str(first) if role == "insmod" else "0-7",
              f"loader\0{KIT}/{name}")
     put(root, f"{LIVE}/native.pid", 60)
     task(root, step, 60, "yudi-native-dis", 1, 2, "0-3", f"/system/bin/yudi-native-display\0/{LIVE}/display.sock")
-    for cpu in [5, 6, 7]:
+    for cpu in range(first+1, 8):
         task(root, step, 30+cpu, "xnu-cpu", 2, cpu, str(cpu))
     task(root, step, 70, "ld-linux", 40, 1+step, "0-2,4-7",
          f"ld-linux\0{KIT}/bin/xm2v-hostcall\0--renderer\0" + "40")
@@ -85,7 +85,7 @@ class RecoveryCpu(unittest.TestCase):
                         text=True, capture_output=True, timeout=8, env=env)
         self.assertEqual(result.returncode, 0 if success else 2, result.stdout + result.stderr)
         if not success:
-            self.assertNotIn("binding=4,5,6,7", result.stdout)
+            self.assertNotRegex(result.stdout, r"binding=[0-9]")
         return result.stdout + result.stderr
 
     def test_cpu_and_workers(self):
@@ -95,6 +95,33 @@ class RecoveryCpu(unittest.TestCase):
         self.assertIn("last_cpu=1->2 ticks=4 run_ns=5100 wait_ns=1200 slices=1", output)
         self.assertIn("role=renderer pid=70 tid=71 main=0", output)
         self.assertNotIn("pid=72", output)
+
+    def test_all_cpus(self):
+        tree(self.a, 0, first=0)
+        tree(self.b, 1, first=0)
+        out = self.run_tool()
+        self.assertIn("binding=0,1,2,3,4,5,6,7 renderers=1", out)
+        self.assertIn("fixed=11->11 progressed=8", out)
+        self.assertIn("allowed=0-3->0-3 overlap=yes", out)
+        self.assertIn("progressed=8", self.run_tool(busy=True))
+
+    def test_all_cpus_cannot_count_a_missing_or_swapped_thread(self):
+        tree(self.a, 0, first=0)
+        tree(self.b, 1, first=0)
+        task(self.b, 1, 32, "xnu-cpu", 2, 3, "3")
+        task(self.b, 1, 33, "xnu-cpu", 2, 2, "2")
+        self.run_tool(False)
+        tree(self.b, 1, first=0)
+        (self.b / "proc/32/task/32/stat").unlink()
+        self.run_tool(False)
+
+    def test_all_cpus_parked_or_zero_run(self):
+        tree(self.a, 0, first=0)
+        tree(self.b, 1, first=0)
+        task(self.b, 0, 31, "xnu-cpu", 2, 1, "1")
+        self.assertIn("progressed=7", self.run_tool())
+        put(self.b, "sys/module/xnu/parameters/park_secondaries", 1)
+        self.run_tool(False)
 
     def test_busybox(self):
         self.assertIn("binding=4,5,6,7", self.run_tool(busy=True))

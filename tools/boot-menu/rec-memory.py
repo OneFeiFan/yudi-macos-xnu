@@ -46,7 +46,84 @@ def kc_span(kc):
     return lo % (2 * M), hi - lo
 
 
-def boot_size(archive):
+# Only the desktop may use the eight-core topology. Keep "-s" installs and
+# restores on the verified four big cores even in the new release.
+FOUR = 'cpus=4 cpu_first=4 "$@" image=kc.bin'
+ALL = 'cpus="$rec_cpus" cpu_first="$rec_first" park_secondaries=0 "$@" image=kc.bin'
+CPU_SELECT = """rec_cpus=4
+rec_first=4
+if [ -z "$single" ]; then
+    rec_cpus=8
+    rec_first=0
+fi
+echo "FKI_REC_CPU cpus=$rec_cpus cpu_first=$rec_first"
+"""
+
+
+def stage_account(root, build, source, sha):
+    """Bind only the one-shot local build paired with this installer and ELF."""
+    receipt = build / "memory.json"
+    tool = build / "yudi-rec-mem"
+    if any(p.is_symlink() or not p.is_file() for p in (tool, receipt)):
+        raise ValueError("Missing regular REC memory files")
+    if not 0 < receipt.stat().st_size < 4096 or not 0 < tool.stat().st_size <= 2*M:
+        raise ValueError("Unexpected REC memory build sizes")
+    names = ("tools/boot-menu/memory/build.sh", "tools/boot-menu/memory/account.c")
+    elf = tool.read_bytes()
+    target = root / "bin/yudi-rec-mem"
+    expected = dict(schema="rec-memory-account-v1", sha256=sha(tool),
+                    renderer_sha256=sha(root / "lib/libxnu_m2v.so"),
+                    inputs={name: sha(source / name) for name in names})
+    pinned = one(r'^#define RENDERER "([a-f0-9]{64})"$', (source / names[1]).read_text())
+    if (pinned != expected["renderer_sha256"] or json.loads(receipt.read_bytes()) != expected or
+            elf[:6] != b"\x7fELF\x02\x01" or elf[16:20] != bytes.fromhex("0200b700") or
+            b"YUDI_REC_MEM_ACCOUNT_V1" not in elf or b"REC_MEM1 stage=" not in elf):
+        raise ValueError("Unpaired REC memory build")
+    with target.open("xb") as f:
+        f.write(elf)
+    target.chmod(0o700)
+    return expected["sha256"]
+
+
+def account_hooks(start, probe):
+    """The only trim runs after validation and locking, before hostcall."""
+    def attach(body, anchor, line):
+        if body.count(anchor + "\n") != 1:
+            raise ValueError("Unexpected REC memory hook: " + anchor)
+        return body.replace(anchor + "\n", anchor + "\n" + line + "\n")
+
+    for anchor, stage in (("require 'session start file already exists' test ! -e \"$base.start\"", "launch"),
+                          ("stage=trace", "wifi"), ("stage=insmod", "host"),
+                          ("record event=launcher_ready", "owned")):
+        flag = " --release-tail" if stage == "launch" else ""
+        start = attach(start, anchor, 'if [ "$recovery" = 1 ]; then\n'
+                       f'    "$here/bin/yudi-rec-mem" {stage} "$here"{flag} >> "$base.memory.log" || :\nfi')
+    for anchor, stage in (("phase=memory", "budget"), ("phase=insmod", "prepared")):
+        probe = attach(probe, anchor,
+                       'if [ -z "$single" ] && [ "$check_host$check_memory" = 00 ]; then\n'
+                       f'    "$here/bin/yudi-rec-mem" {stage} "$here" || :\nfi')
+    return start, probe
+
+
+def all_cpu_probe(root, probe):
+    module = (root / "modules/xnu.ko").read_bytes()
+    if not all(b"parmtype=" + k + b":int\0" in module
+               for k in (b"cpus", b"cpu_first", b"park_secondaries")):
+        raise ValueError("Missing CPU parameters on REC module")
+    if (probe.count(FOUR) != 1 or probe.count("phase=insmod\n") != 1 or
+            re.search(r"\b(?:park_secondaries|cpumask|rec_cpus|rec_first)=", probe) or
+            len(re.findall(r"\b(?:cpus|cpu_first)=", probe)) != 2):
+        raise ValueError("Unexpected REC CPU selection")
+    return probe.replace(FOUR, ALL).replace("phase=insmod\n", "phase=insmod\n" + CPU_SELECT)
+
+
+def normalize_budget(text):
+    # Older four-core kits named that mapping in one diagnostic only.
+    return text.replace("FKI needs online CPUs 0-7 for cpu_first=4 cpus=4 (mask=",
+                        "FKI needs online CPUs 0-7 (mask=")
+
+
+def boot_profile(archive):
     # Read metadata directly. No archive path is written or executed.
     names = {"boot-probe.sh", "firmware/kc.bin", "firmware/trustcache.bin", "GRAPHICS"}
     seen = set()
@@ -68,14 +145,24 @@ def boot_size(archive):
             else:
                 probe = tar.extractfile(item).read(M).decode()
                 insmod = one(r"^exec insmod .*", probe.replace("\\\n", " "))
-                if (item.size > M or BUDGET.read_text() not in probe or
+                if (item.size > M or BUDGET.read_text() not in normalize_budget(probe) or
                         any(x not in insmod.split() for x in
                             ("mode=3", "image=kc.bin", "trustcache=trustcache.bin", "fb_direct=1")) or
                         re.search(r"\b(?:ramdisk|fb_width|fb_height)=", probe)):
                     raise ValueError("Unexpected budget or boot profile")
     if seen != names:
         raise ValueError(f"Incomplete kit: {sorted(names - seen)}")
-    return boot_bytes(offset, image, tc)
+    if FOUR in insmod and CPU_SELECT not in probe:
+        cpus = 4
+    elif ALL in insmod and probe.count(CPU_SELECT) == 1 and FOUR not in insmod:
+        cpus = 8
+    else:
+        raise ValueError("Unrecognized REC CPU profile")
+    return boot_bytes(offset, image, tc), cpus
+
+
+def boot_size(archive):
+    return boot_profile(archive)[0]
 
 
 def boot_bytes(offset, image, tc):
@@ -150,6 +237,10 @@ def account(log, boot, propose=False, budget_only=False, margin=UNIT):
                   boot_cushion_mib=CHUNK-boot/M, launcher_adjustment_mib=room-CHUNK-current,
                   loader_rounding_mib=current+boot/M-goal, request_mib=current,
                   goal_mib=goal)
+    if "FKI_REC_CPU " in log:
+        if one(r"^FKI_REC_CPU cpus=(\d+) cpu_first=(\d+)$", log) != ("8", "0") or "FKI_REC " not in log:
+            raise ValueError("Inconsistent REC desktop CPU request")
+        result["requested_cpus"] = 8
     if budget_only:
         launch = int(one(r"^BOOT_INSMOD [^\n]*\bram_mb=(\d+)\b", log))
         if launch != current or re.search(r"xnu: FKI (?:runs|owned) ", log):
@@ -177,7 +268,7 @@ def guest_receipt(result, log):
     tag, size = one(r"darwin console: ([A-Za-z0-9]+)_RAM_BYTES (\d+)$", log)
     cpu_tag, cpus = one(r"darwin console: ([A-Za-z0-9]+)_CPU (\d+)$", log)
     size = int(size)
-    if (cpu_tag != tag or cpus != "4" or size % (UNIT*M) or size < 3072*M + result["bootstrap_bytes"]
+    if (cpu_tag != tag or cpus != str(result.get("requested_cpus", 4)) or size % (UNIT*M) or size < 3072*M + result["bootstrap_bytes"]
             or size > result["goal_mib"]*M or result["owned_mib"] not in (None, size//M)):
         raise ValueError("Inconsistent guest receipt")
     result.update(guest_mib=size//M, guest_cpus=int(cpus),
@@ -198,7 +289,10 @@ def main():
         p.error("--margin-mib requires --propose")
     try:
         margin = UNIT if args.margin_mib is None else args.margin_mib
-        report = account(args.log.read_text(), boot_size(args.kit), args.propose, args.budget_only, margin)
+        boot, cpus = boot_profile(args.kit)
+        report = account(args.log.read_text(), boot, args.propose, args.budget_only, margin)
+        if report.get("requested_cpus", 4) != cpus:
+            raise ValueError("CPU request does not match the paired kit")
         if args.guest:
             guest_receipt(report, args.guest.read_text())
         print(json.dumps(report, indent=2))

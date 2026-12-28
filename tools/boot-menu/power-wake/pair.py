@@ -48,11 +48,15 @@ def rescan_lock():
     return json.loads((MENU/'wifi/desktop/rescan.lock.json').read_text())
 
 
+def family_lock():
+    return json.loads((MENU/'wifi/desktop/family.lock.json').read_text())
+
+
 def desktop_lock(kc=None):
     default = json.loads((MENU/'wifi/desktop/paired.lock.json').read_text())
     if kc is None or kc == default['kc_sha256']:
         return default
-    patch = rescan_lock()
+    patch = family_lock() if kc==family_lock()['kc_sha256'] else rescan_lock()
     need(set(patch)=={'schema','receipt_sha256','kc_sha256'} and patch['kc_sha256']==kc,
          'unrecognized desktop KC')
     return dict(default, **patch)
@@ -63,6 +67,20 @@ def desktop_pair(folder, app):
     base = locked()
     need(folder.is_dir() and not folder.is_symlink(), 'missing desktop pair')
     names = {p.name for p in folder.iterdir()}
+    if names == {'kc.bin','family.json'}:
+        lock = desktop_lock(family_lock()['kc_sha256'])
+        need(sha(folder/'family.json')==lock['receipt_sha256'] and
+             sha(folder/'kc.bin')==lock['kc_sha256'], 'unpaired family guest')
+        r = json.loads((folder/'family.json').read_bytes())
+        need(r['schema']=='rec-family-v1' and r['deployed'] is False and
+             r['pinned']==desktop_client(app) and r['kc']==lock['kc_sha256'] and
+             r['control']==rescan_lock()['kc_sha256'] and
+             r['pinned']['parent_kc']==lock['parent_kc']==base['kc_sha256'] and
+             r['unchanged_input']==base['power_object'] and r['station']==r['objects']['station-probe.o'] and
+             r['abi']=={cls:dict(slots=count,mismatches=[]) for cls,count in
+                        [('IO80211Controller',471),('IO80211InfraProtocol',684)]} and
+             sha(MENU/'wifi/desktop/decision.h')==lock['decision'], 'incompatible family guest')
+        return lock
     if names == {'switch.kc', 'switch.json'}:
         # Consume the exact independently linked guest build. No renaming it
         # into a v1 desktop pair, accepting arbitrary probe receipts or relinking.
@@ -115,7 +133,7 @@ def binding(receipt, hashes):
              'wrong foreground wireless receipt')
         active = desk['kc_sha256']
     else:
-        need(not {desktop_lock()['kc_sha256'], rescan_lock()['kc_sha256']}.intersection(
+        need(not {desktop_lock()['kc_sha256'], rescan_lock()['kc_sha256'], family_lock()['kc_sha256']}.intersection(
                  (receipt.get('kc_sha256'), hashes.get(KC))),
              'foreground wireless receipt missing')
     if 'power' not in receipt:

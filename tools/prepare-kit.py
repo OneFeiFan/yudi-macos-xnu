@@ -344,6 +344,12 @@ def prepare(args):
         wlan = getattr(args,'rec_wlan',None)
         files_enabled = getattr(args,'rec_files',False)
         rec_tune = getattr(args, 'rec_tune', False)
+        rec_all_cpus = getattr(args, 'rec_all_cpus', False)
+        rec_cache = getattr(args, 'rec_cache', None)
+        if rec_cache and not rec_tune:
+            raise ValueError('--rec-cache requires --rec-tune')
+        if rec_all_cpus and not rec_tune:
+            raise ValueError('--rec-all-cpus requires --rec-tune')
         if rec_tune and (not inputs or not rec_guest or args.check or args.core_only):
             raise ValueError('--rec-tune requires a full paired recovery build')
         power = getattr(args,'rec_power',None)
@@ -518,6 +524,11 @@ def prepare(args):
                 sha(args.rec_scan_pair[1] / 'xnu.ko'))
         if rec_tune:
             manifest['rec_tune'] = True
+            if rec_all_cpus:
+                manifest['rec_all_cpus'] = True
+            if rec_cache:
+                stage_memory = runpy.run_path(str(pair_base/'boot-menu/rec-memory.py'))['stage_account']
+                manifest['rec_account_sha256'] = stage_memory(runtime, rec_cache, pair_base.parent, sha)
         report = Path(temp) / 'manifest.json'
         report.write_text(json.dumps(manifest, indent=2))
         subprocess.run([sys.executable, '-B', base / 'device-launch/bind-candidate.py', runtime, report,
@@ -562,7 +573,11 @@ if __name__ == '__main__':
     p.add_argument('--rec-guest', type=Path, metavar='KC_DIR',
                    help='Use the embedded independent-boot radio with a matching local diagnostic KC')
     p.add_argument('--rec-tune', action='store_true',
-                   help='Use measured boot size and cooperative scheduling for the paired four-vCPU REC desktop')
+                   help='Use measured boot size and cooperative scheduling for the paired REC desktop')
+    p.add_argument('--rec-all-cpus', action='store_true',
+                   help='Opt in to eight shared vCPUs on the tuned REC desktop only')
+    p.add_argument('--rec-cache', type=Path, metavar='BUILD',
+                   help='Measure startup and advise release of verified B13 debug pages once per REC launch')
     p.add_argument('--rec-files', action='store_true',
                    help='Bind a single-file recovery to the optional WLAN experiment')
     p.add_argument('--rec-switch',type=Path,metavar='DIR',

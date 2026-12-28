@@ -146,7 +146,31 @@ def bind(root, inputs, disk_inode, disk_bytes, *, disk, root_uuid, boot_uuid,
     split = check_memory_profile(profile, direct, root / 'modules/xnu.ko', firmware / 'kc.bin',
                                  dma=root / 'modules/yudi_dma16.ko',
                                  renderer=root / 'lib/libxnu_m2v.so' if direct else None)
+    # The family receipt is the only reviewed native station contract. Older
+    # projections retain the host radio and ordinary Ethernet transport.
+    if (root / 'WIFI-ONCE').is_file() and (root / 'REC-INPUT.json').is_file():
+        pin = templates.parent/'boot-menu/wifi/desktop/family.lock.json'
+        if not pin.is_file():
+            pin = templates.parent/'rec/tools/boot-menu/wifi/desktop/family.lock.json'
+        desktop = json.loads((root/'REC-INPUT.json').read_text()).get('desktop', {})
+        if desktop.get('schema') == 'desktop-family-v1':
+            lock = json.loads(pin.read_text())
+            flags = 'set -- "$@" rec_wifi=1'
+            if (not direct or required['firmware/kc.bin'] != lock['kc_sha256']
+                    or not all(desktop.get(k)==v for k,v in lock.items())
+                    or probe.count(flags) != 1):
+                raise ValueError('Unpaired native station')
+            probe = probe.replace(flags, flags + ' rec_wifi_native=1')
     tune = inputs.get('rec_tune', False)
+    all_cpus = inputs.get('rec_all_cpus', False)
+    if type(all_cpus) is not bool or (all_cpus and not tune):
+        raise ValueError('All CPUs require a tuned REC build')
+    account = inputs.get('rec_account_sha256')
+    meter = root / 'bin/yudi-rec-mem'
+    if account is not None or meter.exists():
+        if not tune or not meter.is_file() or digest(meter) != account:
+            raise ValueError('Unpaired REC memory helper')
+    main = (templates / 'start.sh').read_text()
     adjustment = ''
     if tune:
         if (tune is not True or not direct or not split or profile != 'fki-loans-v1' or
@@ -156,7 +180,12 @@ def bind(root, inputs, disk_inode, disk_bytes, *, disk, root_uuid, boot_uuid,
         helper = templates.parent / 'boot-menu/rec-memory.py'
         if not helper.is_file():
             helper = templates.parent / 'rec/tools/boot-menu/rec-memory.py'
-        adjustment = runpy.run_path(str(helper))['desktop_adjustment'](root, probe)
+        rec = runpy.run_path(str(helper))
+        adjustment = rec['desktop_adjustment'](root, probe)
+        if all_cpus:
+            probe = rec['all_cpu_probe'](root, probe)
+        if account:
+            main, probe = rec['account_hooks'](main, probe)
     fields = {
         'MEMORY_PLAN': memory_plan(templates, split, profile == 'fki-loans-v1', adjustment),
         'WORK_DISK': disk, 'DISK_ID': f'{disk_inode} {disk_bytes}',
@@ -192,7 +221,8 @@ def bind(root, inputs, disk_inode, disk_bytes, *, disk, root_uuid, boot_uuid,
     # The pinned early host archive included a network helper tied to a
     # different tablet disk. Do not ship or run it in a bound installation.
     (root / 'start-network.sh').unlink(missing_ok=True)
-    for file in ['start.sh', 'host-runtime.sh', 'bridge-runtime.sh',
+    (root / 'start.sh').write_text(main)
+    for file in ['host-runtime.sh', 'bridge-runtime.sh',
                  'capture-startup-kernel.sh', 'watch-iosurface-import.sh', 'pool-watch.sh']:
         (root / file).write_bytes((templates / file).read_bytes())
     (root / 'boot-probe.sh').write_text(probe)

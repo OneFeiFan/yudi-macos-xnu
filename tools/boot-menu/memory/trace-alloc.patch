@@ -1,0 +1,98 @@
+SPDX-License-Identifier: APSL-2.0
+--- a/fki_extents.h
++++ b/fki_extents.h
+@@ -109,4 +109,9 @@
+ 				fki_u64 target, fki_u64 reserve)
+ {
++	/* One record per request, without publishing physical addresses.
++	 * Index by the existing monotonically decreasing chunk, never retry. */
++	struct { unsigned int calls, ok, oom; } sizes[4] = { {0} };
++	const char *stop = "goal";
++	fki_u64 lowest = ~0ULL, rejected = 0, gap = 0, proposed = 0;
+ 	int err = -ENOMEM;
+ 	if (r->nr || r->owned || r->span || r->gaps || !boot || boot > YUDI_CHUNK ||
+@@ -122,17 +127,32 @@
+ 		struct fki_region run = { 0 };
+ 		fki_u64 free_bytes = yudi_host_free_bytes();
+-		if (free_bytes <= reserve)
++		if (free_bytes < lowest)
++			lowest = free_bytes;
++		if (free_bytes <= reserve) {
++			stop = "reserve";
+ 			break;
++		}
+ 		while (chunk > goal - r->owned || chunk > free_bytes - reserve)
+ 			chunk >>= 1;
+-		if (chunk < YUDI_UNIT)
++		if (chunk < YUDI_UNIT) {
++			if (!sizes[3].oom)
++				stop = "below_unit";
+ 			break;
++		}
++		unsigned int bin = chunk == YUDI_CHUNK ? 0 : chunk == 4 * YUDI_UNIT ? 1 :
++				   chunk == 2 * YUDI_UNIT ? 2 : 3;
++		++sizes[bin].calls;
+ 		err = fki_contig_alloc(chunk, &run);
+ 		if (err == -ENOMEM) {
++			++sizes[bin].oom;
++			if (chunk == YUDI_UNIT)
++				stop = "oom64";
+ 			chunk >>= 1;
+ 			continue;
+ 		}
+-		if (err)
++		if (err) {
++			stop = "allocator";
+ 			goto rollback;
++		}
+ 		/* A small final allocation below the bootstrap run can make
+ 		 * an already viable set unusable. Never replace the boot area
+@@ -142,4 +162,8 @@
+ 		    run.size < boot + yudi_boot_reserve(
+ 			    r->runs[r->nr - 1].pa + r->runs[r->nr - 1].size - run.pa)) {
++			stop = "low_boot";
++			rejected = run.size;
++			gap = r->runs[0].pa - run.pa - run.size;
++			proposed = r->runs[r->nr - 1].pa + r->runs[r->nr - 1].size - run.pa;
+ 			fki_contig_free(&run);
+ 			break;
+@@ -147,12 +171,20 @@
+ 		err = run.size == chunk ? yudi_ram_insert(r, run) : -EINVAL;
+ 		if (err) {
++			stop = "insert";
+ 			fki_contig_free(&run);
+ 			goto rollback;
+ 		}
+-		if (yudi_host_free_bytes() < reserve) {
++		++sizes[bin].ok;
++		free_bytes = yudi_host_free_bytes();
++		if (free_bytes < lowest)
++			lowest = free_bytes;
++		if (free_bytes < reserve) {
++			stop = "guard_after";
+ 			err = -ENOMEM;
+ 			goto rollback;
+ 		}
+ 	}
++	if (r->nr == YUDI_MAX_RUNS && r->owned < goal)
++		stop = "run_limit";
+ 	if (r->owned < floor) {
+ 		err = -ENOMEM;
+@@ -160,7 +192,16 @@
+ 	}
+ 	err = yudi_ram_finish(r, boot);
++	if (err)
++		stop = "layout";
++rollback:
++#define FKI_BIN(i) sizes[i].calls, sizes[i].ok, sizes[i].oom
++	pr_info("YUDI_FKI_END1 stop=%s rc=%d goal_mib=%llu held_mib=%llu nr=%u min_free_kib=%llu guard_kib=%llu reject_kib=%llu gap_kib=%llu proposed_kib=%llu s512=%u/%u/%u s256=%u/%u/%u s128=%u/%u/%u s64=%u/%u/%u\n",
++		stop, err, (unsigned long long)(goal >> 20), (unsigned long long)(r->owned >> 20),
++		r->nr, (unsigned long long)(lowest >> 10), (unsigned long long)(reserve >> 10),
++		(unsigned long long)(rejected >> 10), (unsigned long long)(gap >> 10),
++		(unsigned long long)(proposed >> 10), FKI_BIN(0), FKI_BIN(1), FKI_BIN(2), FKI_BIN(3));
++#undef FKI_BIN
+ 	if (!err)
+ 		return 0;
+-rollback:
+ 	yudi_ram_release(r);
+ 	return err;

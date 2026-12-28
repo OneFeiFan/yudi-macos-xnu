@@ -34,7 +34,7 @@ yudi_fki_budget() {
         [ "$mask" -ne 255 ] || break
     done < "$2/stat" || return 1
     if [ "$mask" -ne 255 ]; then
-        echo "FKI needs online CPUs 0-7 for cpu_first=4 cpus=4 (mask=$mask)" >&2
+        echo "FKI needs online CPUs 0-7 (mask=$mask)" >&2
         return 1
     fi
     total_kb=; free_kb=

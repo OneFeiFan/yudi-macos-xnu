@@ -53,7 +53,7 @@ def desktop(network,client,exchange):
     # A guest that forgets pre-LEAVE lists must also be paired with a
     # station that defers a scan while the old profile is being retired.
     selected = WPA
-    if lock['schema']=='desktop-rescan-v1':
+    if lock['schema'] in ('desktop-rescan-v1','desktop-family-v1'):
         selected=json.loads((HERE/'rescan.lock.json').read_bytes())['station']
     return {'KC':lock['kc_sha256'],'ZIP':sha(exchange),'WPA':selected}
 
@@ -207,6 +207,8 @@ def project(menu,runner,network,client,exchange,station,output):
         if sha(bundle)!=hashes['ZIP']:
             raise ValueError('first fetch changed')
         desktop_pin = sha(W/'desktop/rescan.lock.json') if (network/'switch.kc').is_file() else LOCK
+        if (network/'family.json').is_file():
+            desktop_pin = sha(W/'desktop/family.lock.json')
         info=dict(inputs=MENU,runner=sha(runner),desktop=desktop_pin,checks=hashes,
                   files={str(p.relative_to(dest)):sha(p) for p in dest.rglob('*') if p.is_file()},
                   deployed=False)

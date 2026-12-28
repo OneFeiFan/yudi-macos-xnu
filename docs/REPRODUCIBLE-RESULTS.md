@@ -24,7 +24,9 @@
 
 **外出办公**　[低电量](REC-STORAGE-DAY.md)与[宿主低空间](REC-STORAGE-HOST.md)提醒、[键盘同帧组合键](REC-KEYBOARD-DAY.md)、[九驱动音频配套](REC-AUDIO-DESKTOP.md)、[CoreAudio 插件](REC-AUDIO-HAL.md)和 [USB 唤醒后恢复](REC-AUDIO-RESUME.md)各有离线候选。尚未并入换网包或实机验收。
 
-**独立模式**　16 GB 设备当前交付 8 GiB，保留 4 个虚拟核。[内存](REC-MEMORY.md)和[调度](REC-CPU.md)的候选策略尚未应用。[中文环境](REC-LOCALE.md)、[键盘](REC-KEYBOARD.md)、[手写笔](REC-STYLUS.md)与[不依赖 ADB 的启动记录](REC-OFFLINE-RECOVERY.md)可按各自说明复现离线检查，实际使用待验。[会议音视频](REC-CONFERENCING.md)完成了合成 PCM 接收、上游写入回调和模拟 USB 播放，真实声音和相机仍待打通。
+**配套候选**　[原生无线队列与报告器](REC-WIFI-QUEUE.md)已离线联编，控制器注册和联网未验。[首取低空间助手](REC-STORAGE-FIRST.md)已离线验证八件包。[访客余量](REC-GUEST-SPACE.md)单独核对。这两项都未加入实机包或八核包。
+
+**独立模式**　16 GB 设备已用[动态内存](REC-MEMORY.md)和[四核调度](REC-CPU.md)从橙狐启动到桌面，本次实收 7936 MiB。[八核与定向回收](REC-CAPACITY.md)已实机启动，8 核均有执行进展，内存实收不变。[分配终止诊断](REC-ALLOC-END.md)已离线编译和模拟，未装机。[中文环境](REC-LOCALE.md)、[键盘](REC-KEYBOARD.md)、[手写笔](REC-STYLUS.md)与[不依赖 ADB 的启动记录](REC-OFFLINE-RECOVERY.md)可按各自说明复现离线检查，实际使用待验。[会议音视频](REC-CONFERENCING.md)完成了合成 PCM 接收、上游写入回调和模拟 USB 播放，真实声音和相机仍待打通。
 
 **离线办公与恢复**　[简体中文优先](REC-LOCALE.md)支持把已有简体选项移到首位和安全撤销。[时钟采样](REC-CLOCK.md)区分时区差异、唤醒停走和同源偏差。缺少独立时间参考时只能判断相对偏差。目前没有实机错时结论。手动运行 Build public components 还会用固定上游提交单独回放音频写入，常规安装不启用音频。
 

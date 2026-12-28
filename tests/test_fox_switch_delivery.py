@@ -40,7 +40,7 @@ class SwitchDelivery(unittest.TestCase):
 
     def test_old_scan_profile_is_not_interchangeable(self):
         power = runpy.run_path(str(MENU/'power-wake/pair.py'))
-        old, new = SW['profiles']()
+        old, new = SW['profiles']()[:2]
         self.assertEqual({k for k in old if old[k] != new[k]}, {'kc', 'launcher', 'projection', 'schema', 'station'})
         new_desk = power['desktop_lock'](new['kc'])
         receipt = dict(self.receipt, desktop=new_desk, kc_sha256=new['kc'], switch=new,
@@ -63,6 +63,24 @@ class SwitchDelivery(unittest.TestCase):
             SW['binding'](receipt, files, self.ram)
         with self.assertRaises(ValueError):
             SW['binding'](self.receipt, self.files, ram)
+
+    def test_family_needs_exact_launcher_even_with_same_station(self):
+        power = runpy.run_path(str(MENU/'power-wake/pair.py'))
+        _, scan, family = SW['profiles']()
+        self.assertEqual({k for k in family if scan[k]!=family[k]},
+                         {'schema', 'kc', 'projection', 'launcher'})
+        receipt = dict(self.receipt, desktop=power['desktop_lock'](family['kc']),
+                       kc_sha256=family['kc'], switch=family,
+                       wifi=dict(files=dict(wpa_supplicant=family['station'])))
+        ram = dict(self.ram, **{SW['LAUNCH']: family['launcher']})
+        files = {KC:family['kc'], WPA:family['station']}
+        self.assertTrue(SW['binding'](receipt, files, ram))
+        with self.assertRaises(ValueError):
+            SW['binding'](receipt,files,dict(ram,**{SW['LAUNCH']:scan['launcher']}))
+        with self.assertRaises(ValueError):
+            SW['binding'](receipt,dict(files,**{KC:scan['kc']}),ram)
+        with self.assertRaises(ValueError):
+            power['binding']({'kc_sha256':family['kc']}, files)
 
     def test_reject_silent_downgrade(self):
         check = SW['binding']
@@ -88,6 +106,7 @@ class SwitchDelivery(unittest.TestCase):
         # code from an archive or flash anything. Compare the bundled verifier too.
         for name in ('rec-local.py', 'input-pair.py', 'wifi/switch/menu/release.py',
                      'wifi/switch/menu/release.lock.json', 'wifi/switch/menu/rescan.lock.json',
+                     'wifi/switch/menu/family.lock.json', 'wifi/desktop/family.lock.json',
                      'power-wake/pair.py', 'wifi/desktop/rescan.lock.json', 'rec-files.py'):
             self.assertEqual((MENU/name).read_bytes(), (installer/'rec/tools/boot-menu'/name).read_bytes())
         result = runpy.run_path(str(MENU/'rec-local.py'))['check_pair'](image, prepared)

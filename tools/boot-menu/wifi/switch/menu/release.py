@@ -35,7 +35,10 @@ def profiles():
     base = locked()
     delta = json.loads((HERE/'rescan.lock.json').read_bytes())
     require(set(delta)=={'kc','launcher','projection','schema','station'}, 'unexpected rescan profile')
-    return base, dict(base, **delta)
+    family = json.loads((HERE/'family.lock.json').read_bytes())
+    require(set(family)==set(delta) and family['station']==delta['station'],
+            'unexpected family profile')
+    return base, dict(base, **delta), dict(base, **family)
 
 
 def select(field, value):
@@ -48,6 +51,8 @@ def projection(folder):
     data = folder/'switch.json'
     lock = select('projection', digest(data))
     pin = 'paired.lock.json' if lock == locked() else 'rescan.lock.json'
+    if lock['schema']=='two-open-family-v1':
+        pin = 'family.lock.json'
     record = json.loads(data.read_bytes())
     require(record['runner']==digest(MENU/'yudi-recovery.sh') and
             record['desktop']==digest(MENU/'wifi/desktop'/pin) and

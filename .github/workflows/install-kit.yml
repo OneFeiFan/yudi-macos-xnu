@@ -39,6 +39,12 @@ on:
       - 'tests/test_fox_wifi_switch*'
       - 'tests/test_fox_audio_resume.*'
       - 'tests/test_fox_storage_host.py'
+      - 'tests/test_rec_capacity.py'
+      - 'tests/test_rec_mem_account.py'
+      - 'tests/test_rec_idle_memory.py'
+      - 'tests/test_rec_fki_trace.py'
+      - 'tests/test_rec_guest_space.py'
+      - 'tests/test_fox_cpu*.py'
       - 'tests/fox_storage_host.cpp'
       - 'tests/test_fox_file_first.py'
       - 'tests/test_fox_input_pair.py'
@@ -200,6 +206,15 @@ jobs:
           python3 -IB tests/test_fox_wifi_switch_guest.py -v
           python3 -IB tests/test_fox_wifi_switch_drain.py
           python3 -IB tests/test_fox_storage_host.py -v
+          python3 -IB tests/test_rec_capacity.py -v
+          python3 -IB tests/test_rec_idle_memory.py -v
+          python3 -IB tests/test_rec_fki_trace.py -v
+          python3 -IB tests/test_rec_guest_space.py -v
+          python3 -IB tests/test_fox_cpu_core_exit.py -v
+          python3 -IB tests/test_fox_cpu.py -v
+          python3 -IB tests/test_fox_cpu_core.py -v
+          python3 -IB tests/test_fox_cpu_core_pair.py -v
+          python3 -IB tests/test_fox_cpu_core_stage.py -v
           python3 -IB tests/test_fox_audio_resume.py -v
           python3 -IB tests/test_fox_input_resume.py -v
           python3 -IB tests/test_fox_wifi_lease.py -v
@@ -271,6 +286,14 @@ jobs:
           MEMORY: ${{ needs.profile.outputs.memory || 'contiguous' }}
         run: |
           bash .github/scripts/install-kit.sh inputs dist
+          if [[ "$MEMORY" == fki-loans-v1 ]]; then
+            test -x dist/rec-memory/yudi-rec-mem
+            export REC_ACCOUNT_BUILD="$PWD/dist/rec-memory"
+            if [[ -x /usr/bin/qemu-aarch64-static ]]; then
+              export REC_ACCOUNT_QEMU=/usr/bin/qemu-aarch64-static
+            fi
+            python3 -IB tests/test_rec_mem_account.py -v
+          fi
           jq -e --arg expected "$MEMORY" '(.memory_profile // "contiguous") == $expected' dist/kernel/kernel.json
       - name: Replay single-file transfer during uplink changes with assembled programs
         if: needs.profile.outputs.loans == '1' && github.event_name == 'workflow_dispatch'

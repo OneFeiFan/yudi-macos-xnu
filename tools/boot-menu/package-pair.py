@@ -25,10 +25,11 @@ FILES = {
     'tools/boot-menu': '''input-pair.py rec-local.py rec-memory.py rec-radio.py rec-wlan.py rec-files.py prepare.py check-ramdisk.py recovery-kit.py
         orangefox.patch first-use.patch idle-mtp.patch yudi-once.hpp yudi-recovery.sh frames.sh
         storage/preflight.sh build-input-bridge.py check-runtime.py''',
+    'tools/boot-menu/memory': 'build.sh account.c',
     'tools/boot-menu/power-wake': 'pair.py joint.lock.json host.h guest.h wire.h stage.py joint.py',
     'tools/boot-menu/files/onboard': 'kit.py desktop.md desktop.lock.json',
-    'tools/boot-menu/wifi/switch/menu': 'release.py release.lock.json rescan.lock.json',
-    'tools/boot-menu/wifi/desktop': 'paired.lock.json rescan.lock.json decision.h',
+    'tools/boot-menu/wifi/switch/menu': 'release.py release.lock.json rescan.lock.json family.lock.json',
+    'tools/boot-menu/wifi/desktop': 'paired.lock.json rescan.lock.json family.lock.json decision.h',
     'tools/boot-menu/wifi/approve': 'start.patch yudi-approve.hpp',
     'tools/boot-menu/wifi/approve/producer': 'stage.py permit.patch permit.inc',
     'tools/boot-menu/wifi/approve/scan': 'build.sh offers.c',
@@ -37,7 +38,7 @@ FILES = {
         build.sh scan-host.patch scan-station.patch ubuntu-arm64.sha256 wpa.config
         scan-client.h wcl-scan.h scan-run.inc scan.c scan.h scan-host.h scan-slot.h
         guest.sh auto.sh lease.sh link.sh radio.sh build-scan-kc.py controller-abi.py
-        leave-slot.h leave.patch leave-radio.inc leave-producer.inc leave-stage.py leave-pair.py
+        leave-slot.h leave.patch leave-radio.inc leave-producer.inc leave-stage.py leave-pair.py after-disk.patch
         xnu-net-route.patch route-guest.py route-guest.lock.json''',
     'source/xnulinux/kexts/XnuEthernet': 'XnuEthernet.cpp XnuEthernet.json',
     'source/xnulinux/kexts/XnuInput': '''XnuInput.cpp XnuInput.json YudiPenHID.h

@@ -45,6 +45,8 @@ def module_build(base,candidate,modules,kernel):
     module=dst/'xnu-ko'
     for f in ('leave-slot.h','scan-host.h'):
         shutil.copyfile(candidate/f,module/f)
+    subprocess.run(['patch','-p1','--batch','--forward','--fuzz=0','--no-backup-if-mismatch',
+                    '-i',HERE/'after-disk.patch'],cwd=module,check=True)
     symvers=[tree/'graphics'/f/'Module.symvers' for f in ('host','scanout-provider/yudi-scanout')]
     env=dict(os.environ,PATH=os.environ.get('LLVM14_BIN','/usr/lib/llvm-14/bin')+':'+os.environ['PATH'])
     # Keep DWARF and __FILE__ independent of the disposable projection name.

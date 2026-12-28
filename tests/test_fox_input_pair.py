@@ -364,7 +364,7 @@ exec /bin/sh "$@"''')
                 print('changed ramdisk entries', *sorted(changed))
             else:
                 if same_image:
-                    self.assertIn(os.environ.get('YUDI_REC_CHANGE'),(None,'power','desktop'))
+                    self.assertIn(os.environ.get('YUDI_REC_CHANGE'),(None,'power','desktop','capacity'))
                 else:
                     self.assertNotIn('YUDI_REC_CHANGE', os.environ)
             mount_snapshot(prior or image)
@@ -418,9 +418,15 @@ exec /bin/sh "$@"''')
                 self.assertFalse(prior)
                 prev = json.loads((previous/'REC-INPUT.json').read_text())
                 now={p:h for h,p in (row.split('  ',1) for row in (release/'sha256.installed').read_text().splitlines())}
-                self.assertEqual(now.keys(),hashes.keys())
-                changed={k for k in now if hashes[k]!=now[k]}
-                if os.environ.get('YUDI_REC_CHANGE')=='desktop':
+                capacity = os.environ.get('YUDI_REC_CHANGE') == 'capacity'
+                extra = {'bin/yudi-rec-mem'} if capacity else set()
+                self.assertEqual(now.keys(), hashes.keys() | extra)
+                changed={k for k in now if hashes.get(k)!=now[k]}
+                if capacity:
+                    self.assertEqual(receipt,prev)
+                    self.assertEqual(changed,extra | {'start-main.sh','boot-probe.sh'})
+                    self.assertEqual((release/'bin/yudi-rec-mem').stat().st_mode & 0o777,0o700)
+                elif os.environ.get('YUDI_REC_CHANGE')=='desktop':
                     lock=json.loads((TOOLS/'boot-menu/wifi/desktop/paired.lock.json').read_text())
                     self.assertNotIn('desktop',prev)
                     self.assertEqual(prev['kc_sha256'],lock['parent_kc'])
@@ -445,8 +451,14 @@ exec /bin/sh "$@"''')
                         self.assertEqual(prev[k],receipt[k],k)
                     self.assertEqual(changed,{'rec-wifi/wpa_supplicant','rec-wifi/auto.sh','rec-wifi/link.sh',
                                               'rec-wifi/lease.sh','firmware/kc.bin','REC-INPUT.json','boot-probe.sh'})
-                self.assertEqual((previous/'boot-probe.sh').read_bytes().replace(prev['kc_sha256'].encode(),
-                                 receipt['kc_sha256'].encode()),(release/'boot-probe.sh').read_bytes())
+                expected_probe=(previous/'boot-probe.sh').read_text().replace(prev['kc_sha256'],receipt['kc_sha256'])
+                if capacity:
+                    mem=runpy.run_path(str(TOOLS/'boot-menu/rec-memory.py'))
+                    expected_probe=mem['normalize_budget'](expected_probe).replace(mem['FOUR'],mem['ALL']).replace(
+                        'phase=insmod\n','phase=insmod\n'+mem['CPU_SELECT'])
+                    main,expected_probe=mem['account_hooks']((previous/'start-main.sh').read_text(),expected_probe)
+                    self.assertEqual(main,(release/'start-main.sh').read_text())
+                self.assertEqual(expected_probe.encode(),(release/'boot-probe.sh').read_bytes())
                 print('paired runtime renewal',*sorted(changed))
             if prior:
                 prev_receipt = json.loads((previous/'REC-INPUT.json').read_text())
@@ -454,7 +466,7 @@ exec /bin/sh "$@"''')
                 self.assertEqual(prev_receipt['bridge_sha256'],receipt['bridge_sha256'])
                 if change=='rescan':
                     switch=PAIR['switch_api']()
-                    before_lock,after_lock=switch['profiles']()
+                    before_lock,after_lock=switch['profiles']()[:2]
                     desk=runpy.run_path(str(TOOLS/'boot-menu/power-wake/pair.py'))['desktop_lock']
                     self.assertEqual(prev_receipt['switch'],before_lock)
                     self.assertEqual(prev_receipt['desktop'],desk())

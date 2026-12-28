@@ -113,6 +113,10 @@ cp tools/device-launch/{bind-candidate.py,start.sh,boot-probe.sh,fki-budget.sh,h
 # Only the B13 loans kit can accept an independent recovery pair.
 if [[ $(jq -r '.memory_profile // "contiguous"' "$dest/kernel/kernel.json") == fki-loans-v1 ]]; then
     python3 -B tools/boot-menu/package-pair.py "$dest/rec"
+    # Ship the optional one-shot meter. Preparing a default kit never enables it.
+    if [[ ${GITHUB_ACTIONS:-} == true || ${YUDI_REC_CACHE_BUILD:-0} == 1 ]]; then
+        bash "$dest/rec/tools/boot-menu/memory/build.sh" "$dest/rec-memory"
+    fi
     python3 -B tools/boot-menu/locale/pack.py "$dest/Yudi-Start.zip"
     # Local historical rebuilds may predate these outputs. Never quietly
     # publish an incomplete Actions artifact or consume only one half.

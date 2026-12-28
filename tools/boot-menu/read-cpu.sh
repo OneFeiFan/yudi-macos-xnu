@@ -43,7 +43,7 @@ sample() (
         has_arg "$native" /system/bin/yudi-native-display &&
         has_arg "$native" /tmp/yudi-recovery-live/display.sock || fail native-identity
 
-    # Match the three secondary kthreads, and only renderers spawned by
+    # Match the secondary kthreads, and only renderers spawned by
     # this hostcall endpoint. A glibc loader name alone is not an identity.
     peers=$(awk -v owner="$host" 'BEGIN {
         for (i=1; i<ARGC; i++) {
@@ -115,7 +115,7 @@ function intersects(mask,   n,j,v,k) {
     n=split(mask,k,",")
     for(j=1;j<=n;j++) {
         split(k[j],v,"-")
-        if (v[1]+0<=7 && (v[2]!=""?v[2]:v[1])+0>=4) return "yes"
+        if (v[1]+0<=7 && (v[2]!=""?v[2]:v[1])+0>=firstcpu) return "yes"
     }
     return "no"
 }
@@ -123,9 +123,10 @@ function diff(x,y) {return (x=="NA" || y=="NA" || x<y)?"NA":sprintf("%.0f",x-y)}
 $1=="session" {
     snap++
     print "REC_CPU_SAMPLE n="snap,"uptime="$3,"cpus="$4,"cpu_first="$5,"park="$6,"online="$7,"schedstats="$8
-    if(snap==1){session=$2; start=$3}
+    if(snap==1) {session=$2; start=$3; cpus=$4; firstcpu=$5}
     if($2!=session || $3!~/^[0-9]+[.][0-9]+$/ || (snap==2 && $3<=start)) bad=1
-    if($4!=4 || $5!=4 || $6!=0 || $7!="0-7") bad=1
+    if($4!=cpus || $5!=firstcpu || $6!=0 || $7!="0-7" ||
+       !(($4==4 && $5==4) || ($4==8 && $5==0))) bad=1
     if($8!=1) no_wait=1
     next
 }
@@ -135,9 +136,9 @@ $1=="task" {
     fixed=guest || role=="host" || role=="bridge" || role=="native"
     if(main && fixed) {
         required[snap]++
-        if(role=="boot" && $6!="4") bad=1
-        if(role=="secondary" && $6!~/^[567]$/) bad=1
-        if(guest && ($6!=$7 || seen[snap,$6]++)) bad=1
+        if(role=="boot" && $6!=firstcpu) bad=1
+        if(role=="secondary" && $6+0<=firstcpu) bad=1
+        if(guest && ($6!~/^[0-7]$/ || $6!=$7 || seen[snap,$6]++)) bad=1
         if($6=="NA") bad=1
     }
     if(snap==1) {
@@ -146,15 +147,22 @@ $1=="task" {
     }
     if(!(id in before)) { new_tasks++; if(main && fixed) bad=1; next }
     after[id]=1
+    if(guest && main && $6!=before[id]) bad=1
     if(role=="renderer" && main) renderers++
     dt=diff($8,ticks[id]); dr=diff($9,run[id]); dw=no_wait?"NA":diff($10,wait[id]); ds=diff($11,slices[id])
+    if(guest && main && (dt+0>0 || dr+0>0)) progressed++
     if (main || dt+0>0 || dr+0>0 || dw+0>0 || $6!=before[id]) {
         print "REC_CPU_TASK role="role,"pid="pid,"tid="tid,"main="main,"allowed="before[id]"->"$6,"overlap="intersects($6),"last_cpu="last[id]"->"$7,"ticks="dt,"run_ns="dr,"wait_ns="dw,"slices="ds
     }
 }
 END {
-    if(snap!=2 || required[1]!=7 || required[2]!=7) bad=1
+    if(snap!=2 || required[1]!=cpus+3 || required[2]!=cpus+3) bad=1
+    if(!bad) for(c=firstcpu;c<=7;c++) {
+        if(!seen[1,c] || !seen[2,c]) bad=1
+        if(c!=firstcpu) binding=binding ","
+        binding=binding c
+    }
     for(id in before) if(!(id in after)) gone++
-    print "REC_CPU_RESULT binding="(bad?"unconfirmed":"4,5,6,7"),"renderers="renderers+0,"new_tasks="new_tasks+0,"gone_tasks="gone+0,"fixed="required[1]+0"->"required[2]+0
+    print "REC_CPU_RESULT binding="(bad?"unconfirmed":binding),"renderers="renderers+0,"new_tasks="new_tasks+0,"gone_tasks="gone+0,"fixed="required[1]+0"->"required[2]+0,"progressed="progressed+0
     if(bad) exit 2
 }'

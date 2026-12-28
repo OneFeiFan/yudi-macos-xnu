@@ -1,0 +1,42 @@
+--- a/rec-files.py
++++ b/rec-files.py
+@@ -50,4 +50,6 @@
+              'client changed during export')
+         entries['README.md'] += (PICK/'onboard/desktop.md').read_bytes()
++        for item in ('Yudi-Watch.command', 'WATCH.md'):
++            entries[item] = (PICK/'onboard'/item).read_bytes()
+     out = io.BytesIO()
+     with zipfile.ZipFile(out,'w') as bundle:
+@@ -55,5 +57,5 @@
+             item = zipfile.ZipInfo('Yudi-Exchange/'+n)
+             item.create_system = 3
+-            mode = 0o755 if n in ('Exchange.command',CLIENT+EXEC) else 0o644
++            mode = 0o755 if n in ('Exchange.command','Yudi-Watch.command',CLIENT+EXEC) else 0o644
+             item.external_attr = (stat.S_IFREG | mode) << 16
+             bundle.writestr(item,data,compress_type=zipfile.ZIP_STORED)
+@@ -70,5 +72,8 @@
+         return False
+     pin = json.loads((PICK/'onboard/desktop.lock.json').read_text())
+-    need(pin['schema']=='finder-desktop-v1' and digest==pin['archive'] and
++    watch = json.loads((PICK/'onboard/delivery.lock.json').read_text())
++    need(watch['schema']=='watch-first-v1' and watch['parent']==pin['archive'] and
++         watch['archive']==digest and watch['watch']==sha(PICK/'onboard/Yudi-Watch.command') and
++         watch['guide']==sha(PICK/'onboard/WATCH.md') and pin['schema']=='finder-desktop-v1' and
+          pin['base']==base and pin['note']==sha(PICK/'onboard/desktop.md') and
+          pin['desktop']==sha(HERE/'wifi/desktop/paired.lock.json'),
+--- a/files/onboard/kit.py
++++ b/files/onboard/kit.py
+@@ -23,5 +23,6 @@
+ PUBLIC = ('first/build.sh', 'first/read-only.h', 'first/stage.py', 'flow.h', 'owner.h',
+           'Exchange.command', 'choose.pl', 'README.md', 'LICENSE', 'rec-files.py', 'rec-files.h')
+-TOOLS = ('onboard/stage.py', 'onboard/kit.py')
++TOOLS = ('onboard/stage.py', 'onboard/kit.py', 'onboard/delivery.lock.json',
++         'onboard/Yudi-Watch.command', 'onboard/WATCH.md')
+ BUILT = ('sources/authorize.c', 'sources/exchange.c', 'sources/archive.h', 'sources/'+GUEST)
+ INPUTS = (*PUBLIC, *TOOLS, *BUILT, 'RUN.sha256', 'base/authorize.c', 'base/exchange.c')
+@@ -66,4 +67,5 @@
+          all(inputs[n]==pair['inputs'][n] for n in ('flow.h','owner.h','rec-files.h')) and
+          inputs['sources/'+GUEST]==pair['finder'], 'mismatched sources or archive')
++    need(all(inputs[n] == sha(HERE.parent/n) for n in TOOLS[2:]), 'mismatched watch input')
+     elf = file(path/CONTROL)
+     need(elf.startswith(b'\x7fELF\x02\x01') and elf[18:20]==b'\xb7\0' and
