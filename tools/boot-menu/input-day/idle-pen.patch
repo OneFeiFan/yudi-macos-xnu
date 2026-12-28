@@ -1,0 +1,100 @@
+SPDX-License-Identifier: GPL-3.0-or-later
+--- a/tools/boot-native/pen-evdev.h
++++ b/tools/boot-native/pen-evdev.h
+@@ -18,7 +18,9 @@
+ struct yp_slot {
+     struct yudi_pen pen;
+     uint32_t last_ms;
+-    bool tip, canceled_tip, shadow;
++    bool tip, canceled_tip, shadow, boot_clock;
++    char node[32];
++    int64_t resume_after_us;
+ };
+ struct yp_reader {
+     const char *dir;
+@@ -137,7 +139,15 @@
+         int fd=openat(dirfd(d),name,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
+         if (fd<0) continue;
+         int i=yp_model(fd);
+-        if (i<0 || pf[i].fd>=0 || yp_snapshot(fd,(unsigned)i,&r->slots[i].pen)) {
++        if (i<0 || pf[i].fd>=0) {close(fd); continue;}
++        struct yp_slot *s=&r->slots[i];
++        // In evdev a clock change can flush a nonempty queue. Set it only
++        // when opening a new reader, before collecting its initial snapshot.
++        int clock=CLOCK_BOOTTIME;
++        s->boot_clock=strlen(name)<sizeof s->node && !ioctl(fd,EVIOCSCLOCKID,&clock);
++        if (s->boot_clock) strcpy(s->node,name);
++        s->resume_after_us=0;
++        if (yp_snapshot(fd,(unsigned)i,&s->pen)) {
+             close(fd);
+             continue;
+         }
+@@ -188,7 +198,14 @@
+         lost=bytes<=0 || bytes%(ssize_t)sizeof batch[0];
+         for (ssize_t j=0;!lost && j<bytes/(ssize_t)sizeof batch[0];++j) {
+             struct InputEvent ev[YUDI_PEN_RECORDS];
+-            int n=yudi_pen_feed(&r->slots[i].pen,&batch[j],ev);
++            struct yp_slot *s=&r->slots[i];
++            if (s->resume_after_us) {
++                int64_t stamp=(int64_t)batch[j].input_event_sec*1000000+batch[j].input_event_usec;
++                // An ambiguous event can carry an axis or contact change.
++                // Reopen instead of stitching its tail into a new stroke.
++                if (stamp<=s->resume_after_us) {lost=true; break;}
++            }
++            int n=yudi_pen_feed(&s->pen,&batch[j],ev);
+             // On RESYNC the drop has drained through SYN_REPORT. Reopen for
+             // a fresh snapshot and discard any pre-snapshot buffered tail.
+             if (n<0) lost=true;
+--- a/tools/boot-native/input-resume.h
++++ b/tools/boot-native/input-resume.h
+@@ -72,6 +72,28 @@
+     return 0;
+ }
+ 
++// Closing the last evdev client discards even a complete new stroke.
++// Retain only an idle tool with a ready, identifiable, timestamped queue.
++static inline bool yr_idle_pen(struct yp_reader *r,struct pollfd *pf,unsigned i,int64_t previous)
++{
++    struct yp_slot *s=&r->slots[i];
++    const struct yudi_pen *p=&s->pen;
++    struct timespec now;
++    if (pf[i].fd<0 || pf[i].revents!=POLLIN || !s->boot_clock ||
++        s->tip || s->canceled_tip || s->shadow || p->phase!=YUDI_PEN_READY ||
++        p->visible || p->dirty || p->wait_for_lift || p->pending.proximity ||
++        p->pending.tip || p->pending.buttons || clock_gettime(CLOCK_MONOTONIC,&now)) return false;
++    int dir=open(r->dir,O_DIRECTORY|O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
++    if (dir<0) return false;
++    struct stat old,current;
++    bool same=!fstat(pf[i].fd,&old) && !fstatat(dir,s->node,&current,AT_SYMLINK_NOFOLLOW) &&
++              old.st_dev==current.st_dev && old.st_ino==current.st_ino;
++    close(dir);
++    if (!same) return false;
++    s->resume_after_us=((int64_t)now.tv_sec*1000000000+now.tv_nsec+previous)/1000;
++    return true;
++}
++
+ // Called after poll(), before *any* packet from its ready set is dispatched.
+ // Never release a gesture for BOOTTIME progress while the host stayed awake.
+ static inline int yr_resume(struct input *in,struct yk_hotplug *hub,struct yp_reader *pens,
+@@ -88,8 +110,11 @@
+         // keys before modifiers. Never continue DATA after a partial write.
+         if (hub->dir && yr_keys(hub,kbd,data,previous)) return -1;
+         if (pens->dir) {
+-            for (unsigned i=0;i<YP_COUNT;++i)
++            const bool idle=!pens->active;
++            for (unsigned i=0;i<YP_COUNT;++i) {
++                if (idle && yr_idle_pen(pens,pen,i,previous)) continue;
+                 if (yp_remove(pens,pen,i,data)) return -1;
++            }
+         }
+         in->upkey=in->downkey=0;
+         memset(in->volume_drop,0,sizeof(in->volume_drop));
+@@ -97,7 +122,7 @@
+         ya11y_cancel(&in->shortcut);
+ #endif
+         in->discard=(1u<<n)-1;
+-        // Reselect replaced keyboard nodes and reopen pen readers. The
++        // Reselect replaced keyboard nodes and reopen unsafe pen readers. The
+         // existing pen snapshot requires a lift when a tip is still down.
+         if (hub->dir && yk_scan(hub,kbd,data)) return -1;
+         if (pens->dir && yp_scan(pens,pen,data)) return -1;

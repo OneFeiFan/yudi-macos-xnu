@@ -68,6 +68,8 @@ python3 -IB tests/test_rec_fit_pair.py "$D" "$C/paired" "$W"
 | xnu.ko | `dcc64878e61efb98d398ac81e94c65677949c6c2fac6a1eb11fb54626d4c48b0` |
 | kit-e2210effed4d6906.tar.gz | `0f2a21002ea86528cd9c254291bfbe56fefee226add83541f4282976ef3d6fc3` |
 
+下一步请用[带启动检查的安装器](REC-FIT-START.md)从上述材料生成 `69a5f3e2` 运行包。不要直接选择未经此检查的 `e2210eff`。
+
 ## 下次实机验证
 
 设备端常规预检尚不核实新 Boot。必须先核准当前槽镜像、运行内核和模块，确认可恢复，不能只凭版本号或 REC 的配套检查选用新模块。保持橙狐 `917d5ad6`、访客 KC `65cd6ba2` 不变，单独验证内存。保留对照 Boot `4a478ef8`、旧模块 `7a95182f` 和运行包 `1b570cd7`，恢复时成组切回。另行处理旧访客关机故障，不强行卸载。

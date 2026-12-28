@@ -1,0 +1,47 @@
+rescue)
+    # Explicit maintenance under the original selection lock. Only the exact
+    # two recorded edges are accepted. No failed-kit launcher is invoked.
+    bridge=kit-$(printf '%.16s' "$failed")
+    mid="$r/releases/$bridge"
+    saved="$r/selection-$bridge"
+    for d in "$slot" "$mid" "$saved" "$release"; do
+        test -d "$d" && test "$(readlink -f "$d")" = "$d" || exit 1
+        test "$(stat -c '%u:%g:%a' "$d")" = 0:0:700
+    done
+    for d in "$slot" "$saved"; do
+        test ! -e "$d/no-default" && test ! -L "$d/no-default" || exit 1
+    done
+    for conf in "$active" "$slot/before.conf" "$saved/before.conf"; do
+        test -f "$conf" && test ! -L "$conf" || exit 1
+        test "$(stat -c '%u:%g:%a:%h' "$conf")" = 0:0:600:1
+    done
+    cmp -s "$active" "$tmp/new"
+    cmp -s "$tmp/current" "$tmp/new"
+    printf 'revision=%s\nlauncher_sha256=%s\n' "$bridge" "$failed" >"$tmp/saved"
+    cmp -s "$slot/before.conf" "$tmp/saved"
+    test -f "$mid/start.sh" && test ! -L "$mid/start.sh" || exit 1
+    digest_matches() {
+        sum=$(sha256sum "$1") || exit 1
+        test "${sum%% *}" = "$2" || exit 1
+    }
+    digest_matches "$mid/start.sh" "$failed"
+    # The original 1b57 launcher predates the FIT1 Boot guard. Check the
+    # running kernel AND installed pair, never relying on the slot alone.
+    test "$(getprop ro.boot.slot_suffix)" = _a
+    test -b /dev/block/by-name/boot_a
+    test -b /dev/block/by-name/recovery_a
+    digest_matches /sys/kernel/notes 2e195ee42079413a5dada2fe1bd7cddb577ccaf93c81e77338e8724adcac9579
+    digest_matches /system/bin/yudi-recovery.sh 3f9e14d51463d1f8aa13e9221022ac278249fc5540ba29f310c512ed71548719
+    digest_matches /dev/block/by-name/boot_a 4a478ef84f4476c960286fc8cb92e9cf389a0a089db598db9dc287cad3a1f0fa
+    digest_matches /dev/block/by-name/recovery_a 917d5ad61f904a21f902dcd685fcbb43ed2d81d9385a4bd9cca997d8570d9b83
+    sh "$check" --check "$r"
+    sh "$release/start.sh" --check
+    (mode=restore; check_previous "$saved/before.conf")
+    cmp -s "$active" "$tmp/new"
+    cmp -s "$slot/before.conf" "$tmp/saved"
+    cmp -s "$saved/before.conf" "$tmp/bound"
+    # tmp/bound is generated from the fully checked destination identity.
+    # Preserve both original records. Never publish the intermediate digest.
+    persist "$tmp/bound"
+    mv "$tmp/bound" "$active"
+    ;;

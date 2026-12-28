@@ -50,6 +50,29 @@ on:
       - 'tests/test_rec_block_census.py'
       - 'tests/test_rec_fit.py'
       - 'tests/test_rec_fit_read.py'
+      - 'tests/test_rec_fit_start.py'
+      - 'tests/test_rec_fit_receipt.py'
+      - 'tests/test_rec_grow.py'
+      - 'tests/test_fox_wifi_return_path.py'
+      - 'tests/test_fox_wifi_return_path.c'
+      - 'tests/test_rec_wake_joint.py'
+      - 'tests/test_rec_session_receipt.py'
+      - 'tests/test_rec_derived.py'
+      - 'tests/test_rec_rebuild.py'
+      - 'tests/test_rec_joint_*.py'
+      - 'tests/test_rec_file_workday.py'
+      - 'tests/test_rec_input_day.py'
+      - 'tests/test_rec_input_day.c'
+      - 'tests/test_rec_restore_safety.py'
+      - 'tests/test_rec_wifi_init.py'
+      - 'tests/test_rec_wifi_init.cpp'
+      - 'tests/test_fox_workday_wifi.py'
+      - 'tests/test_fox_workday_wifi.c'
+      - 'tests/test_rec_workday_power.py'
+      - 'tests/test_rec_workday_power.c'
+      - 'tests/test_rec_workday_power_guest.cpp'
+      - 'tests/test_fox_workday_audio.py'
+      - 'tests/test_fox_workday_audio.c'
       - 'tests/test_rec_halt_trace.py'
       - 'tests/test_rec_resize.py'
       - 'tests/test_rec_resize_pair.py'
@@ -212,7 +235,7 @@ jobs:
         if: needs.profile.outputs.loans == '1'
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross pkg-config dpkg-dev kmod libdrm-dev
+          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross pkg-config dpkg-dev kmod libdrm-dev gdisk libssl-dev perl patch
           YUDI_REC_SCAN=1 bash tools/boot-menu/wifi/build.sh --same-run-network inputs/network inputs/rec-station
           bash tools/boot-menu/files/build-pick.sh inputs/rec-station inputs/rec-files
           bash tools/boot-menu/files/first/build.sh inputs/rec-station inputs/rec-files inputs/rec-onboard
@@ -236,6 +259,26 @@ jobs:
           python3 -IB tests/test_rec_block_census.py -v
           python3 -IB tests/test_rec_fit.py -v
           python3 -IB tests/test_rec_fit_read.py -v
+          mkdir -p out/rec-grow-1228
+          python3 -IB tests/test_rec_fit_start.py -v
+          python3 -IB tests/test_rec_fit_receipt.py -v
+          TMPDIR="$PWD/out/rec-grow-1228" python3 -IB tests/test_rec_grow.py -v
+          python3 -IB tests/test_fox_wifi_return_path.py -v
+          python3 -IB tests/test_rec_wake_joint.py -v
+          python3 -IB tests/test_rec_session_receipt.py -v
+          python3 -IB tests/test_rec_derived.py -v
+          python3 -IB tests/test_rec_rebuild.py -v
+          for script in tools/boot-menu/joint-day/*.sh; do sh -n "$script"; done
+          python3 -IB tests/test_rec_joint_image.py -v
+          python3 -IB tests/test_rec_joint_selection.py -v
+          python3 -IB tests/test_rec_joint_guard.py -v
+          python3 -IB tests/test_rec_joint_reclaim.py -v
+          python3 -IB tests/test_rec_file_workday.py -v
+          python3 -IB tests/test_rec_input_day.py -v
+          python3 -IB tests/test_rec_restore_safety.py -v
+          python3 -IB tests/test_rec_wifi_init.py -v
+          python3 -IB tests/test_fox_workday_wifi.py
+          python3 -IB tests/test_rec_workday_power.py
           python3 -IB tests/test_rec_halt_trace.py -v
           python3 -IB tests/test_rec_resize.py -v
           python3 -IB tests/test_rec_resize_pair.py -v
@@ -275,6 +318,8 @@ jobs:
           bash tools/boot-menu/files/build-flow.sh inputs/rec-station "$build"
           export YUDI_RADIO_LIBS="$PWD/inputs/rec-station/run"
           export QEMU_AARCH64=/usr/bin/qemu-aarch64-static
+          python3 -IB tests/test_rec_input_day.py -v InputDay.test_arm64
+          python3 -IB tests/test_fox_workday_audio.py -v Workday.test_host Workday.test_arm64 Workday.test_cross_grade
           export YUDI_FLOW_FIXTURE="$build/flow"
           export YUDI_EXCHANGE_ARM64="$build/helper/yudi-exchange"
           export YUDI_FLOW_OUT="$RUNNER_TEMP" YUDI_FILES_WIFI=0

@@ -1,0 +1,18 @@
+{
+  "device-launch/bind-candidate.py": "06f6b2e455099584177d789c7348d718032980bd1eb66f82448ba4e584104a31",
+  "device-launch/boot-probe.sh": "b6cb8a4cd6522dc9cf1b51821582374e1f6a8b6e7a481d515ba13fe59d3b1e28",
+  "rec/tools/boot-menu/power-wake/host.h": "c0e26dcac28c1d48fd077ca27950928c79da11340ccc8d58b47ecba4db72c483",
+  "rec/tools/boot-menu/power-wake/joint.lock.json": "b45365f65597a3678278a72e1169e508c8c605ce9e9b7dc91d93bacdc9a09f37",
+  "rec/tools/boot-menu/power-wake/pair.py": "d05ee930f16e06ff7c83b8bae781f92df0b3a680e707679bafad875ed87c828c",
+  "rec/tools/boot-menu/rec-local.py": "0acfac4998bc0a8782937e13d403e9b93b14012880b645773d12a5019eda4386",
+  "rec/tools/boot-menu/wifi/queue/assoc/menu.lock.json": "6030caea2d8a019b4ce9bfe4f19b00fd4d6c1a1e2d5562609977e58f2d41506d",
+  "rec/tools/boot-menu/wifi/queue/init/menu.lock.json": "0fb026836f963062262b0cec01806bd08cd193afd87927bf5ab7dda78fea750d",
+  "rec/tools/boot-menu/wifi/queue/next/check.py": "5d8ecaef54199cb8cf0676e995befbaca5bb5b197a16ebebf5a4135e8d103696",
+  "rec/tools/boot-menu/wifi/queue/next/desktop.lock.json": "b74a1a9d322adda0cd10a83500af1fc0e2496ebfe3955ef6e4816559b69dc605",
+  "rec/tools/boot-menu/wifi/queue/next/menu.lock.json": "7644ee86b4cfbec92deff049f031bf124585d3c1f1c866f84ede5da47cb99f82",
+  "rec/tools/boot-menu/wifi/switch/menu/path.lock.json": "361665abd67f2c5ad75ed9ed856713689f1d1e8a0f544b65819963252b5c0d34",
+  "rec/tools/boot-menu/wifi/switch/menu/release.py": "56d484ca3a4b3feb2d15aa82114ef4f64d3e2624372984714b18051ceb7303c6",
+  "rec/tools/boot-menu/wifi/switch/menu/wake.lock.json": "d45eb36736282707df274f8948a892e9ad680a74420fc242a05567bd80f5ea23",
+  "rec/tools/installer/select-kit.sh": "fc751b2e6d694a247401f2e15ead24c8203bf6d368f628139669dc316457ed6f",
+  "select-kit.sh": "fc751b2e6d694a247401f2e15ead24c8203bf6d368f628139669dc316457ed6f"
+}

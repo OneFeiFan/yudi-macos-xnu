@@ -1,0 +1,69 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Read-only macOS target check. No writes, escalation, mount or resize.
+set -eu
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH LC_ALL=C
+unknown() { printf 'YUDI_GROW unknown=%s\n' "$1"; exit 2; }
+[ "$#" = 1 ] || unknown action
+case "$1" in --limits|--verify) action=$1 ;; *) unknown action ;; esac
+[ "$(uname -s)" = Darwin ] || unknown platform
+[ -x /usr/sbin/diskutil ] && [ -x /usr/bin/plutil ] || unknown utilities
+data_uuid=@DATA@
+store_uuid=@STORE@
+whole_bytes=@WHOLE@
+initial=@CURRENT@
+target=@MAXIMUM@
+recovery_bytes=@RECOVERY@
+read_key() { printf '%s\n' "$1" | /usr/bin/plutil -extract "$2" raw -o - - 2>/dev/null; }
+check_key() {
+    value=$(read_key "$1" "$2") || unknown plist
+    [ "$value" = "$3" ] || unknown "$4"
+}
+data=$(/usr/sbin/diskutil info -plist /System/Volumes/Data 2>/dev/null) || unknown data
+check_key "$data" MountPoint /System/Volumes/Data mount
+check_key "$data" VolumeUUID "$data_uuid" volume
+container=$(read_key "$data" APFSContainerReference) || unknown container
+printf '%s\n' "$container" | grep -Eq '^disk[0-9]+$' || unknown device
+apfs=$(/usr/sbin/diskutil apfs list -plist "$container" 2>/dev/null) || unknown apfs
+check_key "$apfs" Containers.0.ContainerReference "$container" apfs
+check_key "$apfs" Containers.0.PhysicalStores.0.DiskUUID "$store_uuid" store
+if read_key "$apfs" Containers.0.PhysicalStores.1.DeviceIdentifier >/dev/null; then unknown multiple; fi
+device=$(read_key "$apfs" Containers.0.PhysicalStores.0.DeviceIdentifier) || unknown device
+printf '%s\n' "$device" | grep -Eq '^disk[0-9]+s2$' || unknown device
+whole=${device%s2}
+map=$(/usr/sbin/diskutil list -plist "$whole" 2>/dev/null) || unknown gpt
+check_key "$map" AllDisksAndPartitions.0.DeviceIdentifier "$whole" disk
+check_key "$map" AllDisksAndPartitions.0.Size "$whole_bytes" disk
+check_key "$map" AllDisksAndPartitions.0.Partitions.1.DeviceIdentifier "$device" partition
+check_key "$map" AllDisksAndPartitions.0.Partitions.2.DeviceIdentifier "${whole}s3" recovery
+check_key "$map" AllDisksAndPartitions.0.Partitions.2.Size "$recovery_bytes" recovery
+if read_key "$map" AllDisksAndPartitions.0.Partitions.3.DeviceIdentifier >/dev/null; then unknown extra; fi
+size=$initial
+if [ "$action" = --verify ]; then size=$target; fi
+check_key "$map" AllDisksAndPartitions.0.Partitions.1.Size "$size" partition
+check_key "$apfs" Containers.0.PhysicalStores.0.Size "$size" store
+check_key "$apfs" Containers.0.CapacityCeiling "$size" capacity
+if [ "$action" = --limits ]; then
+    report=$(/usr/sbin/diskutil apfs resizeContainer "$device" limits 2>/dev/null) || unknown limits
+    # Reject unknown localized or rounded results. Require exact byte rows.
+    if ! printf '%s\n' "$report" | awk -v old="$initial" -v target="$target" '
+        function exact(s) {
+            if (!match(s, /\([0-9]+ Bytes\)[[:space:]]*$/)) return "?"
+            s=substr(s,RSTART+1)
+            sub(/ .*/, "", s)
+            return s
+        }
+        /^[[:space:]]*Current / { count++; a=exact($0) }
+        /^[[:space:]]*Maximum / { maxima++; b=exact($0) }
+        END { exit !(count==1 && maxima==1 && a==old && b==target) }'
+    then unknown limits; fi
+    printf 'YUDI_GROW limits_match store=%s current_bytes=%s target_bytes=%s\n' "$device" "$initial" "$target"
+else
+    row=$(/bin/df -kP /System/Volumes/Data 2>/dev/null) || unknown data_space
+    free=$(printf '%s\n' "$row" | awk -v size="$target" '
+        $NF=="/System/Volumes/Data" && $2~/^[0-9]+$/ && $4~/^[0-9]+$/ &&
+        $2*1024==size && $4+0<=$2+0 { count++; available=$4 }
+        END { if (count!=1) exit 1; print available }') || unknown data_space
+    printf 'YUDI_GROW capacity_match target_bytes=%s data_available_kib=%s\n' "$target" "$free"
+fi

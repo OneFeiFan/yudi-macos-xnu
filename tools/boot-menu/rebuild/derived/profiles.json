@@ -1,0 +1,31 @@
+{
+  "power": {
+    "bridge_sha256": "177d2812ea4cf6285d2f090a90bfa9c61e06c1a309f1221781221975c73dc1ec",
+    "receipt_sha256": "5166c297e1413c11aae06cb4dba24c0125f2c09411d8e333843b54c8d8d3cbab"
+  },
+  "switch": {
+    "init": {
+      "launcher": "139d45c8d193c3bc95a7f17a02f8cd7782b294f7605d5456bd0f3e31b7db9ab3",
+      "projection": "7f06c235d7bf3f48b5115db0657227a0e8ccc74eeb2f0a3d184575a96a5954fa",
+      "recovery": "45d6ecb2c7433fa3d3d7b58517344f536c1d779019c19dcc80c47482b0ee828f"
+    },
+    "menu": {
+      "launcher": "fc8f71c097fb5383b05b25ffbbcaaca892dd618c861eabcedb9684a0f007a165",
+      "projection": "2149b18236893fc6dd86784fb707cb155e6ed1b13809271acb2f24aa82844fb5"
+    },
+    "on": {
+      "launcher": "0c3ee6a053b18b8fd596174f0a20e4f6020c3b017d517a7871177e9a33868944",
+      "projection": "a2628fd7ad7a8e515d96e2e02e4276923223f29eb91922d2d7358d5f16bcc47d"
+    },
+    "path": {
+      "launcher": "3aa3b6d15501e4452db20069e2cb9246cdfad725ac5d5f4327e0603105519c34",
+      "projection": "5a2633ca4352351765022d9a12da3f95e20ba1b2e1a410fbfb4fc22e6cd74556",
+      "station": "4a497859eeb30613cb4802de53a762a98d0be2dabfbe9a66d181731fafc6cd9c"
+    },
+    "wake": {
+      "launcher": "786e52c1e0a61cf0aae0dd74c5cca0cff4b9af6a7cfc2dcb2f0b968d10b93c99",
+      "projection": "ccdedca6632795985450c91bc514d86850d5c32766f4859bb62c2303a09c10b9",
+      "station": "04c7a4a3191df694d37b5138cb72dd09257fab5e456a8bdd59135b75a32c0e3c"
+    }
+  }
+}

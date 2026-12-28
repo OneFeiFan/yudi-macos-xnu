@@ -1,0 +1,1845 @@
+{
+  "installer": {
+    "INSTALLER-URL": [
+      "component",
+      384,
+      76,
+      "c5e9a64a35ad36571b45f08a17ad9f77f741c039f1e53778445027169548a854"
+    ],
+    "OFFLINE-ORIGINS.json": [
+      "component",
+      384,
+      2344,
+      "e8b3ecf6d52d871f1a36475f732300c7afc02bf9115d33b6426f4f514a0c8ea7"
+    ],
+    "README.md": [
+      "docs/DEVICE-KIT.md",
+      384,
+      19935,
+      "e1fd4509a4448739680bc66999aa5fa47c23de56293a4f43969350984b95dc13"
+    ],
+    "REVISIONS.json": [
+      "component",
+      384,
+      288,
+      "28c3b17e824a64b4ad2f757356984d692836e2ace9b6fcb31a775fed1526df67"
+    ],
+    "SOURCE-REVISION": [
+      "component",
+      384,
+      41,
+      "ad057eb7f98506ef7ea88afcc10f3c0ce4a596967c0e9be0904cb1324c9fcfeb"
+    ],
+    "UPGRADE.md": [
+      "docs/UPGRADE.md",
+      384,
+      6363,
+      "d69dd5d36d96ecd0dd7dda434b71472544d0e2b4a009a90406dd741e4da22ea1"
+    ],
+    "Yudi-Start.zip": [
+      "component",
+      384,
+      19254,
+      "dae2f01ec52c7cccb117dea4a3c2be27c10d003a3ec1e39ea7efd892be45ea06"
+    ],
+    "anland/app-plain-release-unsigned.apk": [
+      "component",
+      384,
+      757661,
+      "1fe7774d9aa5d06aae20dcb70459ce50077af8a3429ca102c53bf7b5f0eea383"
+    ],
+    "components/anland-daemon-linux-arm64.tar.gz": [
+      "component",
+      384,
+      20553,
+      "6a2d7fc0603c6e0f3ac9b884b6ead0903f3ab2a335b81ac0f030a44c4bcbf0e2"
+    ],
+    "components/yudi-macos-magisk.zip": [
+      "component",
+      384,
+      10372,
+      "640ada3b35d854e63a1094ffa350c32fea25ef69c1e118dcf3cde5a6205948a9"
+    ],
+    "device-launch/bind-candidate.py": [
+      "render",
+      384,
+      18587,
+      "06f6b2e455099584177d789c7348d718032980bd1eb66f82448ba4e584104a31"
+    ],
+    "device-launch/boot-probe.sh": [
+      "render",
+      448,
+      7308,
+      "b6cb8a4cd6522dc9cf1b51821582374e1f6a8b6e7a481d515ba13fe59d3b1e28"
+    ],
+    "device-launch/bridge-runtime.sh": [
+      "tools/device-launch/bridge-runtime.sh",
+      448,
+      1024,
+      "47ede0bbf5c1d0e714d43d626317c045b175b497439c6a361d134023b9bf7227"
+    ],
+    "device-launch/capture-startup-kernel.sh": [
+      "tools/device-launch/capture-startup-kernel.sh",
+      448,
+      1285,
+      "023c701d525416ba03ae14f6495f324de3192a1728980628be452e034b31cbaf"
+    ],
+    "device-launch/fki-budget.sh": [
+      "tools/device-launch/fki-budget.sh",
+      384,
+      3201,
+      "93ebe97a6c0aac607206729edb3ba34867346f24d46beb7929f2de25f06cb295"
+    ],
+    "device-launch/host-runtime.sh": [
+      "tools/device-launch/host-runtime.sh",
+      448,
+      2682,
+      "87b6361d149722402b2604d4f1646de287057b5c6b17e010dbb03f4219908efb"
+    ],
+    "device-launch/pool-watch.sh": [
+      "tools/device-launch/pool-watch.sh",
+      448,
+      284,
+      "7224734098f3608dad2055e7c23c9a10a82f37bce24668287b6a2efd991cf94d"
+    ],
+    "device-launch/start.sh": [
+      "tools/device-launch/start.sh",
+      448,
+      10154,
+      "29db53ed184183b772d259bd15f2af4ca0fc720f93b1eb691bf612a2afa46e17"
+    ],
+    "device-launch/watch-iosurface-import.sh": [
+      "tools/device-launch/watch-iosurface-import.sh",
+      448,
+      1614,
+      "e299e9afc8ec8404a8357042d6a3afa57741b757edf84cc40a166d1522fa2518"
+    ],
+    "disk_layout.py": [
+      "tools/disk_layout.py",
+      384,
+      6664,
+      "b2025138f63282916f0f5f4ea61a4cf99aa0d82340238719a3c523b89bfd56d4"
+    ],
+    "guest/SHA256SUMS": [
+      "component",
+      384,
+      99,
+      "a3abef60f01998bca688004e496366514d4ba0dea9fd30718807a937206cec58"
+    ],
+    "guest/XnuCpuMetal-arm64e.bundle.tar.gz": [
+      "component",
+      384,
+      186765,
+      "0aa3b4b6622ab2f3423e3199cdd3e1ffb95a8eea1195c1955e0c5138af61da13"
+    ],
+    "guest/release/MANIFEST.json": [
+      "component",
+      384,
+      967,
+      "b380696c711f8f42c81d016bc042b1783914c96c8a8b6cea71838b6e57a971fc"
+    ],
+    "guest/release/SHA256SUMS": [
+      "component",
+      384,
+      628,
+      "f817bd31e4c199ea4b530358790ea8036a3b36e75ac2878f59556a9305ccd1d6"
+    ],
+    "guest/release/guest-install.sh": [
+      "render",
+      448,
+      5187,
+      "fe76fb4d1b54deae83a7b3d8a131a7d7a756101792acee601bd44edc69922a69"
+    ],
+    "guest/release/guest-metal-trustcache.json": [
+      "component",
+      384,
+      599,
+      "910d6854c92aff3a9e2032b7757bc6de3eb03bac061c7bf69e9091a12bf27382"
+    ],
+    "guest/release/guest-metal.trustcache": [
+      "component",
+      384,
+      48,
+      "c06ba57eff1a4aba99c96e418a0e8228572c25da6989fde12dcf9d7553943d0c"
+    ],
+    "guest/release/trustcache-manifest.json": [
+      "component",
+      384,
+      669,
+      "a40023d1a275e316b6170af6f3ba0dd18ed3af546a121e7299e0c00535acc75f"
+    ],
+    "guest/release/yudi-on-device-tools.tar.gz": [
+      "component",
+      384,
+      47799,
+      "852000f7d3bea6933852a605293acec819597a804d69b3d1ada9c8089d270ddb"
+    ],
+    "guest/release/yudi-payload.img": [
+      "component",
+      384,
+      188416,
+      "9bbfd2fd0fa5a5ffed07a2628ef58da5e9d176e9a70e6dd1d1cdb42d30b94b6c"
+    ],
+    "guest_pair.py": [
+      "tools/installer/guest_pair.py",
+      384,
+      9054,
+      "7d3937bede86801ad9d7e777572c2517773c9945f77540fba00c04956485397c"
+    ],
+    "host/SHA256SUMS": [
+      "component",
+      384,
+      103,
+      "3b8c2fd083fbfdc258d3a84256bd1fe60bcb7efc3d3165e644116de07fd1a201"
+    ],
+    "host/yudi-host-runtime-linux-arm64.tar.gz": [
+      "component",
+      384,
+      61526072,
+      "72d1602fc56ae8902eb4c13871d080cc5d9ec3896ad111f60a026055bebfc94a"
+    ],
+    "install-kit-guest.sh": [
+      "tools/device-launch/install-kit-guest.sh",
+      384,
+      5265,
+      "c595a29e419349b191332ff65b6dcf516d6cf6bee6ddda82271266d70273a230"
+    ],
+    "kernel/LZFSE-LICENSE": [
+      "component",
+      384,
+      1514,
+      "2a20082c2219edbbdb2e862a0566ba4f762a564ade7c04b09250ae4464bc4b32"
+    ],
+    "kernel/SHA256SUMS": [
+      "component",
+      384,
+      3752,
+      "72865adfc2a9c191ab213b13c775e69d2c18d648d614b8658a74c658cbfb554a"
+    ],
+    "kernel/SOURCE-REVISION": [
+      "component",
+      384,
+      41,
+      "ad057eb7f98506ef7ea88afcc10f3c0ce4a596967c0e9be0904cb1324c9fcfeb"
+    ],
+    "kernel/assemble-kernel.py": [
+      "tools/assemble-kernel.py",
+      384,
+      2139,
+      "5060dc8f6294c031f3c3eff678abf7a8e7da04d490eb642c92e6f59fbf45f8df"
+    ],
+    "kernel/build-guest-trustcache.py": [
+      "tools/build-guest-trustcache.py",
+      448,
+      7323,
+      "64e03e08e787307e8be25478a5a5be3b4c3fc189c429ae29d0cde44cdfc30d6e"
+    ],
+    "kernel/drivers/XnuCPU.json": [
+      "source/xnulinux/kexts/XnuCPU/XnuCPU.json",
+      384,
+      668,
+      "5b7a6f176b910e0ed0e49f6fd8978d88b7aea501c2752f815f3f28251ea54302"
+    ],
+    "kernel/drivers/XnuCpuMetal.json": [
+      "source/xnulinux/kexts/XnuCpuMetal/XnuCpuMetal.json",
+      384,
+      958,
+      "4c4a04895e5f6afbc9e63aa85449a3b67328c334efdf9cb437e39b77017ce016"
+    ],
+    "kernel/drivers/XnuDisk.json": [
+      "source/xnulinux/kexts/XnuDisk/XnuDisk.json",
+      384,
+      757,
+      "37b5e43d52e84d3ed004e4c83eae229ce83c1754b810aff1bf3099de2a953d74"
+    ],
+    "kernel/drivers/XnuDisplay.json": [
+      "source/xnulinux/kexts/XnuDisplay/XnuDisplay.json",
+      384,
+      1261,
+      "9fbef5173b91966e51709ff17c285e6738b06f3d6add7fa33fc1a162aaa7c0a2"
+    ],
+    "kernel/drivers/XnuDrm.json": [
+      "source/xnulinux/kexts/XnuDrm/XnuDrm.json",
+      384,
+      702,
+      "676aa79ce808f718a86d8826ed88d85a45198c18dc260f06734f1c48b00bb829"
+    ],
+    "kernel/drivers/XnuEAN.json": [
+      "source/xnulinux/kexts/XnuEAN/XnuEAN.json",
+      384,
+      807,
+      "de9910c182c1b5811c33add6a784661ef40040b12fe79f4dd48ada74c452167e"
+    ],
+    "kernel/drivers/XnuEthernet.json": [
+      "source/xnulinux/kexts/XnuEthernet/XnuEthernet.json",
+      384,
+      1106,
+      "9c3ef78a53af082871259746e761e92ec70bc0e9bc658de78359b0cb3200f3c7"
+    ],
+    "kernel/drivers/XnuInput.json": [
+      "source/xnulinux/kexts/XnuInput/XnuInput.json",
+      384,
+      1123,
+      "263c25c117436a8f81b8557e3d673a8aee3d05173df363f8641d8a8ec5ffbe08"
+    ],
+    "kernel/get-stock-kc.py": [
+      "tools/get-stock-kc.py",
+      384,
+      4681,
+      "3960f7f63932b09d3f9be796dcfc7659baaae79daf63bb887efb32103e8681ba"
+    ],
+    "kernel/k27/segaddrs.json": [
+      "component",
+      384,
+      54,
+      "135a2785718ac4291159f95b50424aeaafb81e5da053b69826db170bcaf3f6d3"
+    ],
+    "kernel/kernel-k27.macho": [
+      "component",
+      448,
+      24618976,
+      "f9d26eb3445ab0731a8228fe2fc02f4ce820f75875e5581c1196ea361355691c"
+    ],
+    "kernel/kernel.json": [
+      "component",
+      384,
+      2222,
+      "65dc447fbc179aa72c1dc8777dd024eb29975f46794a16013806f41daf9491a4"
+    ],
+    "kernel/lzfse-linux-x86_64": [
+      "component",
+      493,
+      55760,
+      "2202dc7d4175c2ef36cd4c203b1c99917903e25cc2516cc0c340c6ffca5ac46b"
+    ],
+    "kernel/out/x12377/native-kexts/XnuCPU/XnuCPU.o": [
+      "component",
+      384,
+      30592,
+      "dbb6b378ac6f2c1a09e167679629182678c271c25ac6ca1c842db91324776c74"
+    ],
+    "kernel/out/x12377/native-kexts/XnuCPU/objects.json": [
+      "component",
+      384,
+      44,
+      "228bc010470525f34c4fff80713e30852790f30fe80de84ea10fdfabc05ba4c2"
+    ],
+    "kernel/out/x12377/native-kexts/XnuCpuMetal/XnuCpuMetal.o": [
+      "component",
+      384,
+      27592,
+      "4cb02b81d3657be6b1ad2028f8521c9e48f502a16c56bdc4149f37de20a2bcb5"
+    ],
+    "kernel/out/x12377/native-kexts/XnuCpuMetal/objects.json": [
+      "component",
+      384,
+      54,
+      "bd6e149424753d9c175a20cf422c5eb2e67beb28c8ccc1d8dd98443726e1b4ee"
+    ],
+    "kernel/out/x12377/native-kexts/XnuDisk/XnuDisk.o": [
+      "component",
+      384,
+      38144,
+      "79d0495206283bf3bc4a74f31180bd1777aa2d7dceac13171af27859708d0929"
+    ],
+    "kernel/out/x12377/native-kexts/XnuDisk/objects.json": [
+      "component",
+      384,
+      46,
+      "c7825c15e442889c19f4d7b816eb91fcd7834be62dee26065b3f853cd01be3eb"
+    ],
+    "kernel/out/x12377/native-kexts/XnuDisplay/XnuDisplay.o": [
+      "component",
+      384,
+      104464,
+      "60b41ae15d78441348ca455d2435163020de7d33704e7a05486b6630bcee82dd"
+    ],
+    "kernel/out/x12377/native-kexts/XnuDisplay/objects.json": [
+      "component",
+      384,
+      52,
+      "f584f527337664bffdb52d5d26d68e7823ddc0f9bccc1d6dd967d50ff2ba7c40"
+    ],
+    "kernel/out/x12377/native-kexts/XnuDrm/XnuDrm.o": [
+      "component",
+      384,
+      45496,
+      "42f41e2be3d5b955446db168b321511978d1618560b1c998f978aa6c2dbaf287"
+    ],
+    "kernel/out/x12377/native-kexts/XnuDrm/objects.json": [
+      "component",
+      384,
+      44,
+      "658691f607c73511f60d9c2b669707d2da89778c583b9baf385615800df7a9c8"
+    ],
+    "kernel/out/x12377/native-kexts/XnuEAN/XnuEAN.o": [
+      "component",
+      384,
+      35120,
+      "83f80d985a50c6113b4009e0acc811c94e326a47eee036fbcd23263fe74118ad"
+    ],
+    "kernel/out/x12377/native-kexts/XnuEAN/objects.json": [
+      "component",
+      384,
+      44,
+      "a92d3b84ffb2747a946eb611210f1e8a084629fdfd36b9fd953b7d0fecca7c25"
+    ],
+    "kernel/out/x12377/native-kexts/XnuEthernet/XnuEthernet.o": [
+      "component",
+      384,
+      42488,
+      "753cb12d48ca71f2414567519a4a831ea708543d7420497c0b151709086a31d7"
+    ],
+    "kernel/out/x12377/native-kexts/XnuEthernet/objects.json": [
+      "component",
+      384,
+      54,
+      "52ef2213c47e02ff329c6692bb9eef9f0da6b53bd2f7a4fde11009337e4d1937"
+    ],
+    "kernel/out/x12377/native-kexts/XnuInput/XnuInput.o": [
+      "component",
+      384,
+      61416,
+      "9c2584aac40d2395ba3b3d0306899cec4201eed6ca543c7328d3f3714ae09b18"
+    ],
+    "kernel/out/x12377/native-kexts/XnuInput/objects.json": [
+      "component",
+      384,
+      48,
+      "79b0f32d3ac213b7139053e43ca4c31eb9b9d4bff143a4f52bd5c73e2abaa2b7"
+    ],
+    "kernel/scripts/fileset_kc.py": [
+      "component",
+      384,
+      5836,
+      "1ad73dc20e332aaa9712c57f16bb80e525e92513e94e34d77633a271e89d4236"
+    ],
+    "kernel/scripts/kc-build.py": [
+      "component",
+      384,
+      43694,
+      "e91d713706f9955a8d82f50aa3dba8e89a1d0d220b40ac90e415c3f7a3a58bbc"
+    ],
+    "kernel/scripts/kc_native.py": [
+      "component",
+      384,
+      13792,
+      "8ded0c2109568510e38095fd76521a93294eb6f7e800ffe89a082767ac7b76fd"
+    ],
+    "kernel/scripts/kc_reloc.py": [
+      "component",
+      384,
+      5917,
+      "2480d2cde815ee2f56466aab26e91a0c76b48fea14c839e48baad8084684a3cc"
+    ],
+    "kernel/scripts/verify-hosted-kc.py": [
+      "source/xnulinux/scripts/verify-hosted-kc.py",
+      384,
+      3658,
+      "82cfd8c9c297063bb5e2ba9c9019cdcf9cf6010927f8daef40cdac3246eda968"
+    ],
+    "kernel_release.py": [
+      "tools/installer/kernel_release.py",
+      384,
+      4244,
+      "f6b6608053aed6a77895e424c27c293dd238415c84092fd4375da4eea2b25897"
+    ],
+    "modules/KERNEL-REVISION": [
+      "component",
+      384,
+      41,
+      "af8fa4d0cf4a3c4e6b8220cbcfdbf513b74a68467313b51cde167465136b9b58"
+    ],
+    "modules/Module.symvers": [
+      "component",
+      384,
+      446608,
+      "20beed8b58383a2498f5ceb8e460f8b37505c52176bf10136c96e2aa9ecda08d"
+    ],
+    "modules/SHA256SUMS": [
+      "component",
+      384,
+      925,
+      "2bbe34e3d85278a7c0de9b45453e7ba79c395192cea2af6229d495c99fd0d32f"
+    ],
+    "modules/SOURCE-REVISION": [
+      "component",
+      384,
+      41,
+      "ad057eb7f98506ef7ea88afcc10f3c0ce4a596967c0e9be0904cb1324c9fcfeb"
+    ],
+    "modules/kernel.config": [
+      "component",
+      384,
+      186275,
+      "50c64d891479089b00910e70d837969274bbadacc62ccd16d6ab8c1078a6043e"
+    ],
+    "modules/peers.versions": [
+      "component",
+      384,
+      190,
+      "32110839761439b4eb6ecb072a5b6872ae58683a7180508697dd66d50b432de8"
+    ],
+    "modules/xnu.ko": [
+      "component",
+      384,
+      804064,
+      "3fbe1c2747dd55221b48d05a16e060a94654c23ade64aee46c50666bb05c2679"
+    ],
+    "modules/xnu.ko.versions": [
+      "component",
+      384,
+      2655,
+      "9ab66dafe3de83eb93eb55b123934affa4d7dbc799b0cb8611380f0c9b8f8654"
+    ],
+    "modules/yudi_dma16.ko": [
+      "component",
+      384,
+      460896,
+      "7d752265350da3032d66d0f5912fea31347a90f78130081016620c52e4e824df"
+    ],
+    "modules/yudi_dma16.ko.versions": [
+      "component",
+      384,
+      1560,
+      "d4ba493a43b2a4080836eb8da37301f97b86c66346d1f42e149c67ae1e7e02d4"
+    ],
+    "modules/yudi_scanout.ko": [
+      "component",
+      384,
+      274744,
+      "c07dad8d08975767ab54b54f8d9273b97dc680d2b133e599f89baf089f6cc2be"
+    ],
+    "modules/yudi_scanout.ko.versions": [
+      "component",
+      384,
+      417,
+      "56e24e0453b936b251148824442d2e25927c4237d0c4c19383b043115e3fffa0"
+    ],
+    "network/ld-linux-aarch64.so.1": [
+      "component",
+      384,
+      203968,
+      "acdf33063ca493829e874f3f458e6f4f7d5fbb7ced05837a10a09d246a277455"
+    ],
+    "network/libc.so.6": [
+      "component",
+      384,
+      1722920,
+      "6eed7e5389a9d692988c624d153b1b963a3d4a8759985b0d6db215c7514f7c4e"
+    ],
+    "network/libglib-2.0.so.0": [
+      "component",
+      384,
+      1445440,
+      "1003d9edb8f9e860310b2c0ddaa1c29deb2fde3cf7268316fe655f4d44022187"
+    ],
+    "network/libm.so.6": [
+      "component",
+      384,
+      591800,
+      "5324b340093a58cb069cc81fca712b2c4adf8e18925b2839c507338f46a3df47"
+    ],
+    "network/libpcre2-8.so.0": [
+      "component",
+      384,
+      592328,
+      "127de4a771344c3fe17cfe896007d618e1fd904dd322a364698fea2d79d363a8"
+    ],
+    "network/libslirp.so.0": [
+      "component",
+      384,
+      141224,
+      "8323b74b15d0636350d559cdbf38ad9b8460f20580c1a45e9cad02ffe1164e0e"
+    ],
+    "network/licenses/libc6.txt": [
+      "component",
+      384,
+      26462,
+      "d3c95b56fa33e28b57860580f0baf4e4f4de2a268a2b80f1d031a5191bade265"
+    ],
+    "network/licenses/libglib2.0-0t64.txt": [
+      "component",
+      384,
+      54957,
+      "b52574b109fb876dfa71dea7a98b8aee1bb583f6aa90c327d1e4dc0a1d59f211"
+    ],
+    "network/licenses/libpcre2-8-0.txt": [
+      "component",
+      384,
+      6626,
+      "030511beb4d9d620ad09914c369c36ec0528dcf301d1923cc643c948ee7c6a38"
+    ],
+    "network/licenses/libslirp0.txt": [
+      "component",
+      384,
+      4660,
+      "72bbbaf2539f2ad3a568da80758a6417b119bee5b19b988f8d99e2b3b80ae4a3"
+    ],
+    "network/packages.txt": [
+      "component",
+      384,
+      306,
+      "2bbd5e0d66fd053c64c6472cb5a092b1cdaa30a2f566ac69635edb0a44716e1e"
+    ],
+    "network/runtime.sh": [
+      "tools/installer/network/runtime.sh",
+      384,
+      2295,
+      "f374c4b6129933f69e951a768019ae950c239cca1e7f66a22d535e2c078beed4"
+    ],
+    "network/xnu-net": [
+      "component",
+      384,
+      72344,
+      "c30eca48dde71109d5b235a5051ef09494cb908982a819c51208c7e97bd18171"
+    ],
+    "prepare.py": [
+      "tools/prepare-kit.py",
+      420,
+      34046,
+      "ec8b7ecce17e6d93716945151b28851c34a2cee7822ec257bb3b51cf3b696cf1"
+    ],
+    "rec-files/Yudi-Exchange.zip": [
+      "component",
+      384,
+      95807,
+      "e979e982187bf4ebb7dc768ee3de40f729b17b286ba503b5ff6e6134fc050621"
+    ],
+    "rec-files/files.json": [
+      "component",
+      384,
+      1917,
+      "8191e83b5e52d75896cc54062bba4c6252ab8f2f246596dd514bc7d0ee7dacea"
+    ],
+    "rec-files/guest.sh": [
+      "render",
+      384,
+      1727,
+      "21817d22f83af420e5251692729aac34ea6d90e8d6b3a7349b63b00168288718"
+    ],
+    "rec-files/xnu-net": [
+      "component",
+      384,
+      37008,
+      "f35d180e470a92b0b12fc3f5e75e61a25140c4f36bc3a737b6ceb007054688ab"
+    ],
+    "rec-files/yudi-file-picked": [
+      "component",
+      384,
+      28472,
+      "5d54dd937d7184855bffaf19c2602ee43ded7bb967a10be5880a003a3e1b50bc"
+    ],
+    "rec-memory/memory.json": [
+      "component",
+      384,
+      442,
+      "709a12e2b77858901610237f2225e9ae9778f7fba392edc79742af01134ab73b"
+    ],
+    "rec-memory/yudi-rec-mem": [
+      "component",
+      448,
+      599856,
+      "efcde944c6551d36753915ce6bb6f93ef162e82cdba3826da35102ecae975707"
+    ],
+    "rec-onboard/onboard.json": [
+      "component",
+      384,
+      2168,
+      "dcbdd92a52d8b2473d960c52dc0cd8063be0e500858bcabfb78595851525344c"
+    ],
+    "rec-onboard/yudi-file-first": [
+      "component",
+      384,
+      28856,
+      "8fb12cd00fa71697bf024ba2fc06817a1196c4dc31ec1a3ae1395e0312171522"
+    ],
+    "rec-radio/modules/host.json": [
+      "component",
+      384,
+      1992,
+      "4b04733e65d53622ea04f2785d5742d1bca50e565e60ac93d2de8efab91e20be"
+    ],
+    "rec-radio/modules/xnu.ko": [
+      "component",
+      384,
+      881648,
+      "2f70ba16928c0d8d3659c6cea5ffb1c3af3bdf42b2d37912e1d94b91df7f885e"
+    ],
+    "rec-radio/radio.json": [
+      "component",
+      384,
+      3105,
+      "57175424642f8470c4931b256d775ba5be3f21a5b4c34eb68d5d1f251e2d1d26"
+    ],
+    "rec-radio/station/RUN.sha256": [
+      "component",
+      384,
+      1409,
+      "68a005adf5d1f7b09bf644b426c608af10c57bb0280a4c1e03f4b40b858a695a"
+    ],
+    "rec-radio/station/licenses/busybox-static": [
+      "component",
+      384,
+      1110,
+      "336d995e819d3a7a3fdbf3f5041c07094f75ee849acb3bb742b7503d45786329"
+    ],
+    "rec-radio/station/licenses/libc6.txt": [
+      "component",
+      384,
+      26462,
+      "d3c95b56fa33e28b57860580f0baf4e4f4de2a268a2b80f1d031a5191bade265"
+    ],
+    "rec-radio/station/licenses/libglib2.0-0t64.txt": [
+      "component",
+      384,
+      54957,
+      "b52574b109fb876dfa71dea7a98b8aee1bb583f6aa90c327d1e4dc0a1d59f211"
+    ],
+    "rec-radio/station/licenses/libnl-3-200": [
+      "component",
+      384,
+      5034,
+      "9a3730df4bb18c8be5fdce05b9223f9b152b6bf40f7e45319529830ecd413eb2"
+    ],
+    "rec-radio/station/licenses/libnl-genl-3-200": [
+      "component",
+      384,
+      5034,
+      "9a3730df4bb18c8be5fdce05b9223f9b152b6bf40f7e45319529830ecd413eb2"
+    ],
+    "rec-radio/station/licenses/libpcre2-8-0.txt": [
+      "component",
+      384,
+      6626,
+      "030511beb4d9d620ad09914c369c36ec0528dcf301d1923cc643c948ee7c6a38"
+    ],
+    "rec-radio/station/licenses/libslirp0.txt": [
+      "component",
+      384,
+      4660,
+      "72bbbaf2539f2ad3a568da80758a6417b119bee5b19b988f8d99e2b3b80ae4a3"
+    ],
+    "rec-radio/station/licenses/libssl3t64": [
+      "component",
+      384,
+      2543,
+      "6a7da622fe0637a334d2a8fc470852d2ffb77d9a2b2f930f854e32a41ad6ef35"
+    ],
+    "rec-radio/station/licenses/wpa": [
+      "component",
+      384,
+      965,
+      "a87ac4e333d0f120408a9d814e40c3672cd27f365af89b4f2f6631f7a9338953"
+    ],
+    "rec-radio/station/run/auto.sh": [
+      "tools/boot-menu/wifi/auto.sh",
+      384,
+      1475,
+      "8d9f951a17c668b874381dcc4aa22e06f442ff01157c850b0678236bcc692bfa"
+    ],
+    "rec-radio/station/run/busybox": [
+      "component",
+      384,
+      1914704,
+      "52151e7f322f926b64049cdaa1410dc3ea6485525e0624b05813791c219ae933"
+    ],
+    "rec-radio/station/run/guest.sh": [
+      "tools/boot-menu/wifi/guest.sh",
+      384,
+      1650,
+      "0d7674f745487bb1a0a6c718f87cf453efb33e73d1d1bda80a5cc2a4015f844b"
+    ],
+    "rec-radio/station/run/ld-linux-aarch64.so.1": [
+      "component",
+      384,
+      203968,
+      "acdf33063ca493829e874f3f458e6f4f7d5fbb7ced05837a10a09d246a277455"
+    ],
+    "rec-radio/station/run/lease.sh": [
+      "tools/boot-menu/wifi/lease.sh",
+      384,
+      2107,
+      "6d7df8cd0fe549a53214e22762589835d63fe6cb471da06f6ae6df8ffdb70954"
+    ],
+    "rec-radio/station/run/libc.so.6": [
+      "component",
+      384,
+      1722920,
+      "6eed7e5389a9d692988c624d153b1b963a3d4a8759985b0d6db215c7514f7c4e"
+    ],
+    "rec-radio/station/run/libcrypto.so.3": [
+      "component",
+      384,
+      4663464,
+      "dfcf0d909d6c3ea0ad05410d54504d2fb92a45a96d1d2918cd40f3e67b0a2ee4"
+    ],
+    "rec-radio/station/run/libglib-2.0.so.0": [
+      "component",
+      384,
+      1445440,
+      "1003d9edb8f9e860310b2c0ddaa1c29deb2fde3cf7268316fe655f4d44022187"
+    ],
+    "rec-radio/station/run/libm.so.6": [
+      "component",
+      384,
+      591800,
+      "5324b340093a58cb069cc81fca712b2c4adf8e18925b2839c507338f46a3df47"
+    ],
+    "rec-radio/station/run/libnl-3.so.200": [
+      "component",
+      384,
+      199232,
+      "a4e331c8189a300460ef3da8c3fc6e58e46787ce028775a93dd772514bfa1f89"
+    ],
+    "rec-radio/station/run/libnl-genl-3.so.200": [
+      "component",
+      384,
+      68600,
+      "30c7635e9990975a7748a189cb622993e8c7f3426456bc3bf31dcf1c69fd00bc"
+    ],
+    "rec-radio/station/run/libpcre2-8.so.0": [
+      "component",
+      384,
+      592328,
+      "127de4a771344c3fe17cfe896007d618e1fd904dd322a364698fea2d79d363a8"
+    ],
+    "rec-radio/station/run/libslirp.so.0": [
+      "component",
+      384,
+      141224,
+      "8323b74b15d0636350d559cdbf38ad9b8460f20580c1a45e9cad02ffe1164e0e"
+    ],
+    "rec-radio/station/run/link.sh": [
+      "tools/boot-menu/wifi/link.sh",
+      384,
+      5481,
+      "a3939897c0f4baa85a85ba2c9ebd88e04ce3f6e15aafdc1e3b568c00e09b2516"
+    ],
+    "rec-radio/station/run/radio.sh": [
+      "tools/boot-menu/wifi/radio.sh",
+      384,
+      3857,
+      "bfd23c389e45083b7aa9addee831f6fc6ffcfe068781c61dc746664484b6c52a"
+    ],
+    "rec-radio/station/run/wpa_cli": [
+      "component",
+      384,
+      122304,
+      "010c2e613d2d3a0b35718c51c2337aaf4f0219188bb698254e96e25e97bb2723"
+    ],
+    "rec-radio/station/run/wpa_supplicant": [
+      "component",
+      384,
+      799304,
+      "09ccbdc00ca4c2526db8af72904b0166049f593c0375a649536c6f5c1971da78"
+    ],
+    "rec-radio/station/run/xnu-net": [
+      "component",
+      384,
+      14256,
+      "87d9127c41846fc7c5c5baa3fa781177483f5cf30dbe3d7b6ed22e79dd4cfc7e"
+    ],
+    "rec-wlan/auto.sh": [
+      "render",
+      384,
+      2289,
+      "6da9ab6830409ddc1d6dfeef3731298de5fdb0455979b22a6c0261e6e26c5fde"
+    ],
+    "rec-wlan/lease.sh": [
+      "tools/boot-menu/wifi/lease/hook.sh",
+      384,
+      7684,
+      "b5f278d1ee6c9b5d6dbff0369a00d3b92e8a47d6e6f65857a0dc8ae2eace9be2"
+    ],
+    "rec-wlan/link.sh": [
+      "render",
+      384,
+      5240,
+      "a12a10aa002aeecfc0190ed0a0b7f71bc5b2e5c04edab0c4f9b88902349f3669"
+    ],
+    "rec-wlan/route-host.json": [
+      "component",
+      384,
+      2987,
+      "a992c29d15b12d377db0340e6ace515b56e47d15846beb28c6198dd8e10687e1"
+    ],
+    "rec-wlan/wpa_supplicant": [
+      "component",
+      448,
+      803408,
+      "2a7947252de2a61e21a9709065100c7e1f1f38ab08f3a68fa50668e2668b80af"
+    ],
+    "rec-wlan/xnu-net": [
+      "component",
+      448,
+      14256,
+      "8052fd760b21f7013698dbbe74fc546ea95c0b9b0aea15a1c92d6106d3f28151"
+    ],
+    "rec-wlan/xnu.ko": [
+      "component",
+      384,
+      932288,
+      "dcc64878e61efb98d398ac81e94c65677949c6c2fac6a1eb11fb54626d4c48b0"
+    ],
+    "rec-wlan/yudi-wifi-offers": [
+      "component",
+      448,
+      571512,
+      "3715b59bed904fa96f1d3073f66b9571b759682eb30c6142f1956c45a359e42c"
+    ],
+    "rec/LICENSE": [
+      "LICENSE",
+      384,
+      1066,
+      "b13a55b213c75d97b585c54cb8155541534245584f84f5bafee62c39a775fb63"
+    ],
+    "rec/magisk/launch.sh": [
+      "magisk/launch.sh",
+      384,
+      4134,
+      "5da0645e34b7f273fb4b34cce36418c0f6794ef7dc11243d56cace02e3e4475e"
+    ],
+    "rec/manifests/rec-inputs.json": [
+      "manifests/rec-inputs.json",
+      384,
+      888,
+      "8c96834eb78269eb736bb0976ef89578d673276e451ddee50d6c6fd78b5b5376"
+    ],
+    "rec/source/graphics/display-bridge/anland_device.h": [
+      "source/graphics/display-bridge/anland_device.h",
+      384,
+      18123,
+      "d0c3a618f550199eaada22744b718bd4b63c731676ab583164003e92d534f990"
+    ],
+    "rec/source/graphics/display-bridge/bridge-idle.h": [
+      "source/graphics/display-bridge/bridge-idle.h",
+      384,
+      1309,
+      "9dfda7f3a575ca949f0aac76117057599093b4af142b9ac015964baf93a9e6c7"
+    ],
+    "rec/source/graphics/display-bridge/bridge-input.h": [
+      "source/graphics/display-bridge/bridge-input.h",
+      384,
+      2408,
+      "7ff40b8952812355bb882db80c8451caef9de53ae6355572271f746ef485d5dc"
+    ],
+    "rec/source/graphics/display-bridge/bridge-keyboard.h": [
+      "source/graphics/display-bridge/bridge-keyboard.h",
+      384,
+      2797,
+      "8cb5f32ccee5b75d24eddabe23a3d7eb1f7f9bbf2ef7cb167518d716e43bca70"
+    ],
+    "rec/source/graphics/display-bridge/bridge-pen.h": [
+      "source/graphics/display-bridge/bridge-pen.h",
+      384,
+      5132,
+      "f05562fc5037dad929ea183b9dfa5c1010d53084aebb00f6af56ee43d6c9dd98"
+    ],
+    "rec/source/graphics/display-bridge/display_gpu.c": [
+      "source/graphics/display-bridge/display_gpu.c",
+      384,
+      25276,
+      "d60fd23b084a4bce7efcf75803255425164222a7e39179a60511e4cbcfa92fd5"
+    ],
+    "rec/source/graphics/display-bridge/display_gpu.h": [
+      "source/graphics/display-bridge/display_gpu.h",
+      384,
+      1238,
+      "258df4182ca1d9fc8454d0cffdc6f35a6997ebd61ac347e5f4c41440250b832f"
+    ],
+    "rec/source/graphics/display-bridge/display_viewport.h": [
+      "source/graphics/display-bridge/display_viewport.h",
+      384,
+      853,
+      "21e59305c7888fe0e27ce36c39d826fabe121dbd7552f11f46f591c823e21756"
+    ],
+    "rec/source/graphics/display-bridge/mac-anland-fixed-shared.c": [
+      "source/graphics/display-bridge/mac-anland-fixed-shared.c",
+      384,
+      26113,
+      "fc9425c394be272cd31e45d3389baf9ac85bd2781787e44b0cd4530506218073"
+    ],
+    "rec/source/graphics/display-bridge/shared_scanout.h": [
+      "source/graphics/display-bridge/shared_scanout.h",
+      384,
+      6568,
+      "d6d13d2312b645b2c6f2892e7e1a217f5a3651bdd801e3202a726d3b38d5926b"
+    ],
+    "rec/source/graphics/display-bridge/yudi_dma16_ioctl.h": [
+      "source/graphics/display-bridge/yudi_dma16_ioctl.h",
+      384,
+      286,
+      "97a5f6c6a23bdb7564ea9e5e4db4e59759bdc49718c813dd31878e2cae164172"
+    ],
+    "rec/source/xnulinux/kexts/XnuEthernet/XnuEthernet.cpp": [
+      "source/xnulinux/kexts/XnuEthernet/XnuEthernet.cpp",
+      384,
+      9416,
+      "2b63377b2c8c7590d69f81949b34aaea80deb1c3955ef010f2fce4901820d788"
+    ],
+    "rec/source/xnulinux/kexts/XnuEthernet/XnuEthernet.json": [
+      "source/xnulinux/kexts/XnuEthernet/XnuEthernet.json",
+      384,
+      1106,
+      "9c3ef78a53af082871259746e761e92ec70bc0e9bc658de78359b0cb3200f3c7"
+    ],
+    "rec/source/xnulinux/kexts/XnuInput/XnuInput.cpp": [
+      "source/xnulinux/kexts/XnuInput/XnuInput.cpp",
+      384,
+      20472,
+      "f154fffd47603e533e566ca3a4d76a630ebf821efb0ed33cb6ec9aae4fcab2eb"
+    ],
+    "rec/source/xnulinux/kexts/XnuInput/XnuInput.json": [
+      "source/xnulinux/kexts/XnuInput/XnuInput.json",
+      384,
+      1123,
+      "263c25c117436a8f81b8557e3d673a8aee3d05173df363f8641d8a8ec5ffbe08"
+    ],
+    "rec/source/xnulinux/kexts/XnuInput/YudiKeyboardHID.h": [
+      "source/xnulinux/kexts/XnuInput/YudiKeyboardHID.h",
+      384,
+      1151,
+      "f2166f7b18c00be7dbb8e85d005303b18bf31830ac998d28c9cb6ed3ea27c40d"
+    ],
+    "rec/source/xnulinux/kexts/XnuInput/YudiPenHID.h": [
+      "source/xnulinux/kexts/XnuInput/YudiPenHID.h",
+      384,
+      3628,
+      "64017426bbbb7a824d57b0437703ed42b371f86e027faf54f8588624db94796d"
+    ],
+    "rec/source/xnulinux/kexts/XnuInput/YudiPenWire.h": [
+      "source/xnulinux/kexts/XnuInput/YudiPenWire.h",
+      384,
+      1497,
+      "d24daf293389002075740cc666771acca88ada650f1633f3542ddd1adaa87ac4"
+    ],
+    "rec/source/xnulinux/xnu-patches/include/linux64.h": [
+      "source/xnulinux/xnu-patches/include/linux64.h",
+      384,
+      6340,
+      "12ddb10aceae63d4583e696c8c4129d842e97bd54b9dd423eb8f503f85af35ad"
+    ],
+    "rec/source/xnulinux/xnu-patches/include/linux64_abi.h": [
+      "source/xnulinux/xnu-patches/include/linux64_abi.h",
+      384,
+      6441,
+      "9d80bf7743f85d23ecaef7533b34eda01548cf1f30832bd26acb07900111fd6f"
+    ],
+    "rec/tools/boot-menu/build-input-bridge.py": [
+      "tools/boot-menu/build-input-bridge.py",
+      384,
+      10603,
+      "a3352021d1bf65f9144ff5ed3a44d98ed132d8e9211da12735ac6574a427599d"
+    ],
+    "rec/tools/boot-menu/check-ramdisk.py": [
+      "tools/boot-menu/check-ramdisk.py",
+      384,
+      8164,
+      "cae584c90c803e4ed0a9e916a92b1901f26d35a341a7bc04228c76587985d573"
+    ],
+    "rec/tools/boot-menu/check-runtime.py": [
+      "tools/boot-menu/check-runtime.py",
+      384,
+      5056,
+      "9706c236a2234670316bbbeba82c01a4bba7e5b799d36dcfa1bcf23bfe8eff60"
+    ],
+    "rec/tools/boot-menu/files/Exchange.command": [
+      "tools/boot-menu/files/Exchange.command",
+      384,
+      278,
+      "95c478e326bc4e2c0931b9b431a59fefda5e2f3c32d31f9a7ea888689e0ff8e6"
+    ],
+    "rec/tools/boot-menu/files/README.md": [
+      "tools/boot-menu/files/README.md",
+      384,
+      1617,
+      "822bb9d9fe06f4f6ac0e85fe020859450486e5243bfcedc159f672f4fe393213"
+    ],
+    "rec/tools/boot-menu/files/authorize.c": [
+      "tools/boot-menu/files/authorize.c",
+      384,
+      4908,
+      "7c6f8c0aaecdb60da2dfa94b2546d0946b4298aaa7c35e934cb0f13783075c6e"
+    ],
+    "rec/tools/boot-menu/files/build-pick.sh": [
+      "tools/boot-menu/files/build-pick.sh",
+      384,
+      2238,
+      "749bbc00ed2046807b2bfe31be71279185356d0c181ddd64495e44f6639739bd"
+    ],
+    "rec/tools/boot-menu/files/choose.pl": [
+      "tools/boot-menu/files/choose.pl",
+      384,
+      14164,
+      "e9c26c465425e92c910a13d28979f17fd54316f1a2b43711c2b3842366ce7a64"
+    ],
+    "rec/tools/boot-menu/files/exchange.c": [
+      "tools/boot-menu/files/exchange.c",
+      384,
+      13021,
+      "b9ecbbd5c819520714a620c9c0d2ec7b7fac599af3811fff535b4b94c7e010a6"
+    ],
+    "rec/tools/boot-menu/files/flow.h": [
+      "tools/boot-menu/files/flow.h",
+      384,
+      7883,
+      "ed494387629414449e1cc7771fbcda8811f3bfe20f5213c97b2506cf5ee4d3a5"
+    ],
+    "rec/tools/boot-menu/files/onboard/desktop.lock.json": [
+      "tools/boot-menu/files/onboard/desktop.lock.json",
+      384,
+      354,
+      "ff0a250118028b942fe71aa4ebf461fca5fef1241dcef0b4aa6e5b9925b794d2"
+    ],
+    "rec/tools/boot-menu/files/onboard/desktop.md": [
+      "tools/boot-menu/files/onboard/desktop.md",
+      384,
+      894,
+      "f21ed5d97c3bbb23f636782aac9034bf84c8d73aac6eccdd75004c94515ded64"
+    ],
+    "rec/tools/boot-menu/files/onboard/kit.py": [
+      "tools/boot-menu/files/onboard/kit.py",
+      384,
+      7070,
+      "6086ccafc9b3334902712e6927300dc6fc5d8aac6b1246c6fed7b8e02d17cc9d"
+    ],
+    "rec/tools/boot-menu/files/owner.h": [
+      "tools/boot-menu/files/owner.h",
+      384,
+      4078,
+      "b94a1391df3bad24740adccfe659d4195119721aa74e9c87349c5da37450577a"
+    ],
+    "rec/tools/boot-menu/files/pick-net.h": [
+      "tools/boot-menu/files/pick-net.h",
+      384,
+      2270,
+      "a26e0a1c5ce9f93184a5924fbc0b5fb1adaba10ea422b867bc92f04bb6779f6c"
+    ],
+    "rec/tools/boot-menu/files/pick-stage.py": [
+      "tools/boot-menu/files/pick-stage.py",
+      384,
+      3525,
+      "75de567dc7aa329fb44ff0df8d07f634f8509c6db92e14d66256de8bda577fab"
+    ],
+    "rec/tools/boot-menu/files/pick-ui.py": [
+      "tools/boot-menu/files/pick-ui.py",
+      384,
+      10519,
+      "ab7c52746aab534f3453b8466ac82b9b3da8dc9d1d114c7e8aafe9d229e0475c"
+    ],
+    "rec/tools/boot-menu/files/pick.hpp": [
+      "tools/boot-menu/files/pick.hpp",
+      384,
+      13185,
+      "bd0ef06cc2bc03325ff6f15817a22d2964196261a5a03872745551a1c440edf3"
+    ],
+    "rec/tools/boot-menu/files/rec-files-route.patch": [
+      "tools/boot-menu/files/rec-files-route.patch",
+      384,
+      1352,
+      "644b99e3b64d92971e64fac1f51e5f6a3fe15b4f50b1d9c09738c8ade36cbd5d"
+    ],
+    "rec/tools/boot-menu/files/xnu-net-flow.patch": [
+      "tools/boot-menu/files/xnu-net-flow.patch",
+      384,
+      6007,
+      "11c95a67e870601df4c93814a91e3cd7d179b00429ed82eb7c3e53a8e161cf56"
+    ],
+    "rec/tools/boot-menu/first-use.patch": [
+      "tools/boot-menu/first-use.patch",
+      384,
+      2875,
+      "08eb273bdfce9847589af08e46ec0a908a2b2c3dd1db5ac7d065b87b0c998304"
+    ],
+    "rec/tools/boot-menu/frames.sh": [
+      "tools/boot-menu/frames.sh",
+      384,
+      2917,
+      "5d1ea9d7af2397951559de9417359a2e2f1c11ccc142b3d31b43e8247a6f6790"
+    ],
+    "rec/tools/boot-menu/idle-mtp.patch": [
+      "tools/boot-menu/idle-mtp.patch",
+      384,
+      4516,
+      "fc3df0293139a9780d1db5c78113a021f8b1a532de5b3f3be07aca2f995fece2"
+    ],
+    "rec/tools/boot-menu/input-pair.py": [
+      "tools/boot-menu/input-pair.py",
+      384,
+      19669,
+      "87fb5ed2cda942e9f4b3ca6bb97974e5e89fc1888a5d785d99fac46207d035e7"
+    ],
+    "rec/tools/boot-menu/memory/account.c": [
+      "tools/boot-menu/memory/account.c",
+      384,
+      8589,
+      "a80791274b30247581fa9280f206f7cc95f8fcc2165fe3cc28c62e75a1be8a10"
+    ],
+    "rec/tools/boot-menu/memory/build.sh": [
+      "tools/boot-menu/memory/build.sh",
+      384,
+      1723,
+      "334f0b4fcf76e0264543b5cbd6e16f99afcf90e870ad5ae393e0eac9399c552f"
+    ],
+    "rec/tools/boot-menu/orangefox.patch": [
+      "tools/boot-menu/orangefox.patch",
+      384,
+      30533,
+      "4503fdc07e6708d377a0940c5219bef85483a37305529682a9753914212465a2"
+    ],
+    "rec/tools/boot-menu/power-wake/guest.h": [
+      "tools/boot-menu/power-wake/guest.h",
+      384,
+      3791,
+      "607e6d6c02264e368e722a914c016deceed3cad99a75b57ad1a3734f2ddfbf8b"
+    ],
+    "rec/tools/boot-menu/power-wake/host.h": [
+      "render",
+      384,
+      5992,
+      "c0e26dcac28c1d48fd077ca27950928c79da11340ccc8d58b47ecba4db72c483"
+    ],
+    "rec/tools/boot-menu/power-wake/joint.lock.json": [
+      "render",
+      384,
+      831,
+      "b45365f65597a3678278a72e1169e508c8c605ce9e9b7dc91d93bacdc9a09f37"
+    ],
+    "rec/tools/boot-menu/power-wake/joint.py": [
+      "tools/boot-menu/power-wake/joint.py",
+      384,
+      4232,
+      "abb8ed6d284bef4818a6ca2b17790f58408d2209e5250528361efa2cc79dfee5"
+    ],
+    "rec/tools/boot-menu/power-wake/pair.py": [
+      "render",
+      384,
+      10443,
+      "d05ee930f16e06ff7c83b8bae781f92df0b3a680e707679bafad875ed87c828c"
+    ],
+    "rec/tools/boot-menu/power-wake/stage.py": [
+      "tools/boot-menu/power-wake/stage.py",
+      384,
+      9127,
+      "b6c9cabeaa9548763fd1e6ba57ad1deb64e89c37b875dd39a2a1f88d5249c88a"
+    ],
+    "rec/tools/boot-menu/power-wake/wire.h": [
+      "tools/boot-menu/power-wake/wire.h",
+      384,
+      2863,
+      "f1d16356770db393481a68631eebe53369274792fdd40d0ceb36aed917011c29"
+    ],
+    "rec/tools/boot-menu/prepare.py": [
+      "tools/boot-menu/prepare.py",
+      384,
+      10786,
+      "8cb22f591e389fafb7d56c7738b10bda5f1c89001aa5238dd957a7e59bd31b96"
+    ],
+    "rec/tools/boot-menu/rec-files.py": [
+      "tools/boot-menu/rec-files.py",
+      384,
+      9613,
+      "be7ed0032bc85311dadb27879f663cecfd370199b336c45c5b6ac6bf09dfb039"
+    ],
+    "rec/tools/boot-menu/rec-local.py": [
+      "render",
+      384,
+      14641,
+      "0acfac4998bc0a8782937e13d403e9b93b14012880b645773d12a5019eda4386"
+    ],
+    "rec/tools/boot-menu/rec-memory.py": [
+      "tools/boot-menu/rec-memory.py",
+      384,
+      14902,
+      "e299fe662b1dc82d2336f6077c08327219070cbe422f873d4f220850d733b4ad"
+    ],
+    "rec/tools/boot-menu/rec-radio.py": [
+      "tools/boot-menu/rec-radio.py",
+      384,
+      6722,
+      "ed318686210a173378da88585ac67bdcbc85893650b50906b9711646c91a28ab"
+    ],
+    "rec/tools/boot-menu/rec-wlan.py": [
+      "tools/boot-menu/rec-wlan.py",
+      384,
+      10283,
+      "9bc27207531163e8c814dead05ee5622fec1c99197c7c29fa02c4e945a8b2391"
+    ],
+    "rec/tools/boot-menu/recovery-kit.py": [
+      "tools/boot-menu/recovery-kit.py",
+      384,
+      7857,
+      "e1ab2c369c5810af0fc76daa215de1b5b696bd8f5c32bb7842db5eda29e3a856"
+    ],
+    "rec/tools/boot-menu/storage/preflight.sh": [
+      "tools/boot-menu/storage/preflight.sh",
+      384,
+      3695,
+      "f17151acdad0234525b808b7f45bdfa8084537ab454b5a67da8e36fb7b49208c"
+    ],
+    "rec/tools/boot-menu/wifi/after-disk.patch": [
+      "tools/boot-menu/wifi/after-disk.patch",
+      384,
+      1529,
+      "8a11d5225dfbcd495813c46347fdef6f1cb8ddc362e5ad414e9ea424635416d3"
+    ],
+    "rec/tools/boot-menu/wifi/approve/producer/permit.inc": [
+      "tools/boot-menu/wifi/approve/producer/permit.inc",
+      384,
+      9339,
+      "6a430e405926079c9b8bce7cbdd02116364eb8bff109bd5c82125a012adaba4e"
+    ],
+    "rec/tools/boot-menu/wifi/approve/producer/permit.patch": [
+      "tools/boot-menu/wifi/approve/producer/permit.patch",
+      384,
+      3036,
+      "09ca518117d8221a9570cd8845ee9764eec0635937541d588f77e73d1b683bda"
+    ],
+    "rec/tools/boot-menu/wifi/approve/producer/stage.py": [
+      "tools/boot-menu/wifi/approve/producer/stage.py",
+      384,
+      1274,
+      "d83f3e0d9146c00f70b642c7416712aa17f8baf32327646f0342d1645b33d63d"
+    ],
+    "rec/tools/boot-menu/wifi/approve/scan/build.sh": [
+      "tools/boot-menu/wifi/approve/scan/build.sh",
+      384,
+      1041,
+      "d9be9307f61ca6e34aa6933647ad442a80d8ba61ea3d3f0f8cf29e7f6596e735"
+    ],
+    "rec/tools/boot-menu/wifi/approve/scan/offers.c": [
+      "tools/boot-menu/wifi/approve/scan/offers.c",
+      384,
+      7354,
+      "7050af567eeab4a57e9bd6676739e2701cd0c3b1b9a592ae4b2e4a7fd0b90bca"
+    ],
+    "rec/tools/boot-menu/wifi/approve/start.patch": [
+      "tools/boot-menu/wifi/approve/start.patch",
+      384,
+      1646,
+      "7db21aebff6c04312c4e24753f0ecb4fb66a3120eb42fe97826f8603b008e157"
+    ],
+    "rec/tools/boot-menu/wifi/approve/yudi-approve.hpp": [
+      "tools/boot-menu/wifi/approve/yudi-approve.hpp",
+      384,
+      11737,
+      "870d280d5c56f98a923874dfe73fa572d48d25042ad7c93d3afb7b466583148b"
+    ],
+    "rec/tools/boot-menu/wifi/auto.sh": [
+      "tools/boot-menu/wifi/auto.sh",
+      384,
+      1475,
+      "8d9f951a17c668b874381dcc4aa22e06f442ff01157c850b0678236bcc692bfa"
+    ],
+    "rec/tools/boot-menu/wifi/build-scan-kc.py": [
+      "tools/boot-menu/wifi/build-scan-kc.py",
+      384,
+      9270,
+      "1b1e8bedb719330cc4b2f1c54b5416e84bc0e9a0c03bdd5fc64ca979b9108f85"
+    ],
+    "rec/tools/boot-menu/wifi/build.sh": [
+      "tools/boot-menu/wifi/build.sh",
+      384,
+      4810,
+      "dc9efa8fcea1a0d7e65d17e7cabdd68c8314276d4dc3894186d29a97f4dae7cb"
+    ],
+    "rec/tools/boot-menu/wifi/controller-abi.py": [
+      "tools/boot-menu/wifi/controller-abi.py",
+      384,
+      23691,
+      "fd8aa7066326c6ff00a5730b30092bbe265d79a96634b5f84b293288ed4080cd"
+    ],
+    "rec/tools/boot-menu/wifi/desktop/decision.h": [
+      "tools/boot-menu/wifi/desktop/decision.h",
+      384,
+      948,
+      "fd63eeabd5d850461e1fddc65cfe72f293596a331a4626bfb054491b84516469"
+    ],
+    "rec/tools/boot-menu/wifi/desktop/family.lock.json": [
+      "tools/boot-menu/wifi/desktop/family.lock.json",
+      384,
+      207,
+      "1d6fe146f4c1f1b81955331f2de668b4d30ef6ff227df02eb76be5c93be0e24e"
+    ],
+    "rec/tools/boot-menu/wifi/desktop/paired.lock.json": [
+      "tools/boot-menu/wifi/desktop/paired.lock.json",
+      384,
+      531,
+      "f4d5f105efd2eb7efdc348cf933bbedbb2bf121a4b53d958bc99b31fb9a9b9c0"
+    ],
+    "rec/tools/boot-menu/wifi/desktop/rescan.lock.json": [
+      "tools/boot-menu/wifi/desktop/rescan.lock.json",
+      384,
+      207,
+      "679fa783014bfbdf35f38f2c7fdbcb9e2d235ea2c39aa80a7ee14f834f4a140e"
+    ],
+    "rec/tools/boot-menu/wifi/guest.sh": [
+      "tools/boot-menu/wifi/guest.sh",
+      384,
+      1650,
+      "0d7674f745487bb1a0a6c718f87cf453efb33e73d1d1bda80a5cc2a4015f844b"
+    ],
+    "rec/tools/boot-menu/wifi/lease.sh": [
+      "tools/boot-menu/wifi/lease.sh",
+      384,
+      2107,
+      "6d7df8cd0fe549a53214e22762589835d63fe6cb471da06f6ae6df8ffdb70954"
+    ],
+    "rec/tools/boot-menu/wifi/lease/base.json": [
+      "tools/boot-menu/wifi/lease/base.json",
+      384,
+      503,
+      "109a7000b5f22b1095fb561b7534e7252872e4eeb39bf7aae91decd1aac37601"
+    ],
+    "rec/tools/boot-menu/wifi/lease/hook.sh": [
+      "tools/boot-menu/wifi/lease/hook.sh",
+      384,
+      7684,
+      "b5f278d1ee6c9b5d6dbff0369a00d3b92e8a47d6e6f65857a0dc8ae2eace9be2"
+    ],
+    "rec/tools/boot-menu/wifi/lease/lease.patch": [
+      "tools/boot-menu/wifi/lease/lease.patch",
+      384,
+      8575,
+      "03f77136c3b41bbb94e32e08a06e7448ff8118a83a7c22157a9cdf4110760b92"
+    ],
+    "rec/tools/boot-menu/wifi/lease/stage.py": [
+      "tools/boot-menu/wifi/lease/stage.py",
+      384,
+      3592,
+      "afd21d9f7c436b8c61b0728f5bde7afb2f05f77a595180c605232fbf1cb60fcb"
+    ],
+    "rec/tools/boot-menu/wifi/lease/supervisor.inc": [
+      "tools/boot-menu/wifi/lease/supervisor.inc",
+      384,
+      4075,
+      "8c07dc538e0addf094300dcf0c5cbf7b9de514031aede29084f373e680ba4d5b"
+    ],
+    "rec/tools/boot-menu/wifi/leave-pair.py": [
+      "tools/boot-menu/wifi/leave-pair.py",
+      384,
+      4634,
+      "0843d0bbdeadfc37af7daa87653d272818a82066e757d85b2f1d6e0ada3f5e46"
+    ],
+    "rec/tools/boot-menu/wifi/leave-producer.inc": [
+      "tools/boot-menu/wifi/leave-producer.inc",
+      384,
+      766,
+      "2eb8aa6c592dd4bab99bd5b8ea91e6756a558bd54ecfc4eafbdbb17a76d73833"
+    ],
+    "rec/tools/boot-menu/wifi/leave-radio.inc": [
+      "tools/boot-menu/wifi/leave-radio.inc",
+      384,
+      3530,
+      "43c9b87b3d0926f6e00f9cc4617916bf0e32715c769f179ccaca5112adb943e0"
+    ],
+    "rec/tools/boot-menu/wifi/leave-slot.h": [
+      "tools/boot-menu/wifi/leave-slot.h",
+      384,
+      2567,
+      "5a77a040523274ec0c3e9e5da2a06817d4dfd60e35f2ec37f9ffbf985c5c59a8"
+    ],
+    "rec/tools/boot-menu/wifi/leave-stage.py": [
+      "tools/boot-menu/wifi/leave-stage.py",
+      384,
+      2160,
+      "7713854b1effa57b7b3fff8c6cec3c93a800d91476b78fbbab8ae5df2334fca2"
+    ],
+    "rec/tools/boot-menu/wifi/leave.patch": [
+      "tools/boot-menu/wifi/leave.patch",
+      384,
+      9705,
+      "f10ece401842705fa53ad1533b036b42b0aa1f0d1e94eb596284ed104a26fc84"
+    ],
+    "rec/tools/boot-menu/wifi/link.sh": [
+      "tools/boot-menu/wifi/link.sh",
+      384,
+      5481,
+      "a3939897c0f4baa85a85ba2c9ebd88e04ce3f6e15aafdc1e3b568c00e09b2516"
+    ],
+    "rec/tools/boot-menu/wifi/queue/assoc/check.py": [
+      "tools/boot-menu/wifi/queue/assoc/check.py",
+      384,
+      2748,
+      "882c1b96546f7cb526ae410d6a8a0492b0b178aa672174fe8f45064f9db550c3"
+    ],
+    "rec/tools/boot-menu/wifi/queue/assoc/menu.lock.json": [
+      "render",
+      384,
+      356,
+      "6030caea2d8a019b4ce9bfe4f19b00fd4d6c1a1e2d5562609977e58f2d41506d"
+    ],
+    "rec/tools/boot-menu/wifi/queue/assoc/on.lock.json": [
+      "tools/boot-menu/wifi/queue/assoc/on.lock.json",
+      384,
+      203,
+      "eab7cfacc52a1a7a777407d6766b649bef73c6dea510fed7b7fa9bd058ab8952"
+    ],
+    "rec/tools/boot-menu/wifi/queue/init/check.py": [
+      "tools/boot-menu/wifi/queue/init/check.py",
+      384,
+      3195,
+      "70c036e237ea4205ea430e4aa4c15b1e4edcae4766e64c486133aa8de628e14e"
+    ],
+    "rec/tools/boot-menu/wifi/queue/init/desktop.lock.json": [
+      "tools/boot-menu/wifi/queue/init/desktop.lock.json",
+      384,
+      205,
+      "7e8aff3cb82df648c360f5d4c2c5cc2697616c1553503ccef053374aee19b777"
+    ],
+    "rec/tools/boot-menu/wifi/queue/init/menu.lock.json": [
+      "render",
+      384,
+      522,
+      "0fb026836f963062262b0cec01806bd08cd193afd87927bf5ab7dda78fea750d"
+    ],
+    "rec/tools/boot-menu/wifi/queue/next/check.py": [
+      "render",
+      384,
+      2985,
+      "5d8ecaef54199cb8cf0676e995befbaca5bb5b197a16ebebf5a4135e8d103696"
+    ],
+    "rec/tools/boot-menu/wifi/queue/next/desktop.lock.json": [
+      "render",
+      384,
+      205,
+      "b74a1a9d322adda0cd10a83500af1fc0e2496ebfe3955ef6e4816559b69dc605"
+    ],
+    "rec/tools/boot-menu/wifi/queue/next/menu.lock.json": [
+      "render",
+      384,
+      358,
+      "7644ee86b4cfbec92deff049f031bf124585d3c1f1c866f84ede5da47cb99f82"
+    ],
+    "rec/tools/boot-menu/wifi/radio.sh": [
+      "tools/boot-menu/wifi/radio.sh",
+      384,
+      3857,
+      "bfd23c389e45083b7aa9addee831f6fc6ffcfe068781c61dc746664484b6c52a"
+    ],
+    "rec/tools/boot-menu/wifi/route-guest.lock.json": [
+      "tools/boot-menu/wifi/route-guest.lock.json",
+      384,
+      580,
+      "db5d9044cf1b668ead540cbe375e9973d265d77419ca04f10a914db1e0b326ec"
+    ],
+    "rec/tools/boot-menu/wifi/route-guest.py": [
+      "tools/boot-menu/wifi/route-guest.py",
+      384,
+      17946,
+      "81dad6301093ffa0541173f2c35739d6ef5fa505551eaf6271431a6b3150ae47"
+    ],
+    "rec/tools/boot-menu/wifi/scan-abi.h": [
+      "tools/boot-menu/wifi/scan-abi.h",
+      384,
+      4911,
+      "4ff989bdc4f4fb7f48122897c6141299185f0ede752dac63ab05575d1401b63b"
+    ],
+    "rec/tools/boot-menu/wifi/scan-client.c": [
+      "tools/boot-menu/wifi/scan-client.c",
+      384,
+      1389,
+      "694a700a8c6b71ce391388e29700766bc1ee8b72d299547180476f1a99308223"
+    ],
+    "rec/tools/boot-menu/wifi/scan-client.h": [
+      "tools/boot-menu/wifi/scan-client.h",
+      384,
+      1626,
+      "f8c75d9dbdf845bec0afd314b4309c2bf721c58cf6f3bb084ddf00b0ac938800"
+    ],
+    "rec/tools/boot-menu/wifi/scan-guest.cpp": [
+      "tools/boot-menu/wifi/scan-guest.cpp",
+      384,
+      2844,
+      "bcb36d4ac9f48c10e26688f1fedba4f3a6b12f3478794d02afc4634a79e482d8"
+    ],
+    "rec/tools/boot-menu/wifi/scan-host.h": [
+      "tools/boot-menu/wifi/scan-host.h",
+      384,
+      5358,
+      "827d39921eff51628510e910b63d38f7b8302f13623d6ef6fc602ce2914b8238"
+    ],
+    "rec/tools/boot-menu/wifi/scan-host.patch": [
+      "tools/boot-menu/wifi/scan-host.patch",
+      384,
+      807,
+      "887bd708272cd1797830e896999e9aa8856af58ec57e6677e5073dd0a6ae77ef"
+    ],
+    "rec/tools/boot-menu/wifi/scan-once.cpp": [
+      "tools/boot-menu/wifi/scan-once.cpp",
+      384,
+      3811,
+      "52bf1d604f6828dd1c79cfe9f4df1c85f8657b5ba9437e3c9cf9be216198e14c"
+    ],
+    "rec/tools/boot-menu/wifi/scan-run.inc": [
+      "tools/boot-menu/wifi/scan-run.inc",
+      384,
+      6852,
+      "dc1f34c396ddac2bf2019796c514216363cf80f087d83fd928d6b83f695458eb"
+    ],
+    "rec/tools/boot-menu/wifi/scan-slot.h": [
+      "tools/boot-menu/wifi/scan-slot.h",
+      384,
+      7631,
+      "6e390dbe1a70c8d7a20ab8d4ca6957afde7aa12d851e2c3978c0d5165d13fb5f"
+    ],
+    "rec/tools/boot-menu/wifi/scan-station.patch": [
+      "tools/boot-menu/wifi/scan-station.patch",
+      384,
+      1041,
+      "ef618e516a55c18453959b229c15f415b4a2714ca258a2ee17d08461311cc835"
+    ],
+    "rec/tools/boot-menu/wifi/scan.c": [
+      "tools/boot-menu/wifi/scan.c",
+      384,
+      9162,
+      "df60b1c11f0263b04c6c1219f69c0066f88611237d3baf909fbd4d011ace48bd"
+    ],
+    "rec/tools/boot-menu/wifi/scan.h": [
+      "tools/boot-menu/wifi/scan.h",
+      384,
+      1046,
+      "7b6a5a232ff6350225a90625296d1befcd0479c984f6f8b208bed7678e0d053b"
+    ],
+    "rec/tools/boot-menu/wifi/switch/menu/family.lock.json": [
+      "tools/boot-menu/wifi/switch/menu/family.lock.json",
+      384,
+      360,
+      "27a31470ba5a0186232119b2e484bf2fba8b0a58209bb19d857a3737d8b4be19"
+    ],
+    "rec/tools/boot-menu/wifi/switch/menu/path.lock.json": [
+      "render",
+      384,
+      358,
+      "361665abd67f2c5ad75ed9ed856713689f1d1e8a0f544b65819963252b5c0d34"
+    ],
+    "rec/tools/boot-menu/wifi/switch/menu/release.lock.json": [
+      "tools/boot-menu/wifi/switch/menu/release.lock.json",
+      384,
+      685,
+      "f99ac968ec3e93c2d86625f34be72cae052253a5b323434bc42331d65ed35f16"
+    ],
+    "rec/tools/boot-menu/wifi/switch/menu/release.py": [
+      "render",
+      384,
+      11513,
+      "56d484ca3a4b3feb2d15aa82114ef4f64d3e2624372984714b18051ceb7303c6"
+    ],
+    "rec/tools/boot-menu/wifi/switch/menu/rescan.lock.json": [
+      "tools/boot-menu/wifi/switch/menu/rescan.lock.json",
+      384,
+      360,
+      "4bf7cbb8aa6ba40270049f962f259e28d73bf976ba8676191cf49b362ef37bc8"
+    ],
+    "rec/tools/boot-menu/wifi/switch/menu/wake.lock.json": [
+      "render",
+      384,
+      358,
+      "d45eb36736282707df274f8948a892e9ad680a74420fc242a05567bd80f5ea23"
+    ],
+    "rec/tools/boot-menu/wifi/ubuntu-arm64.sha256": [
+      "tools/boot-menu/wifi/ubuntu-arm64.sha256",
+      384,
+      1628,
+      "7c8d7220004fec654ab090bfe5d4d86d70f1c91b37db3c09214eef67d4579171"
+    ],
+    "rec/tools/boot-menu/wifi/wcl-scan.h": [
+      "tools/boot-menu/wifi/wcl-scan.h",
+      384,
+      8255,
+      "2c992f0fdcaef0e31ae3faad089dbade1e562c80187b717f027c2a24ccc55a23"
+    ],
+    "rec/tools/boot-menu/wifi/wpa.config": [
+      "tools/boot-menu/wifi/wpa.config",
+      384,
+      200,
+      "3dd4a2175aa5b64327bb4c9c3868a1038386ecc73ca49b67439e9f46f29c51dd"
+    ],
+    "rec/tools/boot-menu/wifi/xnu-net-route.patch": [
+      "tools/boot-menu/wifi/xnu-net-route.patch",
+      384,
+      563,
+      "5707c2edea6ec394b476cf9e3f61269a5bccd9c30cb8f040da89d25e85fb2e9b"
+    ],
+    "rec/tools/boot-menu/yudi-once.hpp": [
+      "tools/boot-menu/yudi-once.hpp",
+      384,
+      12699,
+      "40db096a8712c1cf75de98825f1365b50e83df6e4320a5b3f2c59294df83d202"
+    ],
+    "rec/tools/boot-menu/yudi-recovery.sh": [
+      "tools/boot-menu/yudi-recovery.sh",
+      384,
+      11820,
+      "e7e19d2d8c037d0fcde47a4bd88ec4f12ac823924f518dfa1c80219bd67f8736"
+    ],
+    "rec/tools/build-kmods.sh": [
+      "tools/build-kmods.sh",
+      384,
+      3117,
+      "66b3797d544fa7aff0b90c66ae606ec1bf736a06e34eb4c5aa0582365c85d242"
+    ],
+    "rec/tools/installer/network/rec-files.h": [
+      "tools/installer/network/rec-files.h",
+      384,
+      1993,
+      "47a5184f96e8ed1022ca0a25e1fb4d0e2f0265eca04a3ef837b76b4a03f6499c"
+    ],
+    "rec/tools/installer/network/xnu_net.c": [
+      "tools/installer/network/xnu_net.c",
+      384,
+      8067,
+      "3cb06df7d1f88679ccf9ba69a83b266321ebf319ebbd3913d2cfb0569125cad7"
+    ],
+    "rec/tools/installer/select-kit.sh": [
+      "render",
+      384,
+      11485,
+      "fc751b2e6d694a247401f2e15ead24c8203bf6d368f628139669dc316457ed6f"
+    ],
+    "rec/tools/installer/stop-guest.sh": [
+      "tools/installer/stop-guest.sh",
+      384,
+      2377,
+      "a2c97cc3bf35a7a416a571f14b69bab12930be37ccbf55245f462f14023fb052"
+    ],
+    "rec/vendor/anland/LICENSE": [
+      "vendor/anland/LICENSE",
+      384,
+      35149,
+      "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+    ],
+    "rec/vendor/anland/SOURCE.md": [
+      "vendor/anland/SOURCE.md",
+      384,
+      705,
+      "d4873e799eac2a18e467807349d2845cc396e2896fac9d11be656bd33f53a00b"
+    ],
+    "rec/vendor/anland/common/protocol.h": [
+      "vendor/anland/common/protocol.h",
+      384,
+      9795,
+      "61f98052b14a893192420a4da4c31f6debabfbffee9045290763c64b2f137e39"
+    ],
+    "runtime_update.py": [
+      "tools/installer/runtime_update.py",
+      384,
+      8837,
+      "eafe1bae86df98a3430c46534ce10501008e0f65853f326a2928c61e82784449"
+    ],
+    "select-kit.sh": [
+      "render",
+      384,
+      11485,
+      "fc751b2e6d694a247401f2e15ead24c8203bf6d368f628139669dc316457ed6f"
+    ],
+    "stage-kit.sh": [
+      "tools/device-launch/stage-kit.sh",
+      384,
+      2479,
+      "9dec2719787256b6ff6df632ebb2a9194081ed443b71b3cd3797d431ad0bdab4"
+    ],
+    "stop-guest.sh": [
+      "tools/installer/stop-guest.sh",
+      384,
+      2377,
+      "a2c97cc3bf35a7a416a571f14b69bab12930be37ccbf55245f462f14023fb052"
+    ],
+    "update-slot.sh": [
+      "tools/installer/update-slot.sh",
+      384,
+      3095,
+      "d4a1ba6aceb3ceaa0b9f7664b7b54d667d01cd5e1ca5ea4d2ef210ef359ce3e7"
+    ],
+    "updates.py": [
+      "tools/installer/updates.py",
+      384,
+      8424,
+      "78b0e03e6480e89ac3184019b33c28f5585c48c12e96da0efac4eaa998de042e"
+    ],
+    "yudi.py": [
+      "tools/installer/yudi.py",
+      384,
+      54337,
+      "8377c08ba3a44c48747c380c5d11b461c55dfe4a88e3e5aef461dde4d7733bfb"
+    ]
+  },
+  "groups": {
+    "firmware": [
+      "kc.bin",
+      "trustcache.bin",
+      "trustcache-manifest.json"
+    ],
+    "guest": [
+      "kc.bin",
+      "probe.json"
+    ],
+    "bridge": [
+      "bridge.json",
+      "display-bridge"
+    ],
+    "image": [
+      "recovery.img",
+      "SHA256SUMS",
+      "ramdisk.sha256",
+      "kit/SHA256SUMS",
+      "kit/REVISIONS",
+      "kit/device/xiaomi/yudi/recovery/root/system/bin/yudi-frames.sh",
+      "kit/device/xiaomi/yudi/recovery/root/system/bin/yudi-launch.sh",
+      "kit/device/xiaomi/yudi/recovery/root/system/bin/yudi-native-display",
+      "kit/device/xiaomi/yudi/recovery/root/system/bin/yudi-recovery.sh",
+      "kit/device/xiaomi/yudi/recovery/root/system/bin/yudi-select.sh",
+      "kit/device/xiaomi/yudi/recovery/root/system/bin/yudi-stop.sh",
+      "kit/device/xiaomi/yudi/recovery/root/system/bin/yudi-storage.sh",
+      "kit/idle-mtp.patch",
+      "kit/yudi-device-menu.patch",
+      "kit/yudi-orangefox-once.patch"
+    ],
+    "pen": [
+      "kc.bin",
+      "XnuInput.o",
+      "evidence.json"
+    ],
+    "scan": [
+      "kc.bin",
+      "probe.json"
+    ],
+    "power": [
+      "display-bridge",
+      "kc.bin",
+      "power.json"
+    ],
+    "station": [
+      "kc.bin",
+      "route.json"
+    ],
+    "desktop": [
+      "kc.bin",
+      "menu.json"
+    ],
+    "client": [
+      "build.json",
+      "ui.json",
+      "YudiWiFiConfirm.app/Contents/Info.plist",
+      "YudiWiFiConfirm.app/Contents/MacOS/YudiWiFiConfirm"
+    ],
+    "projection": [
+      "gui/action.cpp",
+      "gui/gui.cpp",
+      "gui/objects.hpp",
+      "gui/pages.cpp",
+      "gui/pick.hpp",
+      "gui/text.cpp",
+      "gui/theme/portrait_hdpi/pages/reboot.xml",
+      "gui/yudi-approve.hpp",
+      "gui/yudi-once.hpp",
+      "menu.patch",
+      "partitions.hpp",
+      "rec-wifi/wpa_supplicant",
+      "system/bin/yudi-files/Yudi-Exchange.zip",
+      "system/bin/yudi-recovery.sh",
+      "switch.json"
+    ]
+  }
+}
