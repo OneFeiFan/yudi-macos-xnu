@@ -1,0 +1,17 @@
+{
+  "bridge_sha256": "95eb5695ba8b7fd38adfdb7bc40aacefe5843b4d0d4a3ef4889cc18f37363904",
+  "input_source": "d360af5d201e5610845af3043987594d7e593b45e2d35f408a90cb519ad9ab83",
+  "kc_sha256": "7314573f4cb67aa1cbe982e2cf573fc2d892d323e9f4be3c48f2274a94d60635",
+  "parent_bridge": "83499d8e6b204dccc32914e867d27fc20ba2f36a27f2b7f85d47eb833fcc42a0",
+  "parent_pen": "6f69db11fd583d46a3bba9f92160f86fd6f615857d63f7ec6b44eac843de794a",
+  "parent_route": "2f85b56e245237bf4d004d626958f66862e5b30b966fb21f14eddb3be6713a46",
+  "power_object": "6896877e82075067655001dc483406f9693e23b0d3c15c986bfeb6ebfcf659df",
+  "receipt_sha256": "6628ee2f05ff1f725a05e3c794ef8bd661c32833ca7c3af80e939576f9c27fd1",
+  "schema": "power-wifi15-v1",
+  "wire": {
+    "record_bytes": 8,
+    "records_per_sample": 4,
+    "ttl_seconds": 45,
+    "type": 22850
+  }
+}

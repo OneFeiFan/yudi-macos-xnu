@@ -1,0 +1,112 @@
+--- a/station-probe.cpp
++++ b/station-probe.cpp
+@@ -4,4 +4,5 @@
+ // size comes from the live 26B123 family. Payloads and registration are offline.
+ #include "wcl-scan.h"
++#include "decision.h"
+ #ifdef YUDI_WIFI_INTERFACE
+ #include "wifi-interface.h"
+@@ -10,4 +11,5 @@
+ #include <IOKit/IOLib.h>
+ #include <IOKit/IOService.h>
++#include <IOKit/IOUserClient.h>
+ #include <IOKit/IOTimerEventSource.h>
+ #include <IOKit/IOWorkLoop.h>
+@@ -41,4 +43,7 @@
+     struct Session {
+         yw_client cursor;
++        yd_ticket prompt;
++        yw_key lastScan;
++        UInt64 counter, window, scanned;
+         yw_filter filter;
+         yw_message message;
+@@ -51,5 +56,5 @@
+     };
+     ether_addr address{};
+-    enum class Action { scan, join, abort, shutdown, network, leave, cancelJoin };
++    enum class Action { decision, scan, join, abort, shutdown, network, leave, cancelJoin };
+     IO80211Controller *controller = nullptr; // retained by the service relationship
+     IOWorkLoop *loop = nullptr; // held until free, including concurrent queries during stop
+@@ -60,4 +65,8 @@
+     IOReturn perform(Action action, void *request = nullptr);
+     IOReturn begin(bool join, void *request);
++    IOReturn offer();
++    IOReturn decide(const yd_reply *);
++    void closePrompt();
++    IOReturn submitChoice(bool);
+     void advance();
+     void finish(IOReturn status);
+@@ -131,4 +140,9 @@
+     unsigned getNumTxQueues() override { return network.submit ? 1 : 0; }
+ #endif
++#ifndef YUDI_WIFI_LIFECYCLE_REPLAY
++    IOReturn setProperties(OSObject *) override;
++#else
++    IOReturn respond(yd_reply *p) { return perform(Action::decision,p); }
++#endif
+     bool bindStation(IO80211Controller *parent, const yw_station &identity);
+     void stop(IOService *parent) override;
+@@ -159,4 +173,5 @@
+ #include "leave-guest.inc"
+ #include "skywalk-workloop.inc"
++#include "decision.inc"
+ #endif
+ #endif
+@@ -280,4 +295,8 @@
+     if (action == Action::shutdown) {
+         s->accepting = false;
++        if (yd_live(s->prompt)) {
++            station->closePrompt();
++            s->accepted=s->joining=false;
++        }
+         station->timer->cancelTimeout();
+ #ifdef YUDI_WIFI_SKYWALK
+@@ -293,4 +312,13 @@
+ #ifdef YUDI_WIFI_SKYWALK
+     if (station->pumping || station->changing) return kIOReturnBusy;
++    if (action==Action::decision) return station->decide(static_cast<const yd_reply *>(request));
++    if (yd_live(s->prompt)) {
++        if (action==Action::join || action==Action::leave || action==Action::cancelJoin) {
++            station->closePrompt();
++            station->publishResult(kIOReturnAborted);
++            return action==Action::join ? kIOReturnBusy : kIOReturnSuccess;
++        }
++        return kIOReturnBusy;
++    }
+     if (action == Action::cancelJoin || action == Action::leave)
+         return station->cancelChoice(action == Action::leave);
+@@ -340,4 +368,16 @@
+         return kIOReturnNotReady;
+ #ifdef YUDI_WIFI_SKYWALK
++    if (join) {
++        if (radio.flags&YW_RADIO_ASSOC) return kIOReturnBusy;
++        return offer();
++    }
++    session->scanned=0;
++    return submitChoice(false);
++#endif
++}
++
++IOReturn YudiStationProbe::submitChoice(bool join)
++{
++#ifdef YUDI_WIFI_SKYWALK
+     if (join && matched) {
+         IOReturn rc = prepareChoice();
+@@ -369,4 +409,8 @@
+ {
+     auto *station = static_cast<YudiStationProbe *>(owner);
++    if (station->session && yd_live(station->session->prompt)) {
++        station->decide(nullptr);
++        return;
++    }
+ #ifdef YUDI_WIFI_INTERFACE
+     // finish() handles rearming on completion and on external cancellation.
+@@ -478,4 +522,8 @@
+     session->notifying = true;
+     if (!joining) {
++        if (status==kIOReturnSuccess && session->cursor.total) {
++            session->scanned=mach_continuous_time();
++            session->lastScan=session->cursor.request.key;
++        }
+         session->result = status;
+         postMessage(YW_DONE_EVENT, &session->result, sizeof(session->result), true);

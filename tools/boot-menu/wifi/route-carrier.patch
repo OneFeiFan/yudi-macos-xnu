@@ -1,0 +1,19 @@
+--- a/XnuEthernet.cpp
++++ b/XnuEthernet.cpp
+@@ -215,6 +215,16 @@
+     XnuEthernet *ethernet = static_cast<XnuEthernet *>(self);
+     for (unsigned quiet = fastPollTicks;;) {
+         bool stop = false;
++        bool up;
++        if (ethernet->fRoute.beginCarrier(up)) {
++            // The family can synchronously re-enter outputPacket.
++            // Never hold the TX lock or the Wi-Fi gate across this call.
++            const auto *medium = up ? ethernet->getSelectedMedium() : nullptr;
++            bool ok = !ethernet->isInactive() && (!up || medium) &&
++                ethernet->setLinkStatus(kIONetworkLinkValid | (up ? kIONetworkLinkActive : 0),
++                                        medium, up ? linkSpeed : 0);
++            ethernet->fRoute.endCarrier(up, ok);
++        }
+         if (ethernet->fRoute.beginPoll(stop)) {
+             ethernet->pollReceive(ethernet->fPollInterface);
+             ethernet->fRoute.endPoll();

@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Only the scan runs outside the GUI thread. No strings cross DataManager,
+// the XML parser, the log, the action arguments, or the refresh state.
+namespace yudi_wifi_menu {
+enum class Phase { idle, scanning, cancelled, empty, ready, confirmed };
+static Phase phase=Phase::idle;
+static std::mutex guard;
+using Lock=std::lock_guard<std::mutex>;
+static int64_t expires;
+static unsigned painted;
+static bool shown,dirty;
+static bool local() {
+    return gRecorder==-1 && !blankTimer.isScreenOff() &&
+        !Fox_Remote_State::ScreenStreamActive() &&
+        !Fox_Remote_State::CommandActive(orsout!=nullptr) &&
+        DataManager::GetIntValue(TW_IS_DECRYPTED)==1;
+}
+static void reset_frame() {
+    painted=0;
+    shown=false;
+    dirty=true;
+}
+static void discard() {
+    if (phase==Phase::idle || phase==Phase::cancelled) return;
+    if (phase==Phase::scanning) {
+        phase=Phase::cancelled;
+    } else {
+        yudi_approve::current().clear();
+        phase=Phase::idle;
+    }
+    reset_frame();
+}
+static void *scan(void *) {
+    auto &item=yudi_approve::current();
+    const bool ok=item.scan();
+    const auto now=yudi_pick::tick();
+    Lock lock(guard);
+    if (phase==Phase::cancelled || !ok || now<0 ||
+        item.label().empty() || item.detail().empty()) {
+        item.clear();
+        phase=phase==Phase::cancelled?Phase::idle:Phase::empty;
+    } else {
+        expires=now+60000;
+        phase=Phase::ready;
+    }
+    reset_frame();
+    return nullptr;
+}
+static bool begin() {
+    Lock lock(guard);
+    if (phase!=Phase::idle) return false;
+    phase=Phase::scanning;
+    reset_frame();
+    pthread_t task;
+    if (pthread_create(&task,nullptr,scan,nullptr)!=0) {
+        phase=Phase::idle;
+        return false;
+    }
+    pthread_detach(task);
+    return true;
+}
+static bool expired() {
+    const auto now=yudi_pick::tick();
+    return phase==Phase::ready && (now<0 || now>=expires);
+}
+// Called only in YudiRecoveryHost::command. Normal startup cannot race a
+// cancelled scan still returning the physical radio to the session owner.
+static bool handoff(bool check) {
+    Lock lock(guard);
+    if (phase==Phase::idle) return true;
+    if (phase!=Phase::confirmed) return false;
+    auto &item=yudi_approve::current();
+    return item.committed && (check || item.arm());
+}
+static bool choose(const std::string &arg) {
+    Lock lock(guard);
+    if (phase!=Phase::ready || expired()) { discard();return false; }
+    if (!shown) return false;
+    auto &item=yudi_approve::current();
+    if (arg=="wifi_accept") {
+        if (!item.confirm() || !item.committed) {discard();return false;}
+        phase=Phase::confirmed;
+    } else {
+        if (arg=="wifi_next") item.next();
+        else item.previous();
+        if (item.label().empty() || item.detail().empty()) { discard();return false; }
+    }
+    reset_frame();
+    return true;
+}
+} // namespace yudi_wifi_menu
+
+void yudi_wifi_cancel() {
+    using namespace yudi_wifi_menu;
+    Lock lock(guard);
+    discard();
+}
+static bool yudi_wifi_page() {
+    return PageManager::GetCurrentPage()=="yudi_wifi_review";
+}
+static void yudi_wifi_refresh() {
+    using namespace yudi_wifi_menu;
+    if (!yudi_wifi_page()) return;
+    const bool safe=local();
+    Lock lock(guard);
+    if (!safe || expired()) discard();
+    if (dirty) { gForceRender.set_value(1);dirty=false; }
+}
+static void yudi_wifi_flipped() {
+    using namespace yudi_wifi_menu;
+    if (!yudi_wifi_page()) return;
+    Lock lock(guard);
+    if (phase==Phase::ready && painted==3 && !expired()) shown=true;
+    painted=0;
+}
+std::string yudi_wifi_text(bool detail) {
+    using namespace yudi_wifi_menu;
+    const bool safe=yudi_wifi_page() && local();
+    Lock lock(guard);
+    if (!safe || expired()) discard();
+    if (phase==Phase::ready) {
+        painted|=detail?2u:1u;
+        auto &item=yudi_approve::current();
+        return detail?item.detail():item.label();
+    }
+    if (detail) return {};
+    if (phase==Phase::scanning) return "正在扫描，可随时返回";
+    if (phase==Phase::empty) return "没找到可用的开放热点，请返回重试";
+    return "授权已取消或过期，请返回重试";
+}

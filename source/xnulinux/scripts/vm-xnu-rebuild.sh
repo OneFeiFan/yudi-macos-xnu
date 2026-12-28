@@ -4,6 +4,10 @@
 # kernelcache is there) relink the kernel collection with Apple's kexts. The kernel's segment slots inside the collection
 # (k27/segaddrs.sh) follow the kernel's size: when kc27-layout.py moves them, the kernel is linked again.
 set -e -o pipefail	# a failed kernel build stops here: never repackage the previous kernel
+case "${YUDI_REC_PEN-0}" in
+  0|1) ;;
+  *) echo "YUDI_REC_PEN must be 0 or 1" >&2; exit 2 ;;
+esac
 # A copied/streamed build script can select its source tree explicitly.
 if [[ -n ${XNULINUX_SRC:-} ]]; then
   src=$(cd "$XNULINUX_SRC" && pwd -P)
@@ -96,7 +100,11 @@ if [ -e out/kc/kc27.bin ]; then
   for n in XnuCPU XnuCpuMetal XnuDisk XnuDisplay XnuDrm XnuEAN XnuEthernet XnuInput; do
     dir="$src/kexts/$n"
     cp "$dir/$n.json" "$manifest_dir/$n.json"
-    python3 scripts/build-native-kext.py "$n" "$dir/$n.cpp" -I "$NETINC" -I "$src/kexts/include" --obj "${KEXT_OBJ:-k27-obj}"
+    input_flags=()
+    if [[ $n == XnuInput && ${YUDI_REC_PEN-0} == 1 ]]; then
+      input_flags=(-D YUDI_REC_PEN=1)
+    fi
+    python3 scripts/build-native-kext.py "$n" "$dir/$n.cpp" "${input_flags[@]}" -I "$NETINC" -I "$src/kexts/include" --obj "${KEXT_OBJ:-k27-obj}"
     NATIVE="$NATIVE $manifest_dir/$n.json"
   done
   if [[ ${YUDI_KC_BUILD_ONLY:-0} == 1 ]]; then

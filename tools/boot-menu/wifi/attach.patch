@@ -1,0 +1,178 @@
+--- a/tools/boot-menu/wifi/controller-abi.py
++++ b/tools/boot-menu/wifi/controller-abi.py
+@@ -215,6 +215,19 @@
+         check = runpy.run_path(str(Path(__file__).with_name('skywalk-abi.py')))['check']
+         initializer, contract['factory'] = check(kc, stock, addresses, names, require, header)
+         extra.append(initializer)
++        # 26B123 only. Verify the read-only state query, not a writable field.
++        enabled = '__ZN25IOSkywalkNetworkInterface9isEnabledEv'
++        va = addresses.get(('com.apple.iokit.IOSkywalkFamily',enabled))
++        require(va and names([enabled]) == ['IOSkywalkNetworkInterface::isEnabled()'],
++                'missing stack state query')
++        import capstone
++        decoder = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
++        with stock.open('rb') as file:
++            file.seek(kc.file_offset(va,16))
++            code = [(o,a) for _,_,o,a in decoder.disasm_lite(file.read(16),va)]
++        require(len(code)==4 and code[1][0]=='ldrb' and code[2:]==[('and','w0, w8, #1'),('ret','')],
++                'unreviewed state result type')
++        extra.append(f'public: bool stackEnabled() __asm__("{enabled}");')
+         contract['queues'] = 'native single-buffer experimental provider'
+     station_projection(include.parent,protocol,impl_names,getters,header is not None)
+     for method, ret in [('setInterfaceRole','OSString *'), ('setInterfaceId','void *')]:
+@@ -310,6 +323,8 @@
+             need += ['IOSkywalk'+k+'CompletionQueue::enqueuePackets' for k in ('Tx','Rx')]
+             need += ['IOSkywalkEthernetInterface::initRegistrationInfo']
+             require(all(any(s.startswith(k+'(') for s in refs) for k in need), 'missing Skywalk provider import')
++            require('IOSkywalkNetworkInterface::isEnabled()' in refs, 'station missing enable guard')
++            info['skywalk']['attachment']='wait up to 2s, read isEnabled before borrow and while leased'
+             info['skywalk']['provider_imports'] = need
+         info['transport']['imports'] = owners
+         orig = []
+--- a/tools/boot-menu/wifi/station-probe.cpp
++++ b/tools/boot-menu/wifi/station-probe.cpp
+@@ -79,7 +79,13 @@
+     IOSkywalkPacket *pendingTx = nullptr;
+     unsigned attachedQueues = 0;
+     bool pumping = false;
+-    enum class Path { idle, acquiring, online, retiring };
++    enum class Path { idle, attaching, acquiring, online, retiring };
++    UInt64 registering = 0, attachStart = 0;
++    bool sawBSD = false;
++    IOReturn ensureWakeTimer();
++    IOReturn startAttachment();
++    IOReturn sampleAttachment();
++    bool lostEndpoint();
+     Path path = Path::idle;
+     IOTimerEventSource *wakeTimer = nullptr;
+     bool matched = false, requested = false;
+@@ -149,6 +155,7 @@
+ #include "wifi-interface.inc"
+ #ifdef YUDI_WIFI_SKYWALK
+ #include "skywalk-port.inc"
++#include "attach-port.inc"
+ #include "leave-guest.inc"
+ #include "skywalk-workloop.inc"
+ #endif
+--- a/tools/boot-menu/wifi/controller-probe.cpp
++++ b/tools/boot-menu/wifi/controller-probe.cpp
+@@ -125,7 +125,8 @@
+         IOReturn rc = yudi_wifi_transfer(this, &port);
+         // Starting the station still permits scanning. Never interpret
+         // controller start as registration or permission to own xnu0.
+-        if (rc) IOLog("YudiWifi: native queue registration unavailable (%x)\n", (unsigned)rc);
++        if (rc == kIOReturnBusy) IOLog("YudiWifi: registration pending or busy\n");
++        else if (rc) IOLog("YudiWifi: native queue registration unavailable (%x)\n", (unsigned)rc);
+     }
+ #endif
+     return true;
+--- a/tools/boot-menu/wifi/wifi-interface.inc
++++ b/tools/boot-menu/wifi/wifi-interface.inc
+@@ -83,6 +83,9 @@
+     if (!++attachment) ++attachment;
+     r.serial = attachment;
+     r.generation = session->identity.generation;
++#ifdef YUDI_WIFI_SKYWALK
++    if (matched && network.holder == this) return startAttachment();
++#endif
+     // A return code from registration does not establish a working ifnet.
+     // Do not use the pointer beyond this check or wait here for matching.
+     if (!bsdInterface() || !session->accepting || isInactive() ||
+@@ -108,6 +111,12 @@
+         disabled = true;
+         return kIOReturnNotReady;
+     }
++#ifdef YUDI_WIFI_SKYWALK
++    if (matched && network.holder == this && !stackEnabled()) {
++        if (netService) disabled = true;
++        return kIOReturnNotReady;
++    }
++#endif
+     if (!(radio.flags & YW_RADIO_ASSOC)) {
+         // Before the first association, discovery must still work. Once a
+         // link was lost the old queues may contain packets for the old AP.
+@@ -120,6 +129,9 @@
+ 
+ void YudiStationProbe::watchInterface()
+ {
++#ifdef YUDI_WIFI_SKYWALK
++    if (timer && session->accepting && !isInactive() && lostEndpoint()) return;
++#endif
+     if (!timer || !session->accepting || isInactive() ||
+         (!observedLink && (!network.holder || disabled))) return;
+     yw_radio radio{};
+--- a/tools/boot-menu/wifi/skywalk-workloop.inc
++++ b/tools/boot-menu/wifi/skywalk-workloop.inc
+@@ -6,6 +6,7 @@
+     if (path != Path::idle || requested || netService || observedLink)
+         return kIOReturnBusy;
+     if (departure.abi && pollDeparture()==kIOReturnBusy) return kIOReturnBusy;
++    if (lostEndpoint()) return kIOReturnNotReady;
+     departure={};
+     if (disabled && network.holder == this) {
+         IOReturn rc = removeInterface();
+@@ -18,8 +19,13 @@
+         IOReturn rc = provision(r);
+         if (rc) return rc;
+     }
+-    if (network.holder != this || !submit || disabled || !bsdInterface())
++    if (network.holder != this || !submit || disabled || !bsdInterface() || !stackEnabled())
+         return kIOReturnNotReady;
++    return ensureWakeTimer();
++}
++
++IOReturn YudiStationProbe::ensureWakeTimer()
++{
+     if (wakeTimer) return kIOReturnSuccess;
+     clock_interval_to_absolutetime_interval(1, kSecondScale, &leaseTicks);
+     if (leaseTicks < 4) return kIOReturnError;
+@@ -53,6 +59,11 @@
+ 
+ void YudiStationProbe::serviceData()
+ {
++    if (path == Path::attaching) {
++        IOReturn rc = sampleAttachment();
++        if (rc != kIOReturnBusy) IOLog("YudiWifi: deferred registration result %x\n",(unsigned)rc);
++        return;
++    }
+     if (path == Path::retiring) return attemptRelease();
+     if (path == Path::idle) {
+         if (departure.abi) {
+@@ -122,7 +133,7 @@
+     path = Path::retiring;
+     closeAttempts = 0;
+     disabled = true;
+-    wakeTimer->cancelTimeout();
++    if (wakeTimer) wakeTimer->cancelTimeout();
+     // Stop the lease before posting a synchronous local link-down. This
+     // notification describes the guest path, not host radio power or AP.
+     returnNet(false);
+@@ -152,7 +163,7 @@
+     }
+     // Allow drain and completion reentry. A permanently blocked family
+     // must keep the holder retained. No unbounded retry or renewed lease.
+-    if (session->accepting && !isInactive() && closeAttempts < 5 &&
++    if (wakeTimer && session->accepting && !isInactive() && closeAttempts < 5 &&
+         wakeTimer->setTimeoutMS(5u << closeAttempts) == kIOReturnSuccess) {
+         ++closeAttempts;
+         return;
+@@ -164,6 +175,10 @@
+ IOReturn YudiStationProbe::cancelChoice(bool leave)
+ {
+     if (!matched) return kIOReturnUnsupported;
++    if (leave && path == Path::attaching) {
++        retirePort();
++        return kIOReturnUnsupported;
++    }
+     if (leave && departure.abi) {
+         if (path==Path::retiring && closeAttempts>=5) attemptRelease();
+         return pollDeparture();
+@@ -179,7 +194,7 @@
+     } else if (!leave) {
+         return kIOReturnNotReady;
+     } else if (path == Path::retiring) {
+-        wakeTimer->cancelTimeout();
++        if (wakeTimer) wakeTimer->cancelTimeout();
+         attemptRelease();
+     }
+     // JOIN_ABORT cancels the local outstanding WCL request and revokes

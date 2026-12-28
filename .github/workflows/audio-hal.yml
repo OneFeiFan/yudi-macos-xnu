@@ -1,0 +1,51 @@
+name: Inspect experimental XnuAudio (arm64e)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audio-hal:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: AFK-surf/xnulinux
+          ref: e1aacf6ce3018139ac3457b0e540056818fd3af1
+          path: out/audio-upstream
+          sparse-checkout: |
+            tools/hosted/xnu-sound
+            kexts/XnuShm
+            LICENSES
+          persist-credentials: false
+      - name: Check source identity and package rejection cases
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C out/audio-upstream rev-parse HEAD)" = e1aacf6ce3018139ac3457b0e540056818fd3af1
+          python3 -B tests/test_fox_audio_package.py -v
+      - name: Link the experimental bundle with Xcode
+        run: |
+          set -eu
+          xcodebuild -version
+          python3 -B tools/boot-native/audio-hal/build.py \
+            out/audio-upstream/tools/hosted/xnu-sound out/audio-linked --xcode
+      - name: Check HAL, source pairing and archive contents
+        run: |
+          set -eu
+          python3 -B tools/boot-native/audio-hal/verify.py \
+            out/audio-upstream out/audio-linked out/audio-inspect "$GITHUB_SHA"
+          cd out/audio-inspect
+          shasum -a 256 -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: experimental-XnuAudio-arm64e
+          path: out/audio-inspect/
+          if-no-files-found: error
+          retention-days: 7

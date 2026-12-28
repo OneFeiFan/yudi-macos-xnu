@@ -1,0 +1,22 @@
+    if (arg.compare(0,6,"audio_")==0 || yudi_audio_page()) {
+        auto abandon=[](){yudi_audio_cancel();return 1;};
+        if (yudi_requested) return 1;
+        if (simulate || !yudi_main || !yudi_wifi_menu::local() || !host.ready() ||
+            yudi_pick::current().committed || yudi_wifi_menu::require_both) return abandon();
+        if (arg=="audio_list") {
+            if (!yudi_audio_page()) return abandon();
+            yudi_audio_cancel();
+            yudi_wifi_cancel();
+            yudi_pick::current().clear();
+            if (!yudi_wifi_menu::handoff(true) || !yudi_audio::begin()) return 1;
+            return 0;
+        }
+        if (!yudi_audio_page() || !yudi_audio::choose(arg)) return 1;
+        if (arg!="audio_accept") return 0;
+        gr_color(0,0,0,255);
+        gr_fill(0,0,gr_fb_width(),gr_fb_height());
+        gr_flip();
+        yudi_requested=true;
+        DataManager::SetValue("tw_gui_done",1);
+        return 0;
+    }

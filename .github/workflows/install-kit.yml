@@ -25,6 +25,39 @@ on:
       - '.github/workflows/install-kit.yml'
       - '.github/scripts/install-kit.sh'
       - 'tools/prepare-kit.py'
+      - 'tools/boot-menu/**'
+      - 'tools/build-kmods.sh'
+      - '.github/workflows/fki-modules.yml'
+      - 'manifests/rec-inputs.json'
+      - 'tests/test_fox_local.py'
+      - 'tests/test_fox_packaged.py'
+      - 'tests/test_fox_onboard.py'
+      - 'tests/test_fox_file_save.py'
+      - 'tests/test_fox_first_save.py'
+      - 'tests/test_fox_fetch_client.py'
+      - 'tests/test_fox_switch_delivery.py'
+      - 'tests/test_fox_wifi_switch*'
+      - 'tests/test_fox_audio_resume.*'
+      - 'tests/test_fox_storage_host.py'
+      - 'tests/fox_storage_host.cpp'
+      - 'tests/test_fox_file_first.py'
+      - 'tests/test_fox_input_pair.py'
+      - 'tests/test_fox_file_link.py'
+      - 'tests/test_fox_first_use.py'
+      - 'docs/REC-LOCALE.md'
+      - 'tests/fox_files_link.c'
+      - 'tests/fox_files_flow.c'
+      - 'tests/test_fox_file_pick.py'
+      - 'tests/test_fox_file_bundle.py'
+      - 'tests/test_fox_wifi_*.py'
+      - 'tests/test_fox_combined_*.py'
+      - 'tests/run_fox_combined_flow.sh'
+      - 'tests/fox_combined_flow.c'
+      - 'tests/test_fox_joint_pair.py'
+      - 'tests/test_fox_input_resume.*'
+      - 'tests/test_fox_power_wake.*'
+      - 'tests/fox_wifi_*'
+      - 'tests/fox_files_pick.cpp'
       - 'tools/installer/**'
       - 'tools/build.py'
       - 'magisk/**'
@@ -105,6 +138,13 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y libslirp-dev
           bash tools/installer/network/build.sh network
+          if [[ "$LOANS" == 1 ]]; then
+            cc -O2 -Wall -Wextra -Wno-unused-parameter -Werror tests/fox_files_link.c -lslirp -o "$RUNNER_TEMP/files-link"
+            YUDI_FILES_FIXTURE="$RUNNER_TEMP/files-link" python3 -B tests/test_fox_file_link.py -v
+            (cd network && find . -type f ! -name REC-NETWORK.sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > REC-NETWORK.sha256)
+          fi
+        env:
+          LOANS: ${{ needs.profile.outputs.loans }}
       - uses: actions/upload-artifact@v4
         with:
           name: yudi-guest-network
@@ -131,6 +171,65 @@ jobs:
         with:
           pattern: '{yudi-device-kit,yudi-fki-5.10.272-modules,yudi-guest-kernel-arm64e}'
           path: inputs
+      - uses: actions/download-artifact@v4
+        if: needs.profile.outputs.loans == '1'
+        with:
+          name: yudi-rec-host
+          path: inputs/rec-host
+      - uses: actions/download-artifact@v4
+        if: needs.profile.outputs.loans == '1'
+        with:
+          name: yudi-rec-wlan-module
+          path: inputs/rec-wlan-module
+      - name: Cross-build the independent station from this run's network libraries
+        if: needs.profile.outputs.loans == '1'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross pkg-config dpkg-dev kmod libdrm-dev
+          YUDI_REC_SCAN=1 bash tools/boot-menu/wifi/build.sh --same-run-network inputs/network inputs/rec-station
+          bash tools/boot-menu/files/build-pick.sh inputs/rec-station inputs/rec-files
+          bash tools/boot-menu/files/first/build.sh inputs/rec-station inputs/rec-files inputs/rec-onboard
+          python3 -IB tests/test_fox_wifi_choice.py -v
+          python3 -IB tests/test_fox_wifi_offers.py -v
+          python3 -IB tests/test_fox_wifi_permit.py
+          python3 -IB tests/test_fox_joint_pair.py
+          python3 -IB tests/test_fox_power_wake.py
+          python3 -IB tests/test_fox_wifi_ui.py
+          python3 -IB tests/test_fox_fetch_client.py -v
+          python3 -IB tests/test_fox_switch_delivery.py -v
+          python3 -IB tests/test_fox_wifi_switch_guest.py -v
+          python3 -IB tests/test_fox_wifi_switch_drain.py
+          python3 -IB tests/test_fox_storage_host.py -v
+          python3 -IB tests/test_fox_audio_resume.py -v
+          python3 -IB tests/test_fox_input_resume.py -v
+          python3 -IB tests/test_fox_wifi_lease.py -v
+          python3 -IB tests/test_fox_wifi_resume.py -v
+      - name: Replay interface handoff and single-document transfer with this station
+        if: needs.profile.outputs.loans == '1' && github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y qemu-user-static perl patch
+          test -x /usr/bin/qemu-aarch64-static
+          build="$RUNNER_TEMP/rec-files"
+          bash tools/boot-menu/files/build-flow.sh inputs/rec-station "$build"
+          export YUDI_RADIO_LIBS="$PWD/inputs/rec-station/run"
+          export QEMU_AARCH64=/usr/bin/qemu-aarch64-static
+          export YUDI_FLOW_FIXTURE="$build/flow"
+          export YUDI_EXCHANGE_ARM64="$build/helper/yudi-exchange"
+          export YUDI_FLOW_OUT="$RUNNER_TEMP" YUDI_FILES_WIFI=0
+          python3 -B tests/test_fox_file_flow.py -v
+          python3 -B tests/test_fox_file_menu.py -v Menu.test_menu_import_export Menu.test_cancel_name_and_direct_route
+          python3 -B tests/test_fox_wifi_dhcp.py inputs/rec-station "$QEMU_AARCH64" \
+            --same-run-network inputs/network --frames out/rec-frames
+          YUDI_ROUTE_FRAMES="$PWD/out/rec-frames" python3 -B tests/test_fox_wifi_route.py -v
+          bash tools/boot-menu/files/build-flow.sh inputs/rec-station "$build-wifi" --wifi-route
+          export YUDI_FILES_WIFI=1 YUDI_FLOW_FIXTURE="$build-wifi/flow"
+          export YUDI_EXCHANGE_ARM64="$build-wifi/helper/yudi-exchange"
+          python3 -B tests/test_fox_file_menu.py -v
+          bash tools/boot-menu/files/build-authorize.sh inputs/rec-station "$build-authorize"
+          export YUDI_AUTHORIZE_ARM64="$build-authorize/yudi-file-authorize"
+          python3 -B tests/test_fox_file_authorize.py -v
+          YUDI_PICK_BUILD="$PWD/inputs/rec-files" python3 -B tests/test_fox_file_pick.py -v
       - name: Verify fixed inputs for the published candidate
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
@@ -173,6 +272,18 @@ jobs:
         run: |
           bash .github/scripts/install-kit.sh inputs dist
           jq -e --arg expected "$MEMORY" '(.memory_profile // "contiguous") == $expected' dist/kernel/kernel.json
+      - name: Replay single-file transfer during uplink changes with assembled programs
+        if: needs.profile.outputs.loans == '1' && github.event_name == 'workflow_dispatch'
+        run: |
+          bash tests/run_fox_combined_flow.sh inputs/rec-station inputs/rec-files dist/rec-files "$RUNNER_TEMP/joint"
+      - name: Receive a document with the Finder client fetched from the assembled kit
+        if: needs.profile.outputs.loans == '1' && github.event_name == 'workflow_dispatch'
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/first"
+          export YUDI_PICK_BUILD="$RUNNER_TEMP/first" QEMU_AARCH64=/usr/bin/qemu-aarch64-static
+          export YUDI_FIRST_FLOW="$PWD/inputs/rec-files/flow" YUDI_ONBOARD_BUILD="$PWD/inputs/rec-onboard"
+          export YUDI_INSTALLER_DIR="$PWD/dist" TMPDIR="$YUDI_PICK_BUILD"
+          python3 -IB tests/test_fox_first_save.py -v
       - name: Test installer and local Anland signing with a disposable CI key
         run: |
           export PATH="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1):$PATH"
@@ -185,6 +296,14 @@ jobs:
           python3 -B dist/yudi.py sign --state "$RUNNER_TEMP/yudi-private"
           apksigner verify --verbose "$RUNNER_TEMP/yudi-private/anland.apk"
           python3 -B dist/prepare.py --check
+          python3 -IB tests/test_fox_local.py
+          YUDI_INSTALLER_DIR="$GITHUB_WORKSPACE/dist" python3 -B tests/test_fox_packaged.py
+          YUDI_INSTALLER_DIR="$GITHUB_WORKSPACE/dist" python3 -IB tests/test_fox_file_bundle.py
+          if [[ -d dist/rec-files ]]; then
+            YUDI_SAVE_OUT="$RUNNER_TEMP" YUDI_INSTALLER_DIR="$GITHUB_WORKSPACE/dist" \
+              python3 -IB tests/test_fox_file_save.py -v
+          fi
+          YUDI_INSTALLER_DIR="$GITHUB_WORKSPACE/dist" python3 -IB tests/test_fox_wifi_boot_menu.py -v
           (cd tests && python3 -B -m unittest test_candidate_binding test_guest_permissions test_b13_delivery)
           python3 -B tests/test_runtime_update.py
           node tests/test_update_channel.js

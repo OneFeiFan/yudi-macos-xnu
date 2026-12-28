@@ -1,0 +1,98 @@
+SPDX-License-Identifier: GPL-3.0-or-later
+--- a/tools/boot-native/native.c
++++ b/tools/boot-native/native.c
+@@ -172,4 +172,6 @@
+ struct input {
+     struct input_absinfo x,y;
++    int sent_x,sent_y,tracking,sent_tracking;
++    unsigned discard;
+     int slot, down, sent, changed, drop, upkey, downkey, request;
+ #if YUDI_REC_KEYBOARD
+@@ -198,7 +200,10 @@
+     memcpy(packet,&msg,sizeof(msg)); memcpy(packet+sizeof(msg),&ev,sizeof(ev));
+     if (send(fd,packet,sizeof(packet),MSG_DONTWAIT|MSG_NOSIGNAL)!=(ssize_t)sizeof(packet)) return -1;
++    in->sent_x=in->x.value; in->sent_y=in->y.value;
++    in->sent_tracking=in->tracking;
+     in->sent=in->down; in->changed=0;
+     return 0;
+ }
++#include "input-resume.h"
+ static inline void volume_sample(struct input *in, int code, int value) {
+     if (code==KEY_VOLUMEUP || code==KEY_VOLUMEDOWN) {
+@@ -215,11 +220,23 @@
+     if (ev->type==EV_KEY) volume_sample(in,code,value);
+ #endif
+-    if (!touch) return 0;
+-    if (ev->type==EV_SYN && code==SYN_DROPPED) {in->drop=1;in->down=0;in->changed=1;}
+-    if (ev->type==EV_SYN && code==SYN_REPORT) {in->drop=0;return emit(in,fd);}
++    if (!touch || (in->discard&1)) return 0;
++    if (ev->type==EV_SYN && code==SYN_DROPPED) {in->drop=1;in->changed=0;return 0;}
++    if (ev->type==EV_SYN && code==SYN_REPORT) {
++        // Ignore the remainder of this read. A state snapshot can be
++        // newer than every report in it, including a replacement finger.
++        if (in->drop) {in->drop=0;in->discard|=1;return 0;}
++        return emit(in,fd);
++    }
+     if (ev->type!=EV_ABS || in->drop) return 0;
+     if (code==ABS_MT_SLOT) in->slot=value;
+     if (in->slot) return 0;
+-    if (code==ABS_MT_TRACKING_ID) in->down=value>=0;
++    if (code==ABS_MT_TRACKING_ID) {
++        if (in->sent && value>=0 && value!=in->sent_tracking) {
++            in->drop=1;in->changed=0;
++            return 0;
++        }
++        in->tracking=value;
++        in->down=value>=0;
++    }
+     else if (code==ABS_MT_POSITION_X) in->x.value=value;
+     else if (code==ABS_MT_POSITION_Y) in->y.value=value;
+@@ -353,5 +370,5 @@
+         if (ready<0) goto out;
+ #if YUDI_REC_KEYBOARD
+-        if (hub.dir && yk_resume(&hub,cl.fd[DATA])) {
++        if (yr_resume(&input,&hub,&pens,pf+3,n,cl.fd[DATA],ready)) {
+             close_fd(&cl.fd[DATA]);
+             goto out;
+@@ -408,4 +425,8 @@
+                     goto out;
+                 }
++            if (i==3 && (input.discard&1) && yr_discard(&input,pf+3,1,cl.fd[DATA])) {
++                close_fd(&cl.fd[DATA]);
++                goto out;
++            }
+         }
+ #if YUDI_REC_PEN
+--- a/tools/boot-native/keyboard-hotplug.h
++++ b/tools/boot-native/keyboard-hotplug.h
+@@ -19,5 +19,6 @@
+     char node[32];
+     int64_t offset_upper;
+-    bool sampled;
++    bool sampled, boot_clock;
++    int64_t resume_after_us;
+ };
+ 
+@@ -108,4 +109,9 @@
+         return -1;
+     }
++    // Changing evdev's clock flushes a nonempty queue. Do it only on
++    // a newly selected reader, never on the live keyboard at resume.
++    int clock=CLOCK_BOOTTIME;
++    h->boot_clock=!ioctl(winner,EVIOCSCLOCKID,&clock);
++    h->resume_after_us=0;
+     strcpy(h->node,selected);
+     h->source = priority;
+@@ -158,6 +164,11 @@
+         return yk_scan(h, pf, data);
+     }
+-    for (ssize_t i=0; i<bytes/(ssize_t)sizeof(batch[0]); ++i)
++    for (ssize_t i=0; i<bytes/(ssize_t)sizeof(batch[0]); ++i) {
++        if (h->resume_after_us) {
++            int64_t stamp=(int64_t)batch[i].input_event_sec*1000000+batch[i].input_event_usec;
++            if (stamp<=h->resume_after_us) continue;
++        }
+         if (yk_feed(&h->keys, data, h->keys.owner, &batch[i])) return -1;
++    }
+     return 0;
+ }

@@ -1,0 +1,23 @@
+--- a/XnuEthernet.cpp
++++ b/XnuEthernet.cpp
+@@ -28,2 +28,3 @@
+ #include "net-handoff.inc"
++#include "resume-match.h"
+ 
+@@ -106,3 +107,3 @@
+         thread_deallocate(thread);
+-        publishResource("YudiXnu0Gate", this);
++        // The RX thread publishes the matching gate only after R2 is ready.
+     } else {
+@@ -215,2 +216,3 @@
+     XnuEthernet *ethernet = static_cast<XnuEthernet *>(self);
++    YwMatchWatch watch{};
+     for (unsigned quiet = fastPollTicks;;) {
+@@ -232,2 +234,3 @@
+         if (stop) {
++            watch.close(ethernet);
+             OSSafeReleaseNULL(ethernet->fPollInterface);
+@@ -236,2 +239,3 @@
+         }
++        watch.poll(ethernet);
+         if (ethernet->fActive) {

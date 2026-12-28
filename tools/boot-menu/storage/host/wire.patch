@@ -1,0 +1,223 @@
+--- a/wire.h
++++ b/wire.h
+@@ -4,13 +4,13 @@
+-
++
+ // Existing input_in record ABI, never an EV_KEY, EV_ABS or pen event.
+ enum {
+-    YP_TYPE=0x5942, YP_UNKNOWN_PERCENT=127, YP_WAKE=1<<14,
++    YS_TYPE=0x5953, YP_TYPE=0x5942, YP_UNKNOWN_PERCENT=127, YP_WAKE=1<<14,
+     YP_CHARGING=1, YP_DRAINING=2, YP_FULL=3, YP_NOT_CHARGING=4,
+     YP_NONE=0, YP_NO=1, YP_YES=2,
+     YP_TAG=0x5955, YP_SECONDS=15, YP_TTL=3*YP_SECONDS
+ };
+ struct yp_record { uint16_t type,code; uint32_t value; };
+-struct yp_sample { uint32_t boot_s,utc_s,mah,flags; };
++struct yp_sample { uint32_t boot_s,utc_s,mah,flags,space; };
+-
++
+ static inline int yp_coherent(struct yp_sample s)
+ {
+@@ -44,21 +44,41 @@
+     }
+ }
+-
++
++// One optional prefix. Older receivers ignore it, then read the identical
++// four-record power sample. Loss, reordering or an old sender means unknown.
++static inline void ys_encode(struct yp_record out[5],uint16_t sequence,struct yp_sample s)
++{
++    out[0].type=YS_TYPE;
++    out[0].code=(uint16_t)(((s.space&3)<<14)|(sequence&0x3fff));
++    out[0].value=s.boot_s;
++    yp_encode(out+1,sequence,s);
++}
++
+ #ifdef __cplusplus
+ static_assert(sizeof(yp_record)==8,"input_in event size");
+ struct YudiPowerReceive {
+     unsigned next=0,seq=0;
+     yp_sample pending{};
+-    uint32_t last_boot=0;
++    uint32_t last_boot=0, prefix_boot=0;
++    unsigned prefix_code=0;
+     // An input read may end between records. Any other event interrupts
+     // a partial sample but is still processed by the normal HID path.
+     bool feed(unsigned type,unsigned code,uint32_t v) {
+-        if (type!=YP_TYPE) { next=0; return false; }
++        if (type!=YP_TYPE) {
++            next=0;
++            prefix_boot=type==YS_TYPE ? v : 0;
++            prefix_code=code;
++            return false;
++        }
+         unsigned part=code>>14;
+         if (!part) { seq=code&0x3fff; next=0; }
+-        if (part!=next || seq!=(code&0x3fff)) { next=0; return false; }
++        if (part!=next || seq!=(code&0x3fff)) { next=0; prefix_boot=0; return false; }
+         ++next;
+-        if (!part) pending.boot_s=v;
++        if (!part) {
++            pending.boot_s=v;
++            pending.space=prefix_boot==v && (prefix_code&0x3fff)==seq ? prefix_code>>14 : 0;
++        }
++        prefix_boot=0;
+         if (part==1) pending.utc_s=v;
+         if (part==2) pending.mah=v;
+         if (part!=3) return false;
+--- a/host.h
++++ b/host.h
+@@ -10,6 +10,94 @@
+ #include <unistd.h>
+ #include "bridge-keyboard.h"
+-
++
++// SPDX-License-Identifier: MIT
++#include <sys/statvfs.h>
++#include <sys/stat.h>
++
++#ifdef YP_REPLAY
++#define YS_PARAM "disk-path"
++#define YS_ROOT "."
++#else
++#define YS_PARAM "/sys/module/xnu/parameters/disk"
++#define YS_ROOT "/"
++#define ys_statvfs fstatvfs
++#endif
++#ifdef O_PATH
++#define YS_PATH O_PATH
++#else
++#define YS_PATH __O_PATH   // glibc with _GNU_SOURCE disabled
++#endif
++
++// Only available (not root-reserved) data blocks. Never multiply untrusted
++// counters, nor estimate available backing space from APFS or image length.
++static unsigned ys_level(const struct statvfs *fs)
++{
++    if (!fs->f_frsize || !fs->f_blocks || fs->f_bfree>fs->f_blocks ||
++        fs->f_bavail>fs->f_bfree || (fs->f_flag&ST_RDONLY)) return 0;
++    if (fs->f_bavail<=268435456u/fs->f_frsize) return 3;
++    if (fs->f_bavail<=1073741824u/fs->f_frsize) return 2;
++    return 1;
++}
++
++// The read-only XNU disk parameter must match the same path grammar as
++// tools/installer/yudi.py. No path, identity or block count leaves this thread.
++static int ys_disk(void)
++{
++    char path[4096];
++    int fd=open(YS_PARAM,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
++    if (fd<0) return -1;
++    ssize_t n=read(fd,path,sizeof path);
++    close(fd);
++    if (n<2 || n>=(ssize_t)sizeof path || path[n-1]!='\n' || memchr(path,0,n)) return -1;
++    path[n-1]=0;
++    static const char root[]="/data/local/tmp/";
++    if (strncmp(path,root,sizeof root-1) || !strchr(path+sizeof root-1,'/') ||
++        !strcmp(path,"/data/local/tmp/xnu/mac2.img")) return -1;
++    const char *suffix=strrchr(path,'.');
++    if (!suffix || (strcmp(suffix,".img") && strcmp(suffix,".raw"))) return -1;
++
++    // One component at a time, no symlinks, no read access on the image.
++    const int flags=YS_PATH|O_NOFOLLOW|O_CLOEXEC;
++    fd=open(YS_ROOT,flags|O_DIRECTORY);
++    char *name=path+1;
++    while (fd>=0) {
++        char *next=strchr(name,'/');
++        if (next) *next=0;
++        if (!*name || *name=='.' ||
++            name[strspn(name,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")]) {
++            close(fd);
++            return -1;
++        }
++        int child=openat(fd,name,flags|(next?O_DIRECTORY:0));
++        close(fd);
++        fd=child;
++        if (!next) break;
++        name=next+1;
++    }
++    return fd;
++}
++
++// Single sampler, scoped to the lifetime of the paired REC bridge. A lost
++// binding or substituted inode is not a healthy reading.
++static unsigned ys_measure(void)
++{
++    static struct stat bound;
++    static int pinned;
++    int fd=ys_disk();
++    if (fd<0) return 0;
++    struct stat st;
++    struct statvfs fs;
++    unsigned level=0;
++    if (!fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_size>0 &&
++        (!pinned || (st.st_dev==bound.st_dev && st.st_ino==bound.st_ino))) {
++        if (!pinned) { bound=st; pinned=1; }
++        if (!ys_statvfs(fd,&fs)) level=ys_level(&fs);
++    }
++    close(fd);
++    return level;
++}
++
++
+ #ifndef YP_REPLAY
+ #define YP_SUPPLY "/sys/class/power_supply/"
+ #endif
+@@ -58,6 +146,7 @@
+ static struct yp_sample yp_measure(void)
+ {
+     struct yp_sample s={.flags=YP_UNKNOWN_PERCENT};
++    s.space=ys_measure();
+     unsigned status=yp_status();
+     unsigned installed=yp_bool(YP_SUPPLY "battery/present");
+     unsigned online=yp_bool(YP_SUPPLY "usb/online");
+@@ -84,7 +173,7 @@
+     if (boot_ms<mono_ms || boot_ms<1000 || !utc_s || utc_s>UINT32_MAX ||
+         boot_ms/1000>UINT32_MAX) return 0;
+     uint64_t gap=boot_ms-mono_ms;
+-    if (read_ms>1000) { s->mah=0; s->flags=YP_UNKNOWN_PERCENT; }
++    if (read_ms>1000) { s->mah=0; s->flags=YP_UNKNOWN_PERCENT; s->space=0; }
+     if (*last_gap!=UINT64_MAX && gap>*last_gap+2000) s->flags|=YP_WAKE;
+     *last_gap=gap;
+     s->boot_s=(uint32_t)(boot_ms/1000);
+@@ -153,8 +242,8 @@
+     struct timespec t;
+     if (clock_gettime(CLOCK_BOOTTIME,&t) || t.tv_sec<s.boot_s ||
+         t.tv_sec-s.boot_s>=YP_SECONDS) return;
+-    struct yp_record records[4];
+-    yp_encode(records,++yp_latest.sequence,s);
++    struct yp_record records[5];
++    ys_encode(records,++yp_latest.sequence,s);
+     (void)bridge_keyboard_append(k,fd,records,sizeof records);
+ }
+ #endif
+--- a/guest.h
++++ b/guest.h
+@@ -45,6 +45,7 @@
+             owner->removeProperty("YudiPowerHostUTC");
+             owner->removeProperty("YudiPowerGuestUTC");
+             owner->removeProperty("YudiPowerUptime");
++            owner->removeProperty("YudiWorkSpace");
+             owner->removeProperty("YudiPowerSuspendGap");
+             deadline=0;
+         }
+@@ -57,7 +58,7 @@
+         else if (removing) unplug();
+     }
+     bool event(IOService *owner,unsigned type,unsigned code,uint32_t value) {
+-        if (!rx.feed(type,code,value)) return type==YP_TYPE;
++        if (!rx.feed(type,code,value)) return type==YP_TYPE || type==YS_TYPE;
+         yp_sample s=rx.pending;
+         uint64_t delta=0;
+         clock_interval_to_absolutetime_interval(YP_TTL,kSecondScale,&delta);
+@@ -74,6 +75,10 @@
+         // skewed calendars are indistinguishable. Suppress both as stale.
+         uint64_t a=s.utc_s,b=utc;
+         bool current=(a>b?a-b:b-a)<=10;
++        // One stamped OSNumber. A torn IORegistry view cannot associate a
++        // previous disk level with a more recent power reading.
++        if (current) owner->setProperty("YudiWorkSpace",((uint64_t)s.boot_s<<2)|s.space,64);
++        else owner->removeProperty("YudiWorkSpace");
+         unsigned pct=s.flags&127, status=(s.flags>>7)&7, online=(s.flags>>12)&3;
+         const char *const names[]={"","Charging","Discharging","Full","Not charging"};
+         if (current && pct<=100) owner->setProperty("YudiBatteryPercent",pct,32);

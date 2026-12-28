@@ -79,6 +79,162 @@ python3 -B -m unittest discover -s tests -p 'test_fox_*.py' -v
 
 **上述生成物是补丁和 ramdisk 输入，不能直接刷写。** 设备树有自己的中文资源覆盖，`yudi-device-menu.patch` 和 `yudi-orangefox-once.patch` 必须同时使用。独立启动不依赖实验 Magisk ZIP。
 
+### 复用橙狐服务（可选实验）
+
+保持正常版的 `prepare` 与增量打包入口。独立启动沿用当前 Recovery 的内核、解密后的文件系统、设备驱动和 init。文件管理界面已随 GUI 交接停止，无需结束 recovery 主进程。保留调试、充电、温控、解密和输入服务。独立会话不会自动提供 Wi-Fi，虚拟网卡 `xnu0` 存在不能证明有可用上行。
+
+若要试验拔线状态下释放 MTP，完整构建时只把下节的 `prepare` 换成 `prepare-idle`，使用新的空输出目录，后续仍用 `build`、`verify`。仅生成补丁时给 `recovery-kit.py` 加 `--idle-mtp`。这会在标准补丁后附加 `idle-mtp.patch`，需要重新编译橙狐主程序。只有下述固定的旧构建可以走增量路线。
+
+* 只在预检通过、屏幕交接成功、真实控制器报告 `not attached`、Type-C 无连接伙伴、USB 角色为 `none` 或 `device`、`usb/online` 为 0 时，临时停止已启用的 MTP 子进程。控制器挂起、连接电脑、正切换角色、设置已关闭或检测不确定时保持现状。不要用 `dummy_udc` 判断连接。
+* 正常退出或启动中途失败后，等待显示进程和 XNU 结束，交还屏幕并恢复本次暂停的 MTP。若中途插线，回到橙狐恢复 MTP 时可能发生 USB 重新枚举。恢复失败时记录 `restore-failed`，允许 GUI 恢复以便人工处理。
+* 本地用例为 `python3 -B -m unittest discover -s tests -p test_fox_entry.py -k idle_mtp` 和 `python3 -B -m unittest discover -s tests -p test_fox_recovery.py -k ramdisk`。上机时应分别检查接线分支 `YUDI_RECOVERY_MTP=unchanged` 和离线分支 `paused`、`restored`，确认文件传输恢复、设置未变、ADB 连接无意外中断，并用实际私有页和可用内存判断收益。不能把父子进程 RSS 直接相加。
+
+**USB 修改来源。** [固定上游](https://gitlab.com/OrangeFox/bootable/Recovery/-/blob/0f7831d3240f4c3925a0b5fd7d2c907ddf8704c2/partitionmanager.cpp#L3177-3208)停用 MTP 会切换 USB 配置，并在等待前清空子进程号。候选仅在临时退出时保留偏好，并在调用等待前保存具体 PID。[设备树的 USB 规则](https://github.com/OneFeiFan/device_xiaomi_yudi/blob/ea948e195f842f20c39ee0cc8a1327058ae668b7/recovery/root/init.recovery.qcom.rc#L22-L48)负责首次 USB 角色设置。早期 [UDC 重绑](https://github.com/OneFeiFan/device_xiaomi_yudi/commit/c1bd18ad24157d22709249f28aabb8b7641967e7) 已由[单次连接](https://github.com/OneFeiFan/device_xiaomi_yudi/commit/a678c2c994aa2953813957b31fe1ac463e9df64b)取代。旧笔记中的 `sys.usb.otg_active` 也已撤销。重启后的偶发失联尚未归因。需在下次自然复现时对齐控制器状态、USB 属性、UDC 绑定和主机首次枚举时间。
+
+#### 旧版 MTP 增量验证记录
+
+以下两条历史命令属于旧版菜单，只用于理解已验收构建。当前源码要显示本地启动记录，需使用[带 `--history` 的联合构建](REC-JOINT-INPUT.md)。请勿混用。
+
+只适用于保留了原路径 Ninja 构建目录、输入和对象的 `3e2f3551…` 构建。常规用户请走下节完整构建。增量脚本在两个独立的可写层内重编受影响的目标并重新链接。对照组必须逐字节复现原程序。打包时先复现已验收的双路显示和触控版 ramdisk，再替换主程序。所有输出路径都应是新目录。
+
+```bash
+set -e
+bash tools/boot-menu/relink-mtp.sh "$FOX16" "$ORIGINAL_BUILD" out/mtp-link
+bash tools/boot-menu/repack-panel.sh "$FOX16" "$ORIGINAL_BUILD" out/mtp-image --idle-mtp out/mtp-link
+(cd out/mtp-image && sha256sum --strict -c SHA256SUMS)
+```
+
+本批候选 `c0a252e3…` 两次打包一致。解包对照 `03f118d5…` 的 4,411 项，仅 `system/bin/recovery` 内容改变，程序摘要由 `04c5acfb…` 变为 `c91024d4…`。控制组和候选均有三个非目标 proto 依赖文件缺失警告，主程序完成链接。真实 Linux 子进程用例确认仅收回 MTP 对应的子进程。模拟覆盖 USB 和启动失败分支，本次实机已切换到此候选并验证接线启动，记录为 `YUDI_RECOVERY_MTP=unchanged`。未验证拔线暂停、退出恢复与内存收益。保留前一版及其安装包摘要。
+
+#### 在橙狐只读核对无线模块
+
+仅针对平台驱动绑定 `cnss-qca6490` 的 yudi。需要已连接的 OrangeFox、Linux 上的 Python、kmod、LZ4 和 adb。用当前槽配套 `vendor_boot` 备份及含 `modules/Module.symvers` 的本机安装包。工具只在临时挂载命名空间只读访问当前槽 `vendor_dlkm`。无线模块属于厂商文件，请留在私有目录，勿提交。
+
+```bash
+set -eu
+umask 077
+work=$(mktemp -d)
+trap 'rm -f "$work/qca6490.ko"; rmdir "$work"' EXIT
+adb -s "$SERIAL" exec-out "$(cat tools/boot-menu/read-wifi-module.sh)" </dev/null > "$work/qca6490.ko"
+python3 -B tools/boot-menu/check-vendor.py "$VENDOR_BOOT" "$KIT_ZIP" --wifi-only "$work/qca6490.ko"
+```
+
+本次无线模块 `d7e2731c…` 引入 506 项符号。与 27 个配套模块共核对 2,356 项，版本不匹配为 0。REC 中已加载 7 个直接依赖，能看到板载固件。该核对不加载驱动、不读取无线密码，也不配置网络。厂商 `wpa_supplicant` 所需的 Wi-Fi HIDL、QMI 等库在当前 REC 系统库目录不齐。[独立联网实测](#独立模式联网)另行验证了无线接口、临时开放热点关联、地址获取与访客 `xnu0` 转发。独立启动没有 Android 的 `dumpsys connectivity` 服务，不能照搬 Android 的自动 DNS 探测。
+
+### 独立模式联网
+
+**实测范围**　小米 Pad 6 Max 14，FKI 5.10.272，QCA6490，独立橙狐 `c0a252e3…`。本次通过临时免密热点检查 IPv4、DNS 和 HTTPS。macOS 27.2 将 `en0` 列为 Ethernet。系统无线菜单、加密网络连接、漫游和休眠重连尚未验收。默认不自动连接开放网络。
+
+**实现**　恢复环境已有高通 CNSS、厂商固件和板级数据。先只读挂载当前槽的 `vendor` 与 `vendor_dlkm`，核对厂商模块并在内存中补齐固件路径。加载驱动后，按设备树 `vendor/etc/init/hw/init.target.rc` 的启动规则向 `/sys/kernel/cnss/fs_ready` 写入 `1`。缺少此通知时驱动等待校准，没有 `wlan0`。无需加载完整 Android、Wi-Fi HAL、D-Bus 或厂商常驻进程。精简的 `wpa_supplicant` 经 nl80211 连接热点，`udhcpc` 租用地址，现有 `xnu-net` 为访客提供 DHCP 和用户态转发。
+
+**复现条件**　先按上节用配套的 `vendor_boot` 与安装包核对模块。须在这次已验证的橙狐上解密、尚未启动 macOS，且没有其他无线连接。保留原工作盘与回滚镜像。只在自己控制的临时测试热点上使用，结束后关闭热点。Linux 构建需要 Bash、curl、unzip、dpkg-dev、xz、make、pkg-config、gcc-aarch64-linux-gnu、libc6-dev-arm64-cross 和 ARM64 binutils。`KIT_ZIP` 为已验证的本机安装包，须含匹配的 `network/`。在主仓运行下列命令，使用全新的输出目录。WSL 调用 Windows 版 adb 时先执行 `export ADB=adb.exe`。
+
+```bash
+set -e
+wifi=tools/boot-menu/wifi
+bash "$wifi/build.sh" "$KIT_ZIP" out/rec-wireless
+bash "$wifi/stage.sh" "$SERIAL" out/rec-wireless --open-test "$TEST_SSID"
+```
+
+看到 `YUDI_WIFI_ARMED` 后，两分钟内从橙狐菜单滑动进入 macOS 独立启动。若超时，确认热点仍已连接且 `xnu0` 未被占用后，在重新启动访客之前可单独执行以下命令。
+
+```bash
+"${ADB:-adb}" -s "$SERIAL" shell 'cd /tmp/yudi-wifi/run && nohup setsid sh guest.sh >/tmp/yudi-wifi/net.log 2>&1 </dev/null &'
+```
+
+进入 macOS 后从终端检查地址和真实外网响应。正常情况下 `en0` 取得 `192.168.77.2`，网页正文包含 `Success`，HTTP 为 200，证书校验结果为 0。
+
+```bash
+ipconfig getifaddr en0
+curl -sS --max-time 15 -w ' HTTP=%{http_code} cert=%{ssl_verify_result} bytes=%{size_download}\n' https://www.apple.com/library/test/success.html
+```
+
+**单次测试的边界**　上面的 `stage.sh` 只用内存盘。实机分段跑通了这一条路，校准通知是发现延迟后手动补发的，已写入 `radio.sh`。访客退出时转发程序随 XNU 结束。热点信息、厂商驱动和板级数据均不入仓。
+
+#### 独立启动时自动加载无线
+
+只在希望启用无线的 B13 启动包上使用。主仓里的 `tools/prepare-kit.py` 接受 `--recovery-wifi`，该选项只加入启动器和无线工具，不修改恢复镜像或 macOS 工作盘。现有套件继续按原来的磁盘、固件、应用 ID 和卷标识绑定。以下变量取自同一个已经验收的安装记录。`KIT` 是解压的安装包，`FW` 是本机配套目录，`WORK` 是平板工作副本的绝对路径，`INO` 和 `BYTES` 来自设备上的 `stat -c '%i %s'`。使用全新的 `OUT`，切勿以原盘为目标。
+
+```bash
+python3 -B tools/prepare-kit.py --kit "$KIT" --firmware "$FW" --output "$OUT" \
+  --disk "$WORK" --disk-inode "$INO" --disk-bytes "$BYTES" --consumer "$APP" \
+  --root-uuid "$ROOT_UUID" --boot-uuid "$BOOT_UUID" --preboot-uuid "$PREBOOT_UUID" \
+  --recovery-wifi out/rec-wireless
+```
+
+用 `tools/device-launch/stage-kit.sh` 校验并暂存到新目录，保留原版本。它接收平板临时目录、`candidate.conf` 的完整 `launcher_sha256` 和归档 SHA-256。目录内放同名 `kit-*.tar.gz`。若复用安装器的 `runtime_update.delta` 只传差异，还要传第四个参数，即上个版本完整的启动器 SHA-256。不要混用两种归档。仅在 macOS 正常关机后调用 `tools/installer/select-kit.sh select 新启动器完整哈希`。在解密后的橙狐内执行 `sh /system/bin/yudi-recovery.sh check`。要恢复默认项，在访客停机时用同一脚本执行 `restore 新启动器完整哈希`。不直接编辑活动选择文件。
+
+从橙狐进入独立模式时，启动器在 XNU 切换固件目录前调用 `rec-wifi/auto.sh`。冷启动按当前槽重新挂接原厂文件，执行校准通知并开启本机控制接口。启动器最多等 48 秒，失败时允许离线进桌面。普通 Android 路径和 `--check` 不加载无线。同一次恢复会话再次进入时只复用本版本已经持有的接口。其他版本或手动测试占用的 `/tmp/yudi-wifi` 不会被接管。
+
+工具与启动器一同落盘。热点名、密钥、控制套接字和 DHCP 租约不随版本保存。重启后控制接口可用与自动加入网络是两件事。没有长期网络配置时只待命。同次开机如果仍有有效连接，尝试为新访客恢复原有 `xnu-net`。冷启动后检查 `*.wifi.log` 中的 `YUDI_WIFI_RADIO_READY` 和 `YUDI_WIFI_CONTROL_READY`，再确认 `wlan0` 与控制接口正常。只有在用户明确选择网络后才做关联和连通验证。
+
+**实机结果（2026 年 12 月 27 日）**　正常关机后切换到 `kit-485ac240a0c2ff5d`，保留之前的启动选择。整机重启，橙狐解密后默认项仍是新版。启动前没有 `/tmp/yudi-wifi`、`qca6490` 模块或 `wlan0`。从橙狐滑动启动后，日志依次出现 `YUDI_WIFI_DRIVER_VERIFIED`、`YUDI_WIFI_RADIO_READY`、`YUDI_WIFI_CONTROL_READY`，无线就绪早于 XNU 模块加载。访客完成首帧上屏，macOS 27.2 的 WindowServer 与 `en0` 已就绪。FKI 本次实际交付 8192 MiB，访客 4 核。没有改动内存分配策略。
+
+只验证控制口和扫描时，在已解密且完成独立启动的橙狐终端执行以下命令。统计条数即可，公开记录不要带上热点名称和地址。
+
+```sh
+cd /tmp/yudi-wifi/run
+./ld-linux-aarch64.so.1 --library-path . ./wpa_cli -p /tmp/yudi-wifi/ctrl -i wlan0 ping
+sh link.sh status
+sh link.sh scan
+sleep 5
+sh link.sh results | awk '/^[[:xdigit:]][[:xdigit:]]:/ {n++} END {print n+0}'
+```
+
+本轮冷启动后控制口返回 `PONG`。较早版本读取 `wlan_mac.bin` 返回 `-13`。当前 [radio.sh](../tools/boot-menu/wifi/radio.sh) 从当前槽指向 persist 的原厂文件读取内容，在加载高通模块前将逐字节核对过的副本放在恢复环境固件目录。原件不变。重启后观察到了该文件的打开和读取，未再出现先前的权限错误。没有用这项结果推断各次关联时使用的地址，也未发布真实地址。两份可选漫游配置仍待核实。
+
+#### 原生 Wi-Fi 菜单的可行性
+
+**现在能做什么**　实机以 `XnuEthernet` 的 `en0` 联网。一次冷启动中，访客发起的扫描跨过内核边界，回收了 9 条结果并结束请求。另一次使用测试程序选择获准的免密热点，验证了宿主切换、域名解析和 HTTPS。扫描数随环境变化。一次晚连接时 `en0` 留在自分配地址，手动续租后恢复。新版本在没有上游租约时提前应答本地 DHCP 和 ARP，离线已验证，整机冷启动待验。
+
+**还缺什么**　[CoreWLAN](https://developer.apple.com/documentation/corewlan/cwinterface) 需要已注册的无线接口。现在还没有验证系统菜单的搜索、加入、断开、切换和重连。实验程序选择热点的结果不能用于宣称菜单已可用。热点策略只接受本次允许的开放网络，未验证加密网络、凭据持久化或自动加入。保留 `en0` 作为可恢复的联网路径。它也会发布时钟服务依赖的资源。
+
+原版 26B123 vma2 内核集合（KC）显式保留 `IO80211Family` 后会带入 `corecapture`，由 81 项变成 83 项。8 个自有驱动全部保留。只读检查用原版博通驱动核对接口，实验包不装入该驱动。下表的槽位从 0 起算，不计表头。结果只适用于该构建。
+
+| 接口 | 离线检查结果 | 未解决项 |
+| --- | --- | --- |
+| `IO80211Controller` | 471 槽。电源查询为 417，回包 24 字节 | 第 16 槽的 SDK 预留方法和原版 `Dispatch` 不同。现有以太网类也有这一差异，需单独验证生命周期 |
+| `IO80211InfraInterface` | 484 槽，1 个纯虚方法 | 站点地址设置、服务注册和撤销 |
+| `IO80211InfraProtocol` | 684 槽。信道 484，地址 524，取消扫描 609，扫描 614，关联 615 | 201 个纯虚方法中只为这 5 项编写了处理逻辑，其他 196 项不宣称成功。控制器和站点仅离线链接 |
+
+实验复用 Linux64 调用 832 和 `wpa_supplicant` 的事件循环。扫描按条目分页，每轮最多 128 条，超限明确失败。送往 WCL 的信息元素最多 2048 字节，过长的单条跳过。扫描和无线状态分开读取，查询与本次加载和请求序号绑定。无有效关联、状态过期或频段未知时，信道查询不会沿用旧值。较早的只支持扫描的配套模块也不能给出有效无线状态。实验没有另起常驻转发服务。
+
+##### 从源码复现无线实验
+
+在仓库根目录操作。`KIT_ZIP` 和 `KIT` 分别是同版 FKI loans 套件压缩包与已解压目录，`FW` 为本机固件目录。`STOCK_KC` 指向与套件元数据匹配的自备 26B123 原版 KC。`DVM_TREE` 需要同版 XNU 源码、保留原路径的 `k27-obj` 编译数据库、上游构建工具及 Clang 21。`NET_HEADERS` 指向 IONetworkingFamily-188 头文件。宿主模块需要已配置的 FKI 构建输出 `KERNEL_OUT`、ACK 编译器目录 `ACK_BIN` 和 LLVM 14。开发输入不随安装包分发。接口布局检查还需 Python Capstone 5.0.7 和 `c++filt`。
+
+以下命令不访问平板。`controller-abi.py` 链接后丢弃探索用的类。`build-scan-kc.py` 仅构建一次性无线诊断，留下可校验的 KC 和 `probe.json`，不注册试验类。
+
+```bash
+python3 -B tests/test_fox_wifi.py
+python3 -B tools/boot-menu/wifi/native-check.py "$KIT/kernel" "$STOCK_KC" "$FW/kc.bin"
+python3 -B tools/boot-menu/wifi/wcl-check.py "$KIT/kernel" "$STOCK_KC"
+python3 -B tools/boot-menu/wifi/controller-abi.py "$KIT/kernel" "$STOCK_KC" "$DVM_TREE" "$NET_HEADERS"
+mkdir -p out/rec-scan
+python3 -B tools/boot-menu/wifi/build-scan-kc.py "$KIT/kernel" "$STOCK_KC" "$DVM_TREE" "$NET_HEADERS" out/rec-scan/guest
+YUDI_REC_SCAN=1 YUDI_GRAPHICS=b13 YUDI_FKI_EXTENTS=1 YUDI_FKI_LOANS=1 \
+  ACK_BIN="$ACK_BIN" bash tools/build-kmods.sh "$KERNEL_OUT" out/rec-scan/modules
+YUDI_REC_SCAN=1 bash tools/boot-menu/wifi/build.sh "$KIT_ZIP" out/rec-scan/station
+```
+
+以上三个输出目录应事先不存在。要生成本机测试包，使用[自动加载无线](#独立启动时自动加载无线)一节的工作盘参数和新 `OUT`，执行以下命令。
+
+```bash
+python3 -B tools/prepare-kit.py --kit "$KIT" --firmware "$FW" --output "$OUT" \
+  --disk "$WORK" --disk-inode "$INO" --disk-bytes "$BYTES" --consumer "$APP" \
+  --root-uuid "$ROOT_UUID" --boot-uuid "$BOOT_UUID" --preboot-uuid "$PREBOOT_UUID" \
+  --recovery-wifi out/rec-scan/station \
+  --rec-scan-pair out/rec-scan/guest out/rec-scan/modules
+```
+
+启用诊断需要访客 KC、宿主 `xnu.ko` 和无线进程同时配套。工具会校验来源和内核符号，生成候选后不会自行激活。普通启动不启用实验通道。带手写笔的 KC 还需按[联合配套](REC-JOINT-INPUT.md)校验三端。实机记录中 `YUDI_WLAN_SCAN` 代表单轮扫描，`YUDI_WLAN_RADIO` 代表状态回包。新状态包仅完成离线构建和配对。恢复时按上文选择上个完整套件，避免单独替换其中一个文件。
+
+#### 独立模式内存上限实验
+
+本机 16 GB，4 个虚拟核。启动无线后、分配访客内存前，Linux 报告 `MemTotal=15881200 KiB`、`MemFree=11057084 KiB`。启动器为宿主留 1984 MiB，另按最大引导开销保守扣 512 MiB，按 64 MiB 对齐，得到 `ram_mb=8256`。本次 FKI 实际取得 16 段各 512 MiB。macOS 报告 `hw.memsize=8589934592`，即 8 GiB。可回收缓存不能当作当下空闲页直接分出。
+
+`python3 -B -m unittest discover -s tests -p test_fki_extents.py -k independent_budget` 调用实际预算脚本和 C 分配器，模拟地址递增、递减及分配期间额外消耗 512 MiB。按此 KC 实际引导开销约 90.5 MiB，在同样宿主余量下，以完整 512 MiB 段为目标，另留 64 MiB 余量。当前样本的请求从 8256 增至 8640 MiB，递减顺序的分配结果从 8192 增至 8704 MiB。额外消耗 512 MiB 时结果回到 8192 MiB。8 GB、12 GB 为模拟输入。启动器默认策略、设备实际内存和虚拟核数均未修改。候选上线前还需按实际引导尺寸和分配后的低水位验收。
+
 ### 隔离构建完整 Recovery
 
 准备符合[设备树说明](https://github.com/OneFeiFan/device_xiaomi_yudi/blob/ea948e195f842f20c39ee0cc8a1327058ae668b7/docs/building.md)的 OrangeFox 16 源码树。对照 [fox16.refs](../tools/boot-menu/fox16.refs) 准备另外 414 个项目，基于 [OrangeFox 清单 64cf55f](https://gitlab.com/OrangeFox/Manifest/-/tree/64cf55fbad23f7b4677fc0b9ed6bc6e2e2cd8628)，包含 [振动 HAL 7636b28](https://github.com/LineageOS/android_vendor_qcom_opensource_vibrator/tree/7636b284f04d59024e48d1480bf822cadd3005f6)。`fox-inputs.py` 校验路径和版本，如有变化会给出不同的项目。已跟踪普通文件的修改从指定提交另取一份，只在构建视图覆盖。新增、删除或类型不符的已跟踪文件会阻止准备。它不会清理外部目录，也不排除外部未跟踪内容，请使用干净的依赖树。
@@ -97,11 +253,15 @@ bash tools/boot-menu/build-recovery.sh verify "$FOX16" "$work"
 2. `build` 在私有挂载空间内只读挂入这三份输入，底层源码不改，生成文件留在 `$work`。默认使用两核、低优先级和 `-j2` 构建 `adbd recoveryimage`。在 8 核 16 线程的构建机上，可用 `YUDI_FOX_JOBS=12 bash tools/boot-menu/build-recovery.sh build "$FOX16" "$work"` 替换上面的构建命令。大于 2 时保留调用方可用的 CPU 集合。Soong 会清空启动环境，脚本仅在私有视图内为图生成器注入 `GOGC=25` 和 `GOMEMLIMIT=2688MiB`。这是 Go 的软预算，不能代替进程组的物理内存上限。中断后若输入完全一致可继续同一目录。改代码请新建目录并重新准备。
 3. `verify` 读取 `$work/objects/target/product/yudi/recovery.img`，检查尺寸、v4 头、无内置内核、LZ4 和 AVB 尾部。用设备树指定的测试密钥核对 AVB 签名，再解包实际 ramdisk，核对命令、交接符号、语言资源、运行文件权限与摘要。测试密钥验签不能证明引导加载程序接受这份镜像。不能以构建输入代替实际镜像。此步骤只用于本地刚生成的文件，不刷写平板，也不验证真机启动。
 
+要让本次新构建直接用于手写笔、键盘和无线联合套件，请按[联合镜像导出流程](REC-JOINT-INPUT.md#新构建或已有本机产出的联合镜像)启用两项输入、使用 `prepare-idle` 和 `export-joint`。配套目录在构建目录下的 `image/`，不需要保留另一台设备旧版的 Ninja 对象。
+
 **资源与构建结果。** 2026-12-27 在 16 GB Windows 主机的 WSL 中，第一次限制 3.25 GiB 物理内存、10 GiB 交换空间的构建在生成 Ninja 文件时触发 OOM。只减少并行任务不能解决 Soong 构建图的内存需求。使用下面的补丁后，成功的一轮在依赖分析期间取消了进程组 3.5 GiB 的软目标，Ninja 使用 `-j12`。编译组常驻内存峰值约 13.1 GiB，交换峰值约 10.7 GiB，两个峰值出现在不同时间。两轮资源配置不同，不能把成功完全归因于补丁。
 
 完成 24,877 项任务，生成 100 MiB 的 `OrangeFox-R12.0-Unofficial-yudi.img`。该次产物 SHA-256 为 `3e2f3551a8ae2f7a41ca27b5605bca57ce243218c65ee5fd6436092c6b90a13b`。原始镜像、命名镜像和 ZIP 内的 `recovery.img` 摘要一致。构建时间戳等会影响不同批次的摘要。可用 `unzip -t "$zip"` 检查 ZIP，再用 `unzip -p "$zip" recovery.img | sha256sum` 与同批次镜像对照。新版 `YUDI_FOX_JOBS` 开关在生成这批产物后加入，已单独检查参数传递。
 
-### 只替换原生显示程序和菜单
+### 旧版显示与触控镜像记录
+
+此节记录当时的显示程序和菜单。当前的[启动记录菜单](REC-OFFLINE-RECOVERY.md)需要重新链接橙狐主体，不能使用本节旧命令。请按[联合构建流程](REC-JOINT-INPUT.md)生成新镜像。
 
 已有上面 SHA-256 为 `3e2f3551…` 的完整构建目录时，可复用其 `mkbootfs`、LZ4 和 ramdisk。`FOX16` 指向固定的 OrangeFox 16 源码树，`ORIGINAL_BUILD` 指向含 `kit/` 和 `objects/` 的原构建目录，目标目录必须尚不存在。
 
@@ -112,7 +272,7 @@ bash tools/boot-menu/repack-panel.sh "$FOX16" "$ORIGINAL_BUILD" out/panel-update
 
 此命令只生成镜像。它校验原镜像与原始 ramdisk 是否一致，重放菜单补丁、交叉编译显示程序，保留原开发用 AVB 测试密钥及版本设置，最后重新解包比对。原始构建不匹配、需要更改橙狐主体或设备树时应走完整构建。请保留已验证的恢复路径。
 
-本批离线组装固定使用双路显示和触摸修正版，`recovery.img` 的 SHA-256 是 `03f118d5eb341c40fd7a7b26129b8f7395713244d8ec9240c4ad6d8ac3f5844b`。上面旧版镜像仅作为增量构建输入。重新构建整树时，请重新检查实际输入、镜像和版本记录，不能仅修改摘要以跳过校验。
+旧版离线组装使用双路显示和触摸修正版，`recovery.img` 的 SHA-256 是 `03f118d5eb341c40fd7a7b26129b8f7395713244d8ec9240c4ad6d8ac3f5844b`。上面旧版镜像仅作为增量构建输入。重新构建整树时，请重新检查实际输入、镜像和版本记录，不能仅修改摘要以跳过校验。
 
 [构建补丁](../tools/boot-menu/blueprint-lowmem.patch)只作用于固定版本的 Blueprint 临时副本。校验任务从 1,000 个并发工作协程降到最多 2 个，在开始输出前完成校验。非增量构建在校验通过后释放本次比较数据，增量构建保留这些数据。主文件和 10 个普通分片各自的写缓冲由 16 MiB 降至 128 KiB。两种实现对 6,000 个测试模块的 11 份输出逐字节相同，错误样本仍会被拒绝。此结果不代表已测得整树峰值降幅。
 

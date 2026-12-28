@@ -1,0 +1,227 @@
+--- a/auto.sh
++++ b/auto.sh
+@@ -26,4 +26,6 @@
+     test -d /sys/module/qca6490
+ fi
++# Clean only an interrupted lease in this ramdisk. Never signal by pidfile.
++sh lease.sh recover
+ sh link.sh ready
+ # Answer DHCP when en0 first comes up, even if the operator takes minutes
+--- a/link.sh
++++ b/link.sh
+@@ -15,5 +15,5 @@
+ # The guest can later select it, never create it or change its properties.
+ if [ "$1" = allow-open ] || [ "$1" = select-open ]; then
+-    test "$#" = 3 || exit 2
++    if test "$1" = allow-open; then test "$#" = 3; else test "$#" = 4; fi
+     test "$(stat -c '%u:%g:%a' "$state")" = 0:0:700 && test ! -L "$state" || exit 2
+     exec 7>"$state/selection.lock"
+@@ -60,12 +60,8 @@
+     fi
+     test -n "$id" && test ! -f "$state/dhcp.pid" || exit 5
+-    # No takeover of an independently configured default route.
++    # Never replace a manually managed default or another station.
+     routes=$(./busybox ip -4 route show default)
+-    if test -n "$routes"; then
+-        read -r prev gw unused < "$state/lease"
+-        test "$(printf '%s\n' "$routes" | wc -l)" -eq 1
+-        printf '%s\n' "$routes" | grep -Fq "via $gw dev wlan0"
+-        printf '%s\n' "$routes" | grep -Fq 'metric 23771'
+-    fi
++    addrs=$(./busybox ip -o -4 addr show dev wlan0)
++    test -z "$routes$addrs"
+     associated() {
+         st=$(cli status)
+@@ -80,18 +76,14 @@
+         associated || exit 6
+     fi
+-    ./busybox udhcpc -i wlan0 -n -q -t 3 -T 3 -p "$state/dhcp.pid" \
+-        -s "$here/lease.sh" >"$state/dhcp.log" 2>&1 7>&-
+-    associated || exit 7
+-    read -r address router dns < "$state/lease"
+-    test "$(cat "$state/resolver/resolv.conf")" = "nameserver $dns"
+-    ./busybox ip route show default | grep -Fq "via $router dev wlan0"
+-    if flock -n 0 8>"$state/guest.lock" <&8; then
+-        nohup setsid sh "$here/guest.sh" >"$state/net.log" 2>&1 </dev/null 7>&- 9>&- &
+-    fi
++    # The separately armed guest path must already be running.
+     for i in $(seq 1 15); do
+         if test -f /sys/class/net/xnu0/flags && test "$(( $(cat /sys/class/net/xnu0/flags) & 1 ))" = 1 &&
+                 ! flock -n 0 8>"$state/guest.lock" <&8; then
+-            echo YUDI_WIFI_SELECTED
+-            exit 0
++            associated || exit 7
++            sh "$here/lease.sh" reserve "$4" "$$" "$id" "$ap" || exit 8
++            export YUDI_LEASE_KEY="$4"
++            # Same direct child for the lease lifetime. No background fork.
++            exec ./busybox udhcpc -f -i wlan0 -n -t 3 -T 3 -p "$state/dhcp.pid" \
++                -s "$here/lease.sh" >"$state/dhcp.log" 2>&1 7>&-
+         fi
+         sleep 0.2
+--- a/scan.c
++++ b/scan.c
+@@ -4,4 +4,8 @@
+ #endif
+ #include "scan.h"
++#include <sys/prctl.h>
++#include <signal.h>
++#include <sys/syscall.h>
++#include <sys/eventfd.h>
+ #include <errno.h>
+ #include <limits.h>
+@@ -256,5 +260,5 @@
+ // One request, one existing REC link action. Arguments are canonical hex.
+ // The radio, whitelist and lease stay with the owner, never with the guest.
+-pid_t yw_join_open(const struct yw_target *t, const char *script)
++pid_t yw_join_open(const struct yw_target *t, const char *script, const char *key, int *handle)
+ {
+     if (!yw_target_ok(t) || !script || script[0] != '/') return -1;
+@@ -264,12 +268,31 @@
+     for (unsigned i = 0; i < t->len; i++)
+         snprintf(hex + i * 2, 3, "%02x", t->name[i]);
++    // The child cannot select a network before we have a pidfd for it.
++    int gate = eventfd(0,EFD_CLOEXEC);
++    if (gate<0) return -1;
++    pid_t owner=getpid();
+     pid_t pid = fork();
+     if (pid == 0) {
++        eventfd_t allowed;
++        if (signal(SIGTERM,SIG_DFL)==SIG_ERR || prctl(PR_SET_PDEATHSIG,SIGTERM) || getppid()!=owner ||
++            eventfd_read(gate,&allowed) || allowed!=1) _exit(127);
++        close(gate);
+         // wpa_supplicant owns its own event loop and must not be blocked
+         // while wpa_cli issues requests back to it.
+         for (int fd = 3; fd < 1024; ++fd) close(fd);
+-        execl("/system/bin/sh", "sh", script, "select-open", addr, hex, (char *)0);
++        execl("/system/bin/sh", "sh", script, "select-open", addr, hex, key, (char *)0);
+         _exit(127);
+     }
++    if (pid>0) {
++        *handle=syscall(SYS_pidfd_open,pid,0);
++        int ok=*handle>=0 && !syscall(SYS_pidfd_send_signal,*handle,0,NULL,0);
++        int rc;
++        do { rc=eventfd_write(gate,ok ? 1 : 2); } while (rc && errno==EINTR);
++        if (rc || !ok) {
++            if (*handle>=0) close(*handle);
++            *handle=-1;
++        }
++    }
++    close(gate);
+     return pid;
+ }
+--- a/scan.h
++++ b/scan.h
+@@ -25,4 +25,4 @@
+ int yw_scan_step(struct yw_scan *);
+ void yw_scan_close(struct yw_scan *);
+-pid_t yw_join_open(const struct yw_target *, const char *);
++pid_t yw_join_open(const struct yw_target *, const char *, const char *, int *);
+ #endif
+--- a/leave-producer.inc
++++ b/leave-producer.inc
+@@ -13,4 +13,7 @@
+     struct wpa_supplicant *sta=wpa_supplicant_get_iface(global,"wlan0");
+     q.status=yw_disconnect_once(sta,&q);
++    // Do not complete a physical LEAVE while its lease is still installed.
++    if (yw_owner.sent && yw_depart_same(&q,&yw_owner.grant)) yw_lease_release();
++    if (q.status==YW_READY && yw_dhcp.key[0]) q.status=YW_PENDING;
+     if (q.status!=YW_PENDING) {
+         int done=write(fd,&q,sizeof q)==sizeof q;
+--- a/scan-run.inc
++++ b/scan-run.inc
+@@ -68,4 +68,5 @@
+ #include "../config.h"
+ #include "leave-radio.inc"
++#include "supervisor.inc"
+ #include "leave-producer.inc"
+ 
+@@ -75,4 +76,5 @@
+     struct wpa_supplicant *sta = global ? wpa_supplicant_get_iface(global, "wlan0") : NULL;
+     yw_owner_event(sta);
++    if (yw_dhcp.active && !yw_current_owner(sta)) yw_lease_release();
+     int fd = yw_device(O_RDWR);
+     if (fd < 0) return;
+@@ -129,27 +131,26 @@
+ }
+ 
+-static pid_t joining;
+ static struct yw_receipt ack;
+ 
+-static void yw_publish_link(struct wpa_global *global)
+-{
+-    int code;
+-    if (joining > 0) {
+-        pid_t p = waitpid(joining, &code, WNOHANG);
+-        if (!p || (p < 0 && errno == EINTR)) return;
+-        joining = 0;
+-        ack.status = p > 0 && WIFEXITED(code) && !WEXITSTATUS(code) ? YW_READY : YW_ERROR;
+-    }
+-    int fd = yw_device(O_WRONLY);
+-    if (fd >= 0) {
+-        ssize_t r = write(fd, &ack, sizeof(ack));
+-        int e = errno;
++static void yw_publish_link(struct wpa_global *global,unsigned result)
++{
++    int issue = ack.status==YW_PENDING || ack.status==YW_READY;
++    if (issue) {
++        if (result==YW_PENDING) return;
++        ack.status=result;
++    }
++    int accepted=0,fd=yw_device(O_WRONLY);
++    if (fd>=0) {
++        ssize_t r=write(fd,&ack,sizeof ack);
++        int e=errno;
+         close(fd);
+-        if (r < 0 && (e == EAGAIN || e == EINTR)) return;
+-        yw_confirm_owner(wpa_supplicant_get_iface(global, "wlan0"), &ack, r == sizeof ack);
+-    } else {
+-        memset(&yw_owner, 0, sizeof yw_owner);
+-    }
+-    ack.status = 0;
++        if (r<0 && (e==EAGAIN || e==EINTR)) return;
++        accepted=r==sizeof ack;
++    }
++    if (issue) {
++        yw_confirm_owner(wpa_supplicant_get_iface(global,"wlan0"),&ack,accepted);
++        if (!yw_owner.owned) yw_lease_release();
++    }
++    ack.status=0;
+ }
+ 
+@@ -162,4 +163,6 @@
+     ssize_t n;
+     if (eloop_register_timeout(0, 500000, yw_tick, ctx, NULL)) {
++        yw_lease_release();
++        yw_cleanup_start();
+         yw_report_radio(NULL);
+         yw_drop();
+@@ -167,5 +170,6 @@
+     }
+     yw_report_radio(ctx);
+-    if (ack.status) { yw_publish_link(ctx); return; }
++    unsigned lease_state=yw_lease_turn(wpa_supplicant_get_iface(ctx,"wlan0"));
++    if (ack.status) { yw_publish_link(ctx,lease_state); return; }
+     if (yw_depart_turn(ctx)) return;
+     if (answer && publishing) { yw_publish(); return; }
+@@ -182,8 +186,10 @@
+     yw_drop();
+     if (job.operation == YW_JOIN) {
+-        yw_prepare_owner(wpa_supplicant_get_iface(ctx, "wlan0"), &job);
+-        ack.key = job.key;
+-        joining = yw_join_open(&job.target, "/tmp/yudi-wifi/run/link.sh");
+-        ack.status = joining > 0 ? YW_PENDING : YW_ERROR;
++        ack.key=job.key;
++        ack.status=YW_ERROR;
++        if (!yw_dhcp.key[0]) {
++            yw_prepare_owner(wpa_supplicant_get_iface(ctx,"wlan0"),&job);
++            if (yw_lease_start(&job)) ack.status=YW_PENDING;
++        }
+         return;
+     }
+@@ -213,4 +219,6 @@
+     if (!global->yw_radio_changed) return;
+     global->yw_radio_changed = NULL;
++    yw_lease_release();
++    yw_cleanup_start();
+     eloop_cancel_timeout(yw_tick, global, NULL);
+     yw_report_radio(NULL);

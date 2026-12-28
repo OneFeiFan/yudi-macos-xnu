@@ -1,0 +1,88 @@
+--- a/scan-run.inc
++++ b/scan-run.inc
+@@ -70,4 +70,5 @@
+ #include "supervisor.inc"
+ #include "leave-producer.inc"
++#include "permit.inc"
+ 
+ static void yw_report_radio(struct wpa_global *global)
+@@ -83,5 +84,8 @@
+         p.report.radio.status == YW_STALE) {
+         yw_station_sample(sta, &p);
+-        if (write(fd, &p, sizeof p) == sizeof p) reported = p.report.station;
++        if (write(fd, &p, sizeof p) == sizeof p) {
++            reported = p.report.station;
++            yw_permit_radio(sta);
++        }
+     } else if (n < 0 && errno == EINVAL) {
+         // Only old kernels rejecting the new packet size need an R1 read.
+@@ -116,4 +120,5 @@
+     int e = errno;
+     close(fd);
++    if (n==sizeof *answer) yw_permit_scan(answer);
+     if (n >= 0 || (e != EAGAIN && e != EINTR)) yw_drop();
+ }
+@@ -152,4 +157,12 @@
+         if (!yw_owner.owned) yw_lease_release();
+     }
++    if (yw_once.profile) {
++        if (issue && yw_owner.owned) yw_once.admitted=1;
++        else {
++            struct wpa_supplicant *sta=wpa_supplicant_get_iface(global,"wlan0");
++            yw_lose_selection(sta);
++            yw_reap_selection(sta);
++        }
++    }
+     ack.status=0;
+ }
+@@ -162,7 +175,10 @@
+     int fd;
+     ssize_t n;
++    struct wpa_supplicant *sta=wpa_supplicant_get_iface(ctx,"wlan0");
+     if (eloop_register_timeout(0, 500000, yw_tick, ctx, NULL)) {
+         yw_lease_release();
+         yw_cleanup_start();
++        yw_lose_selection(sta);
++        yw_reap_selection(sta);
+         yw_report_radio(NULL);
+         yw_drop();
+@@ -171,4 +187,10 @@
+     yw_report_radio(ctx);
+     unsigned lease_state=yw_lease_turn(wpa_supplicant_get_iface(ctx,"wlan0"));
++    if (access("/dev/xnu-wifi",F_OK) || yw_dhcp.closing ||
++        (yw_once.pending && yw_seconds()>=yw_once.expires)) yw_lose_selection(sta);
++    if (yw_once.retire) {
++        yw_lease_release();
++        yw_reap_selection(sta);
++    }
+     if (ack.status) { yw_publish_link(ctx,lease_state); return; }
+     if (yw_depart_turn(ctx)) return;
+@@ -188,11 +210,19 @@
+         ack.key=job.key;
+         ack.status=YW_ERROR;
+-        if (!yw_dhcp.key[0]) {
++        if (!yw_dhcp.key[0] && !yw_once.profile) {
++            int scoped=yw_once.pending;
++            yw_permit_join(sta,&job);
++            if (scoped && !yw_once.profile) return;
+             yw_prepare_owner(wpa_supplicant_get_iface(ctx,"wlan0"),&job);
+             if (yw_lease_start(&job)) ack.status=YW_PENDING;
++            else if (yw_once.profile) {
++                yw_lose_selection(sta);
++                yw_reap_selection(sta);
++            }
+         }
+         return;
+     }
+     if (job.operation != YW_BEGIN) return;
++    yw_once.scan=0;
+     answer = os_zalloc(sizeof(*answer));
+     if (!answer) return;
+@@ -221,4 +251,7 @@
+     yw_lease_release();
+     yw_cleanup_start();
++    struct wpa_supplicant *sta=wpa_supplicant_get_iface(global,"wlan0");
++    yw_lose_selection(sta);
++    yw_reap_selection(sta);
+     eloop_cancel_timeout(yw_tick, global, NULL);
+     yw_report_radio(NULL);

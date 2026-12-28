@@ -28,6 +28,8 @@ SCRIPTS = {
     "yudi-recovery.sh": HERE / "yudi-recovery.sh",
     "yudi-frames.sh": HERE / "frames.sh",
     "yudi-launch.sh": ROOT / "magisk/launch.sh",
+    "yudi-select.sh": ROOT / "tools/installer/select-kit.sh",
+    "yudi-storage.sh": HERE / "storage/preflight.sh",
     "yudi-stop.sh": ROOT / "tools/installer/stop-guest.sh",
 }
 REQUIRED = {"msm_kgsl.ko", "msm_drm.ko", "qcom_dma_heaps.ko"}
@@ -56,7 +58,7 @@ def modules(folder):
     print("Recovery module list", sha(load), "entries", len(seq), "required", len(need))
 
 
-def device_patches(device, fox, vold, scratch, patch):
+def device_patches(device, fox, vold, scratch, patch, idle_patch=None):
     # Check composition in a temporary tree, after the four device patches.
     def read(repo, version, path):
         return sp.check_output(["git", "-C", repo, "show", version + ":" + path])
@@ -84,6 +86,10 @@ def device_patches(device, fox, vold, scratch, patch):
         if sha(scratch / name) != expected:
             raise ValueError(f"Device patch result mismatch for {name}")
     apply(patch)
+    if idle_patch:
+        for name in ("partitions.hpp", "partitionmanager.cpp"):
+            (scratch / name).write_bytes(read(fox, MENU["FOX"], name))
+        apply(idle_patch)
     for name in (*SCRIPTS, "yudi-native-display"):
         if "recovery/root/system/bin/" + name in files:
             raise ValueError(f"Unexpected existing file {name}")
@@ -94,7 +100,8 @@ def device_patches(device, fox, vold, scratch, patch):
     translated = (scratch / MENU["FILES"][3]).read_text().splitlines(True)
     extra = [line for line in translated if '<string name="yudi_' in line]
     pos, = [i for i, line in enumerate(original) if '<string name="rb_system_btn"' in line]
-    if len(extra) != 9 or any('<string name="yudi_' in line for line in original):
+    MENU["check_translations"]("".join(extra), b"yudi_first_login" in patch)
+    if any('<string name="yudi_' in line for line in original):
         raise ValueError("Unexpected recovery language overlay")
     new = original[:pos] + extra + original[pos:]
     device_patch = "".join(difflib.unified_diff(original, new, "a/" + lang, "b/" + lang)).encode()
@@ -108,20 +115,26 @@ def device_patches(device, fox, vold, scratch, patch):
     return device_patch
 
 
-def build(fox, device, vold, out):
+def build(fox, device, vold, out, idle_mtp=False):
     if out.exists() or out.is_symlink():
         raise ValueError("Use a new kit directory")
-    patch = MENU["source_patch"]()
+    guided = os.environ.get("YUDI_REC_ACCESSIBILITY") == "1"
+    patch = MENU["source_patch"](guided)
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
         tmp = Path(tmp)
         MENU["replay"](fox, tmp / "menu", patch)
-        theme = device_patches(device, fox, vold, tmp / "recovery", patch)
+        extra = (HERE / "idle-mtp.patch").read_bytes() if idle_mtp else None
+        theme = device_patches(device, fox, vold, tmp / "recovery", patch, extra)
         stage = tmp / "kit"
         dest = stage / RAMDISK
         dest.mkdir(parents=True)
         (stage / MENU["PATCH"]).write_bytes(patch)
+        if extra:
+            (stage / "idle-mtp.patch").write_bytes(extra)
         (stage / "yudi-device-menu.patch").write_bytes(theme)
         sp.run(["bash", HERE.parent / "boot-native/build.sh", tmp / "bin"], check=True)
+        if (b"YUDI_REC_ACCESSIBILITY=1" in (tmp / "bin/yudi-native-display").read_bytes()) != guided:
+            raise ValueError("Keyboard hint and display build do not agree")
         for name, path in SCRIPTS.items():
             sp.run(["sh", "-n", path], check=True)
             shutil.copyfile(path, dest / name)
@@ -142,8 +155,9 @@ if __name__ == "__main__":
     ap.add_argument("--device", type=Path, required=True)
     ap.add_argument("--vold", type=Path, required=True)
     ap.add_argument("--vendor-modules", type=Path, help="Optional extracted vendor_boot lib/modules")
+    ap.add_argument("--idle-mtp", action="store_true", help="Opt into disconnected MTP handoff for full recovery builds")
     ap.add_argument("--output", type=Path, required=True)
     args = ap.parse_args()
     if args.vendor_modules:
         modules(args.vendor_modules)
-    build(args.fox, args.device, args.vold, args.output.absolute())
+    build(args.fox, args.device, args.vold, args.output.absolute(), args.idle_mtp)

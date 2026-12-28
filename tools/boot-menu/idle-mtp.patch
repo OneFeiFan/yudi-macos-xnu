@@ -1,0 +1,105 @@
+--- a/partitions.hpp
++++ b/partitions.hpp
+@@ -408,4 +408,5 @@
+ 	bool Enable_MTP();                                                        // Enables MTP
+ 	void Add_All_MTP_Storage();                                               // Adds all storage objects for MTP
++	bool Pause_MTP_For_Yudi();
+ 	bool Disable_MTP();                                                       // Disables MTP
+ 	bool Add_MTP_Storage(string Mount_Point);                                 // Adds or removes an MTP Storage partition
+@@ -465,4 +466,5 @@
+ 	void Coldboot();                                                          // Starts the scan of the /sys/block folder
+ 	bool Prepare_Empty_Folder(const std::string& Folder);                     // Creates an empty folder at Folder. If the folder already exists, the folder is deleted, then created
++	bool Disable_MTP_Impl(bool save_preference);
+ 	pid_t mtppid;
+ 	bool mtp_was_enabled;
+--- a/partitionmanager.cpp
++++ b/partitionmanager.cpp
+@@ -3175,5 +3175,46 @@
+ }
+ 
++// Called only after the independent host has passed both launch checks.
++// A suspended link is still connected. Never use dummy_udc to decide this.
++bool TWPartitionManager::Pause_MTP_For_Yudi(void) {
++#ifdef TW_HAS_MTP
++	if (mtppid <= 1 || mtp_write_fd < 0 || !DataManager::GetIntValue("tw_mtp_enabled"))
++		return false;
++	using android::base::GetProperty;
++	if (GetProperty("sys.usb.controller", "") != "a600000.dwc3" ||
++	    GetProperty("sys.usb.configfs", "") != "1" ||
++	    GetProperty("sys.usb.mode_ready", "") != "1" ||
++	    GetProperty("sys.usb.ffs.mtp.ready", "") != "1" ||
++	    GetProperty("sys.usb.config", "") != "mtp,adb" ||
++	    GetProperty("sys.usb.state", "") != "mtp,adb")
++		return false;
++	// yudi exposes usb/online. A host-mode accessory may supply no power.
++	struct stat port = {};
++	if (stat("/sys/class/typec/port0", &port) || !S_ISDIR(port.st_mode) ||
++	    lstat("/sys/class/typec/port0-partner", &port) == 0 || errno != ENOENT)
++		return false;
++	std::string link, cable, role;
++	if (!android::base::ReadFileToString("/sys/class/udc/a600000.dwc3/state", &link) ||
++	    android::base::Trim(link) != "not attached" ||
++	    !android::base::ReadFileToString("/sys/class/power_supply/usb/online", &cable) ||
++	    android::base::Trim(cable) != "0" ||
++	    !android::base::ReadFileToString("/sys/class/usb_role/a600000.ssusb-role-switch/role", &role) ||
++	    (android::base::Trim(role) != "none" && android::base::Trim(role) != "device"))
++		return false;
++	// Never act on a stale PID or on a child already exiting.
++	siginfo_t child = {};
++	if (waitid(P_PID, mtppid, &child, WEXITED | WNOHANG | WNOWAIT) != 0 || child.si_pid)
++		return false;
++	return Disable_MTP_Impl(false);
++#else
++	return false;
++#endif
++}
++
+ bool TWPartitionManager::Disable_MTP(void) {
++	return Disable_MTP_Impl(true);
++}
++
++bool TWPartitionManager::Disable_MTP_Impl(bool save_preference) {
+ 	char old_value[PROPERTY_VALUE_MAX];
+ 	property_set("sys.usb.ffs.mtp.ready", "0");
+@@ -3195,8 +3236,8 @@
+ 		LOGINFO("Disabling MTP\n");
+ 		int status;
+-		kill(mtppid, SIGKILL);
++		const pid_t child = mtppid;
++		kill(child, SIGKILL);
++		while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+ 		mtppid = 0;
+-		// We don't care about the exit value, but this prevents a zombie process
+-		waitpid(mtppid, &status, 0);
+ 		close(mtp_write_fd);
+ 		mtp_write_fd = -1;
+@@ -3205,5 +3246,6 @@
+ 	property_set("sys.usb.config", "adb");
+ #ifdef TW_HAS_MTP
+-	DataManager::SetValue("tw_mtp_enabled", 0);
++	if (save_preference)
++		DataManager::SetValue("tw_mtp_enabled", 0);
+ 	return true;
+ #endif
+--- a/gui/gui.cpp
++++ b/gui/gui.cpp
+@@ -1192,7 +1192,18 @@
+     bool command(bool check) { return yudi::recovery_command(check, &code); }
+     void release_input() { ev_exit(); }
+-    bool release_display() { return yudi_display_handoff(true); }
++    bool paused_mtp = false;
++    bool release_display() {
++        if (!yudi_display_handoff(true)) return false;
++        paused_mtp = PartitionManager.Pause_MTP_For_Yudi();
++        LOGINFO("YUDI_RECOVERY_MTP=%s\n", paused_mtp ? "paused" : "unchanged");
++        return true;
++    }
+     bool resume_display() { return yudi_display_handoff(false); }
+     bool resume_input() {
++        if (paused_mtp) {
++            paused_mtp = false;
++            bool restored = PartitionManager.Enable_MTP();
++            LOGINFO("YUDI_RECOVERY_MTP=%s\n", restored ? "restored" : "restore-failed");
++        }
+         if (ev_init() == 0 && yudi_touch_ready()) return true;
+         ev_exit();

@@ -110,6 +110,27 @@ PY
 sh -n "$dest/guest/release/guest-install.sh"
 mkdir "$dest/device-launch"
 cp tools/device-launch/{bind-candidate.py,start.sh,boot-probe.sh,fki-budget.sh,host-runtime.sh,bridge-runtime.sh,capture-startup-kernel.sh,watch-iosurface-import.sh,pool-watch.sh} "$dest/device-launch/"
+# Only the B13 loans kit can accept an independent recovery pair.
+if [[ $(jq -r '.memory_profile // "contiguous"' "$dest/kernel/kernel.json") == fki-loans-v1 ]]; then
+    python3 -B tools/boot-menu/package-pair.py "$dest/rec"
+    python3 -B tools/boot-menu/locale/pack.py "$dest/Yudi-Start.zip"
+    # Local historical rebuilds may predate these outputs. Never quietly
+    # publish an incomplete Actions artifact or consume only one half.
+    if [[ ${GITHUB_ACTIONS:-} == true || -e "$source_dir/rec-host" || -e "$source_dir/rec-station" || -e "$source_dir/rec-wlan-module" || -e "$source_dir/rec-files" || -e "$source_dir/rec-onboard" ]]; then
+        python3 -B tools/boot-menu/rec-radio.py pair "$source_dir/rec-host" \
+            "$source_dir/rec-station" "$dest" "$dest/rec-radio"
+        if [[ ${GITHUB_ACTIONS:-} == true || -e "$source_dir/rec-wlan-module" || -e "$source_dir/rec-files" || -e "$source_dir/rec-onboard" ]]; then
+            python3 -IB tools/boot-menu/rec-wlan.py pair "$source_dir/rec-wlan-module" \
+                "$source_dir/rec-station" "$dest" "$dest/rec-wlan"
+            if [[ ${GITHUB_ACTIONS:-} == true || -e "$source_dir/rec-files" || -e "$source_dir/rec-onboard" ]]; then
+                python3 -IB tools/boot-menu/rec-files.py "$dest" --build "$source_dir/rec-files"
+                if [[ ${GITHUB_ACTIONS:-} == true || -e "$source_dir/rec-onboard" ]]; then
+                    python3 -IB tools/boot-menu/files/onboard/kit.py "$dest" --build "$source_dir/rec-onboard"
+                fi
+            fi
+        fi
+    fi
+fi
 cd "$dest"
 jq -n --arg s "$GITHUB_SHA" --arg c "$(cat SOURCE-REVISION)" --arg m "$(cat modules/SOURCE-REVISION)" \
     --arg k "$(cat kernel/SOURCE-REVISION)" --arg f "$(cat modules/KERNEL-REVISION)" \

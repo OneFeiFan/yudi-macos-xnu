@@ -1,0 +1,126 @@
+--- a/tools/boot-menu/wifi/controller-abi.py
++++ b/tools/boot-menu/wifi/controller-abi.py
+@@ -277,7 +277,11 @@
+     target.write_bytes(src.read_bytes())
+     subprocess.run(['patch','--batch','--forward','--fuzz=0','--no-backup-if-mismatch',
+                     target,'-i',patch],cwd=work,check=True,stdout=sys.stderr)
+-    return target, dict(original=digest(src), patch=digest(patch), patched=digest(target))
++    carrier = folder/'route-carrier.patch'
++    subprocess.run(['patch','--batch','--forward','--fuzz=0','--no-backup-if-mismatch',
++                    target,'-i',carrier],cwd=work,check=True,stdout=sys.stderr)
++    return target, dict(original=digest(src), patch=digest(patch),
++                        carrier=digest(carrier), patched=digest(target))
+ 
+ 
+ def compile_probe(kernel, stock, tree, net, work, interface=False, handoff=False, skywalk=False):
+--- a/tools/boot-menu/wifi/net-handoff.inc
++++ b/tools/boot-menu/wifi/net-handoff.inc
+@@ -14,6 +14,10 @@
+     UInt64 serial = 0, borrower = 0, until = 0, duration = 0;
+     bool polling = false, closed = false;
+     unsigned pending = 0, drain = 0;
++    // Public en0 link follows the one FIFO. Keep the built-in service
++    // registered for IOTimeSync. Only its poll worker calls setLinkStatus.
++    bool carrier = true, publishing = false, publishingUp = false, uncertain = false;
++    UInt64 retryAt = 0;
+     // Both reviewed fki_main.c and fki_mod.c cap the one xnu0 FIFO here.
+     static constexpr unsigned maxQueued = 1024;
+     // The counter limits each worker pass, not the lifetime of the lock.
+@@ -46,7 +50,8 @@
+         if (closed) return kIOReturnNotReady;
+         if (op == yw_route::borrow) {
+             if (token || !duration || now + duration <= now) return kIOReturnBadArgument;
+-            if (polling || borrower || pending || drain) return kIOReturnBusy;
++            if (polling || borrower || pending || drain || publishing || !carrier || uncertain)
++                return kIOReturnBusy;
+             // No rx-count API. Stage exactly one old frame in en0's own
+             // buffer for its next poll. Never steal or discard it to switch.
+             long n = boundaryRead();
+@@ -66,6 +71,9 @@
+             token = 0;
+             return kIOReturnSuccess;
+         }
++        // Claiming the FIFO reserves it. Only a completed link-down
++        // commits this lease. No new callback or control message.
++        if (carrier || publishing || uncertain) return kIOReturnBusy;
+         if (op == yw_route::renew) {
+             if (now + duration <= now) return kIOReturnError;
+             until = now + duration;
+@@ -112,7 +120,43 @@
+     long ethernetSend(const void *p, unsigned long n)
+     {
+         expire(mach_continuous_time());
+-        return closed || drain || borrower ? 0 : linux64_net_send(p, n);
++        // A synchronous link-up can start DHCP before setLinkStatus returns.
++        if (closed || drain || borrower ||
++            (publishing ? !publishingUp : (!carrier || uncertain))) return 0;
++        return linux64_net_send(p, n);
++    }
++    bool beginCarrier(bool &up)
++    {
++        IOLockLock(lock);
++        UInt64 now = mach_continuous_time();
++        expire(now);
++        up = !borrower;
++        bool run = !closed && !publishing && !polling && !drain &&
++                   (carrier != up || uncertain) && now >= retryAt;
++        if (run) {
++            publishing = true;
++            publishingUp = up;
++        }
++        IOLockUnlock(lock);
++        return run;
++    }
++    void endCarrier(bool up, bool ok)
++    {
++        IOLockLock(lock);
++        if (publishing && up == publishingUp) {
++            publishing = false;
++            uncertain = !ok;
++            if (ok) {
++                carrier = up;
++                retryAt = 0;
++            } else {
++                // A partial registry update requires positive restoration.
++                // Forget a failed reservation even if the station stalls.
++                if (borrower) restore();
++                retryAt = mach_continuous_time() + duration / 4;
++            }
++        }
++        IOLockUnlock(lock);
+     }
+     // The original worker exclusively owns rx between beginPoll and endPoll.
+     bool beginPoll(bool &stop)
+@@ -120,7 +164,8 @@
+         IOLockLock(lock);
+         expire(mach_continuous_time());
+         stop = closed;
+-        bool run = !closed && !polling && !borrower;
++        bool run = !closed && !polling && !publishing && !borrower &&
++                   (drain || (carrier && !uncertain));
+         if (run) polling = true;
+         IOLockUnlock(lock);
+         return run;
+--- a/tools/boot-menu/wifi/skywalk-workloop.inc
++++ b/tools/boot-menu/wifi/skywalk-workloop.inc
+@@ -81,6 +81,10 @@
+             network.holder != this || attachment != claim.serial)
+             return settleChoice(kIOReturnNotReady);
+         IOReturn rc = doTransfer(claim);
++        if (!rc && claim.op == yw_io::borrow) {
++            claim.op = yw_io::renew;
++            rc = doTransfer(claim); // wait for en0 link-down on this same ticket
++        }
+         if (rc == kIOReturnBusy) {
+             if (wakeTimer->setTimeoutMS(10) == kIOReturnSuccess) return;
+             return settleChoice(kIOReturnError);
+--- a/tools/boot-menu/wifi/skywalk-port.inc
++++ b/tools/boot-menu/wifi/skywalk-port.inc
+@@ -78,6 +78,7 @@
+     auto *s = static_cast<YudiStationProbe *>(owner);
+     if (!s || s != context || !packets || !s->loop || !s->loop->inGate() ||
+         s->pumping || !s->session->accepting || s->session->ending || s->session->notifying ||
++        (s->matched && s->path != Path::online) ||
+         s->isInactive() || !s->netToken || !queue || s->submit != queue || s->disabled || s->changing)
+         return 0;
+     s->pumping = true;

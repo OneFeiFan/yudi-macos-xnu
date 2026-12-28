@@ -1,0 +1,57 @@
+--- a/gui/theme/portrait_hdpi/pages/reboot.xml
++++ b/gui/theme/portrait_hdpi/pages/reboot.xml
+@@ -267,4 +267,28 @@
+ 			</text>
+ 			<text style="caption">
++				<placement x="%col1_x%" y="%row3_1_y%"/>
++				<text>{@yudi_first_login}</text>
++			</text>
++			<text style="caption">
++				<placement x="%col1_x%" y="%row3_2_y%"/>
++				<text>{@yudi_first_lift}</text>
++			</text>
++			<text style="caption">
++				<placement x="%col1_x%" y="%row3_3_y%"/>
++				<text>{@yudi_first_press}</text>
++			</text>
++			<text style="caption">
++				<placement x="%col1_x%" y="%row4_1_y%"/>
++				<text>{@yudi_first_choose}</text>
++			</text>
++			<text style="caption">
++				<placement x="%col1_x%" y="%row4_2_y%"/>
++				<text>{@yudi_first_fallback}</text>
++			</text>
++			<text style="caption">
++				<placement x="%col1_x%" y="%row5_1_y%"/>
++				<text>{@yudi_first_exit}</text>
++			</text>
++			<text style="caption">
+ 				<placement x="%center_x%" y="%slider_text_y%" placement="5"/>
+ 				<text>{@yudi_swipe}</text>
+--- a/gui/theme/common/languages/en.xml
++++ b/gui/theme/common/languages/en.xml
+@@ -192,4 +192,10 @@
+ 		<string name="yudi_native">macOS · Recovery host</string>
+ 		<string name="yudi_rescue">Unlock data first. Exit to return here.</string>
++		<string name="yudi_first_login">Typing on the login screen</string>
++		<string name="yudi_first_lift">Lift your hand and pen from the screen.</string>
++		<string name="yudi_first_press">Quickly press Volume Up three times.</string>
++		<string name="yudi_first_choose">If offered, select Accessibility Keyboard.</string>
++		<string name="yudi_first_fallback">No response? Connect a USB keyboard.</string>
++		<string name="yudi_first_exit">Both volume keys request shutdown.</string>
+ 		<string name="yudi_swipe">Swipe to start without Android</string>
+ 		<string name="yudi_blocked">Unlock user 0 in a fresh, idle recovery session.</string>
+--- a/gui/theme/extra-languages/languages/zh_CN.xml
++++ b/gui/theme/extra-languages/languages/zh_CN.xml
+@@ -224,4 +224,10 @@
+         <string name="yudi_native">macOS · 独立启动</string>
+         <string name="yudi_rescue">请先解锁数据。退出后返回橙狐。</string>
++        <string name="yudi_first_login">在 macOS 登录窗口输入</string>
++        <string name="yudi_first_lift">先松开屏幕、触控笔和键盘。</string>
++        <string name="yudi_first_press">连续短按三次机身音量加。</string>
++        <string name="yudi_first_choose">若弹出面板，选“无障碍键盘”。</string>
++        <string name="yudi_first_fallback">若无响应，请连接 USB 键盘。</string>
++        <string name="yudi_first_exit">同时按两个音量键会请求关机。</string>
+         <string name="yudi_swipe">滑动启动，不进入 Android</string>
+         <string name="yudi_blocked">请在空闲的手动恢复会话中解锁主用户。</string>

@@ -4,6 +4,11 @@
 #include "display_gpu.h"
 #include "display_viewport.h"
 #include "bridge-input.h"
+#if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
+#include "bridge-pen.h"
+#include "bridge-keyboard.h"
+static struct bridge_keyboard keyboard;
+#endif
 #include "bridge-idle.h"
 #include <linux/dma-heap.h>
 #include <sys/ioctl.h>
@@ -32,7 +37,11 @@ static void emit_rec(uint16_t type, uint16_t code, int32_t val) {
     memcpy(rec, &type, 2);
     memcpy(rec + 2, &code, 2);
     memcpy(rec + 4, &val, 4);
+#if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
+    (void)bridge_keyboard_append(&keyboard,in_fd,rec,sizeof rec);
+#else
     if (in_fd >= 0 && write(in_fd, rec, 8) != 8) { /* ignore */ }
+#endif
 }
 static void syn(void) { emit_rec(0, 0, 0); } /* EV_SYN SYN_REPORT */
 
@@ -286,6 +295,9 @@ int main(int argc, char **argv) {
     }
     in_fd = open(infile, O_WRONLY | O_APPEND | O_CLOEXEC);
     if (in_fd < 0) printf("warning: cannot open %s\n", infile);
+#if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
+    bridge_keyboard_start(&keyboard,in_fd);
+#endif
 
     anland_device *dev = anland_device_open(sock);
     if (!dev) { printf("FAIL anland_device_open(%s)\n", sock); return 1; }
@@ -327,16 +339,32 @@ int main(int argc, char **argv) {
     unsigned long valid_fences = 0, rendered = 0, shared_flips = 0;
     unsigned long idle_repeats = 0;
     bool recovering = false;
+#if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
+    struct bridge_pen pen = {0};
+    int pen_fd = in_fd;  /* Borrow only. A pen write failure disables pen, not ordinary input. */
+#endif
     struct bridge_input_payload pending_input = {0};
     double last_commit = 0, last_try = 0, t_render = now_ms();
     last_activity_ms = t_render;
     unsigned long frames = 0, source_updates = 0;
     for (;;) {
+#if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
+        bridge_keyboard_flush(&keyboard,in_fd);
+#endif
         const int ready = anland_device_is_connected(dev)
                         ? anland_device_poll_buffer_ready(dev, 0) : -1;
         if (ready < 0) {
             bridge_input_reset(&pending_input);
             double nowt = now_ms();
+#if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
+            bridge_keyboard_disconnect(&keyboard,in_fd);
+            if (!keyboard.pending && pen_fd >= 0 && (pen.staged || pen.active) &&
+                bridge_pen_reset(&pen, pen_fd, nowt) < 0) {
+                perror("input_in pen disconnect");
+                bridge_keyboard_fault(&keyboard,pen.failed_write);
+                pen_fd = -1;
+            }
+#endif
             if (nowt - last_try >= 200.0) {
                 last_try = nowt;
                 anland_device_connect_result_t cr = anland_device_connect_result(dev);
@@ -498,8 +526,26 @@ int main(int argc, char **argv) {
 poll_input:
         ;
         anland_device_input_t ev;
+#if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
+        int input_status;
+        while ((input_status=bridge_input_poll(dev, &pending_input, &ev, type_text)) == 1) {
+#else
         while (bridge_input_poll(dev, &pending_input, &ev, type_text) == 1) {
+#endif
             last_activity_ms = now_ms();
+#if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
+            if (keyboard.pending) continue;
+            if (pen_fd >= 0) {
+                const struct display_viewport viewport = { b.ox, b.oy, b.dw, b.dh };
+                if (bridge_pen_feed(&pen, pen_fd, &ev, viewport, last_activity_ms) < 0) {
+                    perror("input_in pen");
+                    bridge_keyboard_fault(&keyboard,pen.failed_write);
+                    pen_fd = -1;
+                }
+            }
+            if (anland_tablet_is_event(ev.type))
+                continue;
+#endif
             switch (ev.type) {
             case ANLAND_DEVICE_IN_PTR_MOTION: {
                 /* XnuInput emulates an absolute tablet: REL_X/REL_Y is
@@ -555,8 +601,14 @@ poll_input:
                 break;
             }
             case ANLAND_DEVICE_IN_KEY:
+#if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
+                if (ev.key.action == ANLAND_DEVICE_ACTION_DOWN || ev.key.action == ANLAND_DEVICE_ACTION_UP)
+                    bridge_keyboard_key(&keyboard,in_fd,(unsigned)ev.key.keycode,
+                                        ev.key.action == ANLAND_DEVICE_ACTION_DOWN);
+#else
                 emit_rec(1, (uint16_t)ev.key.keycode, ev.key.action == ANLAND_DEVICE_ACTION_DOWN ? 1 : 0);
                 syn();
+#endif
                 break;
             default:
                 break;
@@ -564,6 +616,17 @@ poll_input:
         }
 
         double now = now_ms();
+#if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
+        if (input_status<0) {
+            bridge_input_reset(&pending_input);
+            bridge_keyboard_disconnect(&keyboard,in_fd);
+        }
+        if (!keyboard.pending && pen_fd >= 0 && bridge_pen_tick(&pen, pen_fd, now) < 0) {
+            perror("input_in pen refresh");
+            bridge_keyboard_fault(&keyboard,pen.failed_write);
+            pen_fd = -1;
+        }
+#endif
         if (now - t_render >= 5000.0) {
             double seconds = (now - t_render) / 1000.0;
             printf("source=%s snapshot=0 updates/s=%.1f flips/s=%.1f gpu_blits=%lu sync_fd_sent=%lu host_uploads=0 shared_flips=%lu presented=%u idle_repeats=%lu\n",

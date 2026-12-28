@@ -17,6 +17,10 @@ on:
       - 'tools/virgl-kgsl-meson.patch'
       - 'source/graphics/host/**'
       - 'source/graphics/display-bridge/**'
+      - 'source/xnulinux/kexts/XnuInput/**'
+      - 'tools/boot-native/**'
+      - 'tests/test_fox_keyboard*'
+      - 'tests/test_fox_pen*'
 permissions:
   contents: read
 jobs:
@@ -50,6 +54,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential git patch cmake meson ninja-build pkg-config python3-mako libdrm-dev libgbm-dev libegl-dev libepoxy-dev libvulkan-dev libpipewire-0.3-dev
+      - name: Replay keyboard and stylus input with the pinned Anland decoder
+        run: ANLAND_REPO=out/upstream/anland bash tests/test_fox_pen_replay.sh --all-inputs
       - name: Build the renderer, daemon, bridge and producer
         run: bash tools/build-host-display.sh out/upstream/anland out/upstream/virglrenderer out/display
       - name: Build the B13 multi-session host and M2V

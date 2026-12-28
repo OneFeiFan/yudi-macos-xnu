@@ -1,0 +1,22 @@
+SPDX-License-Identifier: APSL-2.0
+--- a/xnu_main.c
++++ b/xnu_main.c
+@@ -31,3 +31,8 @@
++#include "office-abi.h"
++/* Root-only scalar, sampled in REC. The consumer must verify freshness. */
++static unsigned int rec_office;
++module_param(rec_office, uint, 0600);
++
+ static char *image = "xnu/kernel.macho";
+ module_param(image, charp, 0444);
+ static int mode = 2;
+@@ -586,3 +591,9 @@
++	if (call == YUDI_OFFICE_READ && a2 == YUDI_OFFICE_ABI && a1) {
++		struct linux64_buf_req *q = (struct linux64_buf_req *)a1;
++		if (!q->buf && !q->len)
++			q->result = READ_ONCE(rec_office);
++		return 0;
++	}
+ 	if (call == LINUX64_CALL_DISK_SIZE) {		/* the block disk's size in bytes into *a1, 0 when there is none */
+ 		if (a1) *(u64_t *)a1 = dk_file ? dk_size : 0;
+ 		return 0;

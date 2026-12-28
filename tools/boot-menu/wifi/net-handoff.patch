@@ -1,0 +1,143 @@
+--- a/XnuEthernet.cpp
++++ b/XnuEthernet.cpp
+@@ -23,6 +23,10 @@
+ extern "C" long linux64_net_send(const void *frame, unsigned long length);
+ extern "C" long linux64_net_recv(void *buffer, unsigned long size);
+ 
++#include <kern/clock.h>
++#include <mach/mach_time.h>
++#include "net-handoff.inc"
++
+ namespace {
+ constexpr unsigned frameBytes = 1514;       // a full ethernet frame without the FCS
+ constexpr unsigned fastPollMs = 1, idlePollMs = 10, fastPollTicks = 1000;   // 1 ms polls for a second after any traffic
+@@ -36,11 +40,14 @@
+     IONetworkStats *fStats = nullptr;   // the interface's counts of packets and errors sent: the driver keeps them (netstat's Opkts, Oerrs)
+     IOEthernetAddress fAddress = {{0x02, 0x58, 0x4e, 0x55, 0x00, 0x01}};   // locally administered, "XNU" (the kernel's en0 had it)
+     IOLock *fTxLock = nullptr;
++    YwNetRoute fRoute;
++    IOEthernetInterface *fPollInterface = nullptr;
++    friend IOReturn yw_wifi_route(OSObject *, yw_route, UInt64 &, unsigned char *, unsigned *);
+     uint8_t fTx[frameBytes + 64], fRx[frameBytes + 64];
+     volatile bool fEnabled = false, fActive = false;
+     UInt64 fRxPackets = 0, fTxPackets = 0, fRxDrops = 0, fTxDrops = 0;
+ 
+-    void pollReceive();
++    void pollReceive(IOEthernetInterface *interface);
+     static void pollThread(void *self, wait_result_t);
+ 
+ public:
+@@ -68,6 +75,7 @@
+     fTxLock = IOLockAlloc();
+     if (!fTxLock)
+         return false;
++    fRoute.init(fTxLock, fRx);
+     OSDictionary *media = OSDictionary::withCapacity(1);
+     IONetworkMedium *medium = IONetworkMedium::medium(IOMediumType(kIOMediumEthernetAuto) | IOMediumType(kIOMediumOptionFullDuplex), linkSpeed);
+     if (!media || !medium || !IONetworkMedium::addMedium(media, medium) || !publishMediumDictionary(media)) {
+@@ -91,8 +99,16 @@
+     fInterface->registerService(kIOServiceSynchronous);
+     publishResource("XnuEthernet");
+     thread_t thread;
+-    if (kernel_thread_start(pollThread, this, &thread) == KERN_SUCCESS)
++    fPollInterface = fInterface;
++    fPollInterface->retain();
++    retain(); // released by the single RX worker at shutdown
++    if (kernel_thread_start(pollThread, this, &thread) == KERN_SUCCESS) {
+         thread_deallocate(thread);
++        publishResource("YudiXnu0Gate", this);
++    } else {
++        OSSafeReleaseNULL(fPollInterface);
++        release(); // never lend a transport without an Ethernet fallback
++    }
+     const uint8_t *m = fAddress.bytes;
+ #ifdef YUDI_REC_WIFI_ONCE
+     extern void yudi_wifi_once(OSObject *, IOWorkLoop *);
+@@ -104,6 +120,10 @@
+ 
+ void XnuEthernet::stop(IOService *provider)
+ {
++    fRoute.close();
++    auto *resources = IOService::getResourceService();
++    if (resources && resources->getProperty("YudiXnu0Gate") == this)
++        resources->removeProperty("YudiXnu0Gate");
+     if (fInterface) {
+         detachInterface(fInterface);
+         OSSafeReleaseNULL(fInterface);
+@@ -149,7 +169,7 @@
+         return kIOReturnOutputSuccess;
+     }
+     IOLockLock(fTxLock);
+-    long sent = mbuf_copydata(packet, 0, length, fTx) == 0 ? linux64_net_send(fTx, length) : 0;
++    long sent = mbuf_copydata(packet, 0, length, fTx) == 0 ? fRoute.ethernetSend(fTx, length) : 0;
+     if (fStats)   // with no output queue the interface takes the output counts from here (IONetworkInterface::if_output)
+         ++(sent > 0 ? fStats->outputPackets : fStats->outputErrors);
+     IOLockUnlock(fTxLock);
+@@ -164,18 +184,20 @@
+ }
+ 
+ // Takes every frame the host has queued and hands it to the interface. One thread only, so the interface's inputPacket calls are
+-// serialized as the family requires. The host's xnu0 delivers only what Linux routes to this guest: no filter here.
+-void XnuEthernet::pollReceive()
+-{
++// serialized as the family requires. Never deliver an old Wi-Fi unicast.
++void XnuEthernet::pollReceive(IOEthernetInterface *interface)
++{
++    if (fRoute.reclaim()) return;
+     for (unsigned n = 0; n < 256; n++) {
+-        long length = linux64_net_recv(fRx, sizeof(fRx));
++        long length = fRoute.ethernetRead();
+         if (length < ETHER_HDR_LEN)
+             return;
+         mbuf_t packet = nullptr;
+         int copied = -1;
+-        if (fEnabled && fInterface && length <= frameBytes && (packet = allocatePacket(static_cast<UInt32>(length))) &&
++        if (fEnabled && interface && length <= frameBytes &&
++            ((fRx[0] & 1) || !__builtin_memcmp(fRx, fAddress.bytes, 6)) && (packet = allocatePacket(static_cast<UInt32>(length))) &&
+             (copied = mbuf_copyback(packet, 0, static_cast<size_t>(length), fRx, MBUF_DONTWAIT)) == 0) {
+-            fInterface->inputPacket(packet, static_cast<UInt32>(length));
++            interface->inputPacket(packet, static_cast<UInt32>(length));
+             ++fRxPackets;
+         } else {
+             if (packet)
+@@ -192,7 +214,16 @@
+ {
+     XnuEthernet *ethernet = static_cast<XnuEthernet *>(self);
+     for (unsigned quiet = fastPollTicks;;) {
+-        ethernet->pollReceive();
++        bool stop = false;
++        if (ethernet->fRoute.beginPoll(stop)) {
++            ethernet->pollReceive(ethernet->fPollInterface);
++            ethernet->fRoute.endPoll();
++        }
++        if (stop) {
++            OSSafeReleaseNULL(ethernet->fPollInterface);
++            ethernet->release();
++            return;
++        }
+         if (ethernet->fActive) {
+             ethernet->fActive = false;
+             quiet = 0;
+@@ -203,6 +234,22 @@
+     }
+ }
+ 
++OSObject *yw_copy_route()
++{
++    IOService *resources = IOService::getResourceService();
++    OSObject *obj = resources ? resources->copyProperty("YudiXnu0Gate") : nullptr;
++    if (obj && !OSDynamicCast(XnuEthernet, obj)) OSSafeReleaseNULL(obj);
++    return obj;
++}
++
++IOReturn yw_wifi_route(OSObject *service, yw_route op, UInt64 &token,
++                       unsigned char *frame, unsigned *bytes)
++{
++    auto *device = OSDynamicCast(XnuEthernet, service);
++    if (!device) return kIOReturnNotReady;
++    return device->fRoute.request(op, token, frame, bytes);
++}
++
+ // Module start/stop for the collection's kext entry; the driver starts through IOKit matching.
+ #include <mach/kmod.h>
+ extern "C" {

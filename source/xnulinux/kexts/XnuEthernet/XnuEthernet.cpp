@@ -94,6 +94,10 @@ bool XnuEthernet::start(IOService *provider)
     if (kernel_thread_start(pollThread, this, &thread) == KERN_SUCCESS)
         thread_deallocate(thread);
     const uint8_t *m = fAddress.bytes;
+#ifdef YUDI_REC_WIFI_ONCE
+    extern void yudi_wifi_once(OSObject *, IOWorkLoop *);
+    yudi_wifi_once(this, getWorkLoop());
+#endif
     IOLog("XnuEthernet: en0 through the host's xnu0, MAC %02x:%02x:%02x:%02x:%02x:%02x\n", m[0], m[1], m[2], m[3], m[4], m[5]);
     return true;
 }

@@ -1,0 +1,27 @@
+SPDX-License-Identifier: APSL-2.0
+--- a/xnu_main.c
++++ b/xnu_main.c
+@@ -29,2 +29,4 @@
+ #include "../xnu-patches/include/linux64_abi.h"
++
++#include "scan-host.h"
+ 
+@@ -566,2 +568,8 @@
+ 	}
++	/* Explicitly tagged REC scan call. Never pass a command
++	 * into the real Ethernet or GPU queues. Old hosts ignore unknown opcodes. */
++	if (call == YUDI_LINUX64_WIFI && a2 == YW_SCAN_ABI && a1) {
++		yw_host_query((struct linux64_buf_req *)a1);
++		return 0;
++	}
+ 	if (call == LINUX64_CALL_NET_SEND || call == LINUX64_CALL_NET_RECV) {	/* XNU's Ethernet link: one frame each way */
+@@ -1995,2 +2003,4 @@
+ 
++	err = yw_init();
++	if (err) goto failed;
+ 	err = mode == 1 ? run_m1() : mode == 3 ? run_m2b() : run_m2a();
+@@ -2071,3 +2081,4 @@
+ {
++	yw_release();
+ 	cancel_delayed_work_sync(&loan_cleanup);
+ 	xnufb_cleanup();

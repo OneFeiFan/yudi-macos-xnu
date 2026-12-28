@@ -9,7 +9,33 @@ work=/tmp/yudi-recovery-live
 fw=/sys/module/firmware_class/parameters/path
 tracing=/sys/kernel/tracing
 native=$bin/yudi-native-display
-error() { printf 'YUDI_RECOVERY_FAILED step=%s reason=%s\n' "$step" "$1" >&2; exit 1; }
+# Keep just the last authenticated run. This is diagnostic, never an input
+# to boot, module unloading, guest shutdown or release selection.
+result_ready=0
+first_error=
+record() (
+    [ "$result_ready" = 1 ] || exit 0
+    dst=$r/.recovery-result
+    [ ! -L "$dst" ] && { [ ! -e "$dst" ] ||
+        { [ -f "$dst" ] && [ "$(stat -c '%u:%g:%a:%h' "$dst")" = 0:0:600:1 ]; }; } || exit 1
+    tmp=$(mktemp "$r/.recovery-result.XXXXXX") || exit 1
+    trap 'rm -f "$tmp"' EXIT
+    printf 'format=YUDI_REC1\nlauncher_sha256=%s\nsession=%s-%s\nstep=%s\nstatus=%s\nreason=%s\n' \
+        "$sha" "$boot" "$owner" "$step" "$1" "$2" > "$tmp" || exit 1
+    [ "$(stat -c '%u:%g:%a:%h' "$tmp")" = 0:0:600:1 ] || exit 1
+    mv -f "$tmp" "$dst" || exit 1
+    trap - EXIT
+)
+publish() {
+    record "$1" "$2" || echo YUDI_RECOVERY_RESULT_UNAVAILABLE >&2
+}
+fail_once() {
+    if [ -z "$first_error" ]; then
+        first_error=$1
+        publish failed "$1"
+    fi
+}
+error() { fail_once "$1"; printf 'YUDI_RECOVERY_FAILED step=%s reason=%s\n' "$step" "$1" >&2; exit "${2:-1}"; }
 step=context
 [ "$#" -eq 1 ] || error arguments
 case "$1" in check|run) action=$1 ;; *) error arguments ;; esac
@@ -49,6 +75,14 @@ case "$sha" in ''|*[!0-9a-f]*) error digest ;; esac
 [ "${#sha}" = 64 ] || error digest
 rev=kit-$(printf %.16s "$sha")
 printf 'revision=%s\nlauncher_sha256=%s\n' "$rev" "$sha" | cmp -s - "$r/active.conf" || error revision
+boot=$(cat /proc/sys/kernel/random/boot_id)
+printf '%s\n' "$boot" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' &&
+    [ "${#boot}" = 36 ] || error boot-id
+if [ "$action" = run ]; then
+    owner=$$
+    result_ready=1
+    publish running none
+fi
 release=$r/releases/$rev
 [ "$(cat "$release/GRAPHICS")" = b13 ] || error graphics
 report=$(sh "$release/start.sh" --check recovery) || error preflight
@@ -58,11 +92,17 @@ for pattern in '^FKI_BUDGET ' '^YUDI_RECOVERY_READY=1$' '^YUDI_RELEASE_VERIFIED$
 done
 disk=$(cat "$release/WORK-DISK")
 [ -f "$disk" ] && [ "$(readlink -f "$disk")" = "$disk" ] || error disk
-boot=$(cat /proc/sys/kernel/random/boot_id)
-case "$boot" in ''|*[!0-9a-f-]*) error boot-id ;; esac
+sh "$bin/yudi-storage.sh" "$release" "$disk" || {
+    case $? in
+        2) error space 72 ;;
+        3) error battery 73 ;;
+        *) error storage 74 ;;
+    esac
+}
 if [ "$action" = check ]; then echo YUDI_RECOVERY_CHECKED; exit 0; fi
 
 step=prepare
+publish running none
 socket=$work/display.sock
 display=
 monitor=
@@ -111,6 +151,9 @@ cleanup() {
     trap - EXIT
     trap '' HUP INT TERM
     set +e
+    if [ "$rc" != 0 ]; then fail_once unexpected; fi
+    step=cleanup
+    if [ -z "$first_error" ]; then publish running none; fi
     if [ -n "$monitor" ]; then
         kill -TERM "$monitor" 2>/dev/null
         wait "$monitor" 2>/dev/null
@@ -154,12 +197,19 @@ cleanup() {
     if [ "$mounted" = 1 ]; then umount "$tracing" || rc=1; fi
     rm -f "$socket" "$work/stop" "$work/native.pid"
     rmdir "$work" || rc=1
+    if [ "$rc" = 0 ] && [ -z "$first_error" ] && [ "$halted" = 1 ] && [ "${verified:-0}" = 1 ]; then
+        step=return
+        publish returned none
+    else
+        rc=1
+        fail_once cleanup
+    fi
     printf 'YUDI_RECOVERY_RETURN status=%s\n' "$rc"
     exit "$rc"
 }
 mkdir -m 700 "$work" || error ownership
 trap cleanup EXIT
-trap 'exit 1' HUP INT TERM
+trap 'error interrupted' HUP INT TERM
 if [ ! -d "$tracing/instances" ]; then
     mount -t tracefs tracefs "$tracing" || error tracing
     mounted=1
@@ -173,6 +223,7 @@ if [ ! -e "$logs" ]; then mkdir -m 700 "$logs"; fi
 [ "$(readlink -f "$logs")" = "$logs" ] && [ -d "$logs" ] || error logs
 [ ! -e "$base.launcher.status" ] && [ ! -e "$base.native.log" ] || error collision
 step=native
+publish running none
 "$native" "$socket" > "$base.native.log" 2>&1 8>&- &
 display=$!
 echo "$display" > "$work/native.pid"
@@ -183,6 +234,7 @@ for n in $(seq 1 100); do
 done
 [ -S "$socket" ] && grep -q '^YUDI_NATIVE_READY' "$base.native.log" || error native-timeout
 step=launch
+publish running none
 printf 'YUDI_RECOVERY_SESSION=%s\n' "$tag"
 launched=1
 # Keep the session owner alive even when launch returns before the first frame.
@@ -194,6 +246,8 @@ if [ "$status" = 0 ]; then
     monitor=$!
 elif ! guest_alive; then
     error launcher
+else
+    fail_once launcher
 fi
 # Both clocks use CLOCK_BOOTTIME. A KMS acknowledgement must be newer
 # than the bridge's matching fenced handoff. An earlier clear is not enough.
@@ -216,6 +270,7 @@ presented_after_share() {
     [ -n "$done_ns" ] && live && kill -0 "$display" 2>/dev/null
 }
 step=monitor
+if [ -z "$first_error" ]; then publish running none; fi
 verified=0
 asked=0
 lost=0
@@ -224,6 +279,7 @@ while guest_alive; do
     # Display loss must not start disk teardown. A local stop receipt still
     # works after evdev and the socket have gone away.
     if [ "$lost" = 0 ] && ! kill -0 "$display" 2>/dev/null; then
+        fail_once display-lost
         echo "YUDI_RECOVERY_LOST_DISPLAY session=$tag"
         lost=1
         status=1
@@ -231,6 +287,7 @@ while guest_alive; do
     if [ "$lost" = 0 ] && [ "$verified" = 0 ] && [ -s "$base.shared.log" ] &&
        presented_after_share; then
         verified=1
+        if [ -z "$first_error" ]; then publish presented none; fi
         echo "YUDI_RECOVERY_PRESENTED session=$tag boottime_ns=$sent done_ns=$done_ns"
     fi
     if [ "$asked" = 0 ] && { [ -f "$work/stop" ] ||
@@ -240,6 +297,7 @@ while guest_alive; do
             halted=1
             break
         fi
+        fail_once halt-unconfirmed
         echo YUDI_RECOVERY_HALT_UNCONFIRMED
         status=1
     fi

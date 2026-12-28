@@ -4,7 +4,8 @@
 # input remains a read-only overlay lowerdir. A build is never a flash step.
 set -euo pipefail
 die() { printf '%s\n' "$*" >&2; exit 1; }
-[[ $# == 3 ]] || die "usage: bash build-recovery.sh prepare|build|verify FOX16 out/NEW_DIR"
+[[ $# == 3 || ( $# == 4 && $1 == export-joint && -n $4 ) ]] ||
+    die "usage: bash build-recovery.sh prepare|prepare-idle|build|verify|export-joint FOX16 out/NEW_DIR [local-recovery.img]"
 here=$(cd "$(dirname "$0")" && pwd -P)
 repo=$(cd "$here/../.." && pwd -P)
 base=$(realpath -e "$2")
@@ -17,13 +18,15 @@ kit=$w/kit
 stage=$w/inputs
 product=$w/objects/target/product/yudi
 case "$1" in
-    prepare)
+    prepare|prepare-idle)
+        options=()
+        if [[ $1 == prepare-idle ]]; then options+=(--idle-mtp); fi
         [[ ! -e "$w" ]] || die "Use a new build directory"
         mkdir -p "$repo/out" "$(dirname "$w")"
         mkdir "$w"
         mkdir "$w"/{src,upper,layer,home,objects}
         python3 -B "$here/recovery-kit.py" --fox "$base/bootable/recovery" \
-            --device "$base/device/xiaomi/yudi" --vold "$base/system/vold" --output "$kit"
+            --device "$base/device/xiaomi/yudi" --vold "$base/system/vold" --output "$kit" "${options[@]}"
         extract() {
             local name=$1 path=$2 rev
             rev=$(sed -n "s/^$name=//p" "$kit/REVISIONS")
@@ -56,6 +59,9 @@ case "$1" in
         done
         apply system/vold "$device"/patches/0006-*.patch
         apply bootable/recovery "$kit/yudi-orangefox-once.patch"
+        if [[ $1 == prepare-idle ]]; then
+            apply bootable/recovery "$kit/idle-mtp.patch"
+        fi
         apply device/xiaomi/yudi "$kit/yudi-device-menu.patch"
         bin="$device/recovery/root/system/bin"
         mkdir -p "$bin"
@@ -135,18 +141,31 @@ exec unshare --map-user="$3" --map-group="$4" -- env -i HOME="$work/home" USER="
     '
 MOUNT
         ;;
-    verify)
-        image=$product/recovery.img
+    verify|export-joint)
+        # The optional image lets a packaging host verify a local build from
+        # another machine. Its prepared sources must match the actual ramdisk.
+        image=${4:-$product/recovery.img}
+        if [[ $1 == export-joint ]]; then
+            [[ $(cat "$w/source") == "$base" && ! -e "$w/image" && ! -L "$w/image" ]] ||
+                die "Use the matching prepared sources and a fresh image directory"
+            (cd "$w" && sha256sum --quiet -c inputs.sha256)
+        fi
+        [[ ! -L "$image" && -f "$image" ]] || die "Expected a regular local image"
+        digest=$(sha256sum "$image" | cut -d ' ' -f1)
         [[ -s $image && $(stat -c %s "$image") -le 104857600 ]] || die "Missing or oversize recovery image"
         (cd "$kit" && sha256sum --quiet -c SHA256SUMS)
         python3 -B -c 'import pathlib,runpy,sys; runpy.run_path(sys.argv[1])["check_image"](pathlib.Path(sys.argv[2]))' "$here/check-ramdisk.py" "$image"
         python3 -B "$base/external/avb/avbtool.py" verify_image --image "$image" \
             --key "$base/external/avb/test/data/testkey_rsa4096.pem"
         unpack=$(mktemp -d "$w/unpack-XXXXXXXX")
+        trap '[[ $unpack == "$w"/unpack-???????? && ! -L $unpack ]] && rm -rf -- "$unpack"' EXIT
         python3 -B "$base/system/tools/mkbootimg/unpack_bootimg.py" --boot_img "$image" --out "$unpack"
         mkdir "$unpack/root"
         lz4 -dc "$unpack/ramdisk" | (cd "$unpack/root" && cpio -id --no-absolute-filenames)
         python3 -B "$here/check-ramdisk.py" "$kit" "$unpack/root"
+        if [[ $1 == export-joint ]]; then
+            python3 -B "$here/input-pair.py" "$w" "$image" "$unpack/root" "$digest"
+        fi
         sha256sum "$image"
         ;;
     *) die "Unknown build stage" ;;

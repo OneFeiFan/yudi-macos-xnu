@@ -1,0 +1,146 @@
+SPDX-License-Identifier: GPL-3.0-or-later
+--- a/tools/boot-native/audio-host/arc-sink.h
++++ b/tools/boot-native/audio-host/arc-sink.h
+@@ -18,9 +18,8 @@
+ }
+ 
+-static inline int arc_enable(const char *path)
++static inline int aw_enable_controls(void)
+ {
+     const char *enabled=getenv("YUDI_REC_ARC"), *mute=getenv("YUDI_REC_MUTE");
+-    struct ya_address addr;
+-    if (!enabled || strcmp(enabled,"1") || ya_parse_address(path,&addr) ||
++    if (!enabled || strcmp(enabled,"1") ||
+         (mute && strcmp(mute,"0") && strcmp(mute,"1"))) return -1;
+     struct sigaction one,two,action={.sa_handler=arc_request_mute};
+@@ -38,4 +37,10 @@
+     }
+     return 0;
++}
++
++static inline int arc_enable(const char *path)
++{
++    struct ya_address addr;
++    return ya_parse_address(path,&addr) ? -1 : aw_enable_controls();
+ }
+ 
+--- a/tools/boot-native/audio-output.h
++++ b/tools/boot-native/audio-output.h
+@@ -13,5 +13,9 @@
+ #include <time.h>
+ 
+-struct ya_task { struct ya_address addr; int socket, stop; };
++struct ya_task {
++    struct ya_address addr;
++    int socket, stop, selector;
++    bool negotiated, reselect;
++};
+ struct ya_output { pthread_t thread; int stop; };
+ 
+@@ -57,5 +61,6 @@
+ static inline bool ya_play(struct ya_task *task, struct ya_pcm *pcm, bool rebound)
+ {
+-    struct pollfd pf[3] = {{task->stop, POLLIN, 0}, {-1, 0, 0}, {pcm->fd, 0, 0}};
++    struct pollfd pf[] = {{task->stop, POLLIN, 0}, {-1, 0, 0}, {pcm->fd, 0, 0},
++                          {task->selector,POLLIN,0}};
+     struct ya_playback stream = {0};
+     bool recovering = false, pending_resume = false;
+@@ -74,8 +79,13 @@
+         pf[2].events = stream.queued ? POLLOUT : 0;
+         int timeout = rate.idle == 10 && !stream.queued ? 100 : 20;
+-        int ret = poll(pf, 3, stream.announced ? timeout : -1);
++        int ret = poll(pf, task->selector<0 ? 3 : 4, stream.announced ? timeout : -1);
+         if (ret < 0 && errno == EINTR) continue;
+         if (ret<0 || pf[0].revents || (pf[1].revents&(POLLHUP|POLLNVAL|POLLERR)) ||
+             (pf[2].revents&POLLNVAL)) break;
++        // Never write more frames after seeing revocation or selection.
++        if (pf[3].revents) {
++            if (pf[3].revents==POLLIN) task->reselect=lost=true;
++            break;
++        }
+         if (pf[2].revents&POLLHUP) { lost=true; break; }
+         bool resume = arc_resumed(&gate.time);
+@@ -131,5 +141,6 @@
+         }
+     }
+-    if (lost && stream.announced) {
++    if (lost && (stream.announced || task->selector>=0)) {
++        task->negotiated=stream.announced;
+         task->socket=pf[1].fd;
+         return true;
+@@ -139,7 +150,13 @@
+ }
+ 
++#include "../boot-menu/audio-work/route-worker.h"
++
+ static inline void *ya_worker(void *arg)
+ {
+     struct ya_task *task = arg;
++    if (task->selector>=0) {
++        aw_run(task);
++        goto done;
++    }
+     struct ya_pcm pcm = {.fd=-1};
+     // Stay on the original one-shot path unless the user explicitly asks
+@@ -168,4 +185,5 @@
+         if (errno != EBUSY || attempt == 2 || !ya_wait(task->stop, 250)) break;
+     }
++done:
+     if (task->socket >= 0) close(task->socket);
+     close(task->stop);
+@@ -178,11 +196,13 @@
+ static inline int ya_launch(struct ya_output *out, int *socket, const char *path)
+ {
+-    struct ya_address addr;
+-    if (out->stop != -1 || *socket < 0 || ya_parse_address(path, &addr)) return -1;
++    struct ya_address addr={0};
++    if (out->stop!=-1 || *socket<0) return -1;
++    if (aw_selector<0 && ya_parse_address(path,&addr)) return -1;
+     struct ya_task *task = malloc(sizeof(*task));
+     if (!task) return -1;
+     int stop = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+     if (stop < 0) {free(task); return -1;}
+-    *task = (struct ya_task){addr, *socket, fcntl(stop, F_DUPFD_CLOEXEC, 0)};
++    *task = (struct ya_task){.addr=addr,.socket=*socket,.stop=fcntl(stop,F_DUPFD_CLOEXEC,0),
++                             .selector=aw_selector};
+     if (task->stop < 0 || pthread_create(&out->thread, NULL, ya_worker, task)) {
+         if (task->stop >= 0) close(task->stop);
+@@ -191,7 +211,20 @@
+         return -1;
+     }
++    aw_selector=-1;
+     *socket = -1;
+     out->stop = stop;
+     return 0;
++}
++
++static inline int aw_launch(struct ya_output *out,int *slot)
++{
++    const char *path=getenv("YUDI_REC_PLAYBACK");
++    if (aw_selector==-1) return arc_enable(path) || ya_launch(out,slot,path);
++    if (aw_selector<0) return -1;
++    if (!path && !getenv("YUDI_REC_REPLUG") && !aw_enable_controls() &&
++        !ya_launch(out,slot,NULL)) return 0;
++    close(aw_selector);
++    aw_selector=-2;
++    return -1;
+ }
+ 
+--- a/tools/boot-native/native.c
++++ b/tools/boot-native/native.c
+@@ -365,6 +365,5 @@
+             close_fd(&lfd);
+ #if YUDI_REC_AUDIO
+-            const char *play=getenv("YUDI_REC_PLAYBACK");
+-            if (arc_enable(play) || ya_launch(&audio,&cl.fd[AUDIO],play))
++            if (aw_launch(&audio,&cl.fd[AUDIO]))
+                 close_fd(&cl.fd[AUDIO]);
+ #endif
+@@ -460,4 +459,7 @@
+     if (argc<2 || argc>4) return 2;
+     umask(0077);
++#if YUDI_REC_AUDIO
++    aw_selector=aw_inherit();
++#endif
+     setvbuf(stdout,NULL,_IOLBF,0);
+     struct sigaction action={.sa_handler=stop};

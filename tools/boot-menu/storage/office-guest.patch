@@ -1,0 +1,13 @@
+SPDX-License-Identifier: APSL-2.0
+--- a/XnuInput.cpp
++++ b/XnuInput.cpp
+@@ -19,2 +19,3 @@
+ #endif
++#include "office-guest.h"
+ #include <kern/thread.h>
+@@ -304,4 +305,5 @@
+ #endif
++  officePublish(this);
+   registerService();
+   thread_t thread;
+   if (kernel_thread_start(pollThread, this, &thread) != KERN_SUCCESS)

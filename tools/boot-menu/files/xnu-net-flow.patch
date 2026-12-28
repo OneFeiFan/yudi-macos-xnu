@@ -1,0 +1,162 @@
+--- a/xnu_net.c
++++ b/xnu_net.c
+@@ -127,6 +127,34 @@
+ }
+ #endif
+ 
++#ifndef YUDI_REC_RESOLVER
++#error "FILE-5 requires the REC resolver build"
++#endif
++#include "owner.h"
++
++static struct rf_loop files = { .control = -1 };
++static ssize_t file_output(const void *data, size_t size, void *ctx) {
++    if (!rf_output(&files.state, data, size, rf_time())) return (ssize_t)size;
++    ssize_t sent = output(data, size, ctx);
++    if (sent == (ssize_t)size) {
++#if defined(YUDI_WIFI_ROUTE) && YUDI_WIFI_ROUTE
++        rf_lease(&files.state, data, size, rf_time());
++#endif
++        rf_sent(&files.state, data, size);
++    }
++    return sent;
++}
++
++static int rec_serve(Slirp *guest, bool follow, int watcher, bool online,
++                     bool exchange, bool (*alive)(void));
++static bool xnu_alive(void) {
++#ifdef YUDI_FILES_TEST
++    return true;
++#else
++    return !access("/sys/module/xnu", F_OK);
++#endif
++}
++
+ int main(int argc, char **argv) {
+     uint8_t frame[2048];
+     bool fixture = argc == 3 && !strcmp(argv[2], "--dhcp-fixture");
+@@ -134,17 +162,22 @@
+ #ifdef YUDI_REC_RESOLVER
+     int watcher = -1;
+     bool online = false;
+-    follow = (argc == 3 || (argc == 4 && !strcmp(argv[3], "--dhcp-fixture"))) &&
++    bool exchange = argc == 4 && !strcmp(argv[3], "--file-flow");
++    follow = (exchange || argc == 3 || (argc == 4 && !strcmp(argv[3], "--dhcp-fixture"))) &&
+              !strcmp(argv[1], "192.168.77.3") && !strcmp(argv[2], "--rec-dns");
+     if (follow) {
++#ifdef YUDI_FILES_TEST
++        (void)private_resolver;
++#else
+         if (private_resolver()) { perror("REC resolver"); return 1; }
+-        fixture = argc == 4;
++        fixture = argc == 4 && !exchange;
+         // Observe the stable directory, not a per-lease inode. No stat on
+         // each packet, no background poller. A change prompts a fresh check.
+         watcher = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+         if (watcher < 0 || inotify_add_watch(watcher, "/etc", IN_MOVED_TO | IN_MOVED_FROM |
+                 IN_DELETE | IN_ATTRIB | IN_CLOSE_WRITE) < 0) return 1;
+         online = rec_online();
++#endif
+     }
+ #endif
+     SlirpConfig cfg = {
+@@ -152,14 +185,24 @@
+         .disable_dns = !follow, .vhostname = "yudi",
+     };
+     if ((argc != 2 && !fixture && !follow) || inet_pton(AF_INET, argv[1], &cfg.vnameserver) != 1) return 2;
++#ifdef YUDI_FILES_TEST
++    if (!exchange || !follow) return 2;
++    cfg.restricted = 1;
++    cfg.disable_dns = true;
++    link_fd = STDIN_FILENO;
++    fixture = true; // never open a real interface
++#endif
+     inet_pton(AF_INET, "192.168.77.0", &cfg.vnetwork);
+     inet_pton(AF_INET, "255.255.255.0", &cfg.vnetmask);
+     inet_pton(AF_INET, "192.168.77.1", &cfg.vhost);
+     inet_pton(AF_INET, "192.168.77.2", &cfg.vdhcp_start);
+     if (!fixture && open_link()) { perror("xnu0 setup"); return 1; }
++#ifdef YUDI_FILES_TEST
++    fixture = false;
++#endif
+     // IPv4 only. The poll timeout handles TCP timers. No IPv6 RA timer.
+     SlirpCb cb = {
+-        .send_packet = output, .guest_error = error, .clock_get_ns = now,
++        .send_packet = exchange ? file_output : output, .guest_error = error, .clock_get_ns = now,
+         .register_poll_fd = ignore_fd, .unregister_poll_fd = ignore_fd, .notify = notify,
+     };
+     Slirp *guest = slirp_new(&cfg, &cb, NULL);
+@@ -174,16 +217,34 @@
+         slirp_cleanup(guest);
+         return 0;
+     }
++    return rec_serve(guest, follow, watcher, online, exchange, xnu_alive);
++}
++
++static int rec_serve(Slirp *guest, bool follow, int watcher, bool online,
++                     bool exchange, bool (*alive)(void)) {
++    uint8_t frame[2048];
++    if (exchange) {
++        if (!rf_attach(&files, guest, 3, 4)) {
++            slirp_cleanup(guest);
++            return 3;
++        }
++        close(4);
++    }
+     signal(SIGTERM, stop);
+     signal(SIGINT, stop);
+     fprintf(stderr, "YUDI_NET_READY xnu0\n");
+-    while (!done && !access("/sys/module/xnu", F_OK)) {
++    while (!done && alive()) {
+         len = 0;
+         uint32_t timeout = 1000;
+         add(link_fd, SLIRP_POLL_IN, NULL);
+ #ifdef YUDI_REC_RESOLVER
+         if (follow) add(watcher, SLIRP_POLL_IN, NULL);
+ #endif
++        int owner = -1;
++        if (files.control >= 0) {
++            owner = add(files.control, SLIRP_POLL_IN, NULL);
++            timeout = rf_timeout(&files.state, timeout);
++        }
+         slirp_pollfds_fill(guest, &timeout, add, NULL);
+         int n = poll(fds, len, (int)timeout);
+         if (n < 0 && errno == EINTR) continue;
+@@ -195,16 +256,37 @@
+             online = rec_online();
+         }
+ #endif
++        // A closed owner disables file access only. DHCP and the single
++        // upstream resolver keep running, with the alias still reserved.
++        if (owner >= 0 && fds[owner].revents &&
++            ((fds[owner].revents & (POLLERR | POLLHUP | POLLNVAL)) || !rf_control(&files))) {
++            rf_close(&files.state, RF_FAILED);
++            close(files.control);
++            files.control = -1;
++        }
+         slirp_pollfds_poll(guest, 0, ready, NULL);
+         if (fds[0].revents & POLLIN) {
+             ssize_t size = recv(link_fd, frame, sizeof(frame), MSG_DONTWAIT);
+             if (size < ETH_HLEN || size > ETH_FRAME_LEN) continue;
+ #ifdef YUDI_REC_RESOLVER
++            if (exchange) {
++                if (!rf_admit(&files, frame, size, online, rec_bootstrap(frame, size))) {
++#ifdef YUDI_FILES_TEST
++                    output("X", 1, NULL);
++#endif
++                    continue;
++                }
++                slirp_input(guest, frame, (int)size);
++                rf_delivered(&files.state, frame, size);
++                continue;
++            }
+             if (follow && !online && !rec_bootstrap(frame, (size_t)size)) continue;
+ #endif
+             slirp_input(guest, frame, (int)size);
+         }
+     }
++    rf_close(&files.state, RF_REVOKED);
++    if (files.control >= 0) close(files.control);
+     slirp_cleanup(guest);
+     free(fds);
+ #ifdef YUDI_REC_RESOLVER

@@ -152,6 +152,17 @@ else
     done
     surface_ready || fail 'consumer framebuffer did not become ready'
 fi
+# REC changes the firmware search path at XNU launch. Bring up only the
+# opted-in radio here. Failure must leave the offline desktop usable.
+if [ "$recovery" = 1 ] && [ -f "$here/rec-wifi/auto.sh" ]; then
+    export YUDI_REC_SCAN=0
+    if [ -f "$here/WIFI-ONCE" ]; then export YUDI_REC_SCAN=1; fi
+    if timeout 48 sh "$here/rec-wifi/auto.sh" > "$base.wifi.log" 2>&1; then
+        record event=wifi_ready
+    else
+        record "event=wifi_unavailable status=$?"
+    fi
+fi
 stage=trace
 record event=stage_start
 trace=/sys/kernel/tracing/instances/$tag

@@ -1,0 +1,32 @@
+--- a/rec-files-route.h
++++ b/rec-files-route.h
+@@ -8,6 +8,11 @@
+ 
+ #define REC_FILES_ALIAS "192.168.77.4"
+ #define REC_FILES_PORT 8080
++
++// WIFI-10 reserves .3 DNS and .4 local transfer. Reject legacy .2 here.
++static inline bool rec_files_guest(const uint8_t *ip) {
++    return !memcmp(ip,"\xc0\xa8\x4d",3) && ip[3]>=16 && ip[3]<=31;
++}
+ 
+ static inline bool rec_files_packet(const uint8_t *frame, size_t n, bool online,
+                                     bool registered, bool bootstrap) {
+@@ -20,7 +25,7 @@
+     // Always reserve this alias, including after an uplink returns.
+     // Never reinterpret an expired exchange as a connection via NAT.
+     if (!registered || ip[0] != 0x45 || ip[9] != 6 ||
+-        (ip[6] & 0xbf) || ip[7] || memcmp(ip+12, "\xc0\xa8\x4d\x02", 4))
++        (ip[6] & 0xbf) || ip[7] || !rec_files_guest(ip+12))
+         return false;
+     size_t total = (ip[2] << 8) | ip[3];
+     if (total > n-14 || total < 40) return false;
+@@ -39,7 +44,7 @@
+     const uint8_t *ip = frame+14;
+     if (memcmp(ip+12, "\xc0\xa8\x4d\x04", 4)) return true;
+     if (!registered || ip[0] != 0x45 || ip[9] != 6 || n < 54 ||
+-        (ip[6] & 0xbf) || ip[7] || memcmp(ip+16, "\xc0\xa8\x4d\x02", 4))
++        (ip[6] & 0xbf) || ip[7] || !rec_files_guest(ip+16))
+         return false;
+     return ((ip[20]<<8)|ip[21]) == REC_FILES_PORT;
+ }

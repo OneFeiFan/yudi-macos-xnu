@@ -1,0 +1,300 @@
+SPDX-License-Identifier: GPL-3.0-only
+--- a/source/graphics/display-bridge/mac-anland-fixed-shared.c
++++ b/source/graphics/display-bridge/mac-anland-fixed-shared.c
+@@ -26,4 +26,8 @@
+ #include <sys/eventfd.h>
+ #include <time.h>
++#include "../../../tools/boot-native/audio-host/arc-bridge.h"
++
++static struct arc_bridge arc;
++static void arc_exit(void) { arc_detach(&arc); }
+ 
+ static int in_fd = -1;
+@@ -137,4 +141,5 @@
+ static void bridge_detach(bridge *b)
+ {
++    arc_detach(&arc);
+     if (!gpu_display_release(b->gpu))
+         exit(EXIT_FAILURE);
+@@ -189,4 +194,5 @@
+     printf("GPU bridge output %dx%d viewport %dx%d at %d,%d\n",
+            b->dstw, b->dsth, b->dw, b->dh, b->ox, b->oy);
++    arc_attach(&arc, b->dev);
+     return 0;
+ }
+@@ -268,4 +274,5 @@
+ int main(int argc, char **argv) {
+     setvbuf(stdout, NULL, _IOLBF, 0);
++    (void)atexit(arc_exit);
+     const char *frame_log = getenv("YUDI_GPU_FRAME_LOG");
+     FILE *frame_trace = NULL;
+@@ -384,4 +391,5 @@
+             continue;
+         }
++        if (arc.waiting) arc_pump(&arc, dev, now_ms());
+         bool has_target = ready > 0;
+         if (!has_target)
+--- a/tools/boot-native/audio-alsa.h
++++ b/tools/boot-native/audio-alsa.h
+@@ -101,5 +101,5 @@
+     struct snd_pcm_sw_params sw = {
+         .period_step=1, .avail_min=period, .xfer_align=1,
+-        .start_threshold=1, .stop_threshold=4*period, .boundary=4*period
++        .start_threshold=2*period, .stop_threshold=4*period, .boundary=4*period
+     };
+     while (sw.boundary <= (LONG_MAX - 4UL*period)/2) sw.boundary *= 2;
+--- a/tools/boot-native/audio-clock.h
++++ b/tools/boot-native/audio-clock.h
+@@ -6,4 +6,5 @@
+ 
+ #include "audio-source.h"
++#include "audio-host/arc-sleep.h"
+ #include <pthread.h>
+ #include <stdatomic.h>
+@@ -24,4 +25,6 @@
+     struct yas_clock *clock = opaque;
+     struct yas_source *s = &clock->source;
++    struct arc_time time = {0};
++    (void)arc_resumed(&time);
+     for (;;) {
+         // The publication stays readable for its whole lifetime. Once mapped
+@@ -29,16 +32,18 @@
+         // Before a format arrives there is nothing to do, including on flips.
+         struct pollfd watch[] = {
+-            {clock->stop, POLLIN, 0}, {s->slot, POLLIN, 0},
+-            {s->shm, s->quantum && !s->map ? POLLIN : 0, 0},
++            {clock->stop, POLLIN, 0}, {s->slot, s->barrier ? POLLOUT : POLLIN, 0},
++            {s->shm, s->quantum && !s->map && !s->parked && !s->barrier ? POLLIN : 0, 0},
+         };
+         int timeout = -1;
+-        if (s->map) {
++        if (s->map && !s->parked && !s->barrier) {
+             timeout = (int)(s->quantum*500u/YAS_RATE);
+             if (timeout < 1) timeout = 1;
+             if (timeout > 5) timeout = 5;
++            if (s->idle) timeout=20;
+         }
+         int n = poll(watch, 3, timeout);
+         if (n < 0 && errno == EINTR) continue;
+         if (n < 0 || watch[0].revents) break;
++        if (arc_resumed(&time)) s->synced=s->idle=false;
+         // Bounded catch-up after scheduling jitter, no busy retry on EAGAIN.
+         for (unsigned i=0; i<4; ++i) {
+--- a/tools/boot-native/audio-output.h
++++ b/tools/boot-native/audio-output.h
+@@ -7,4 +7,7 @@
+ #include <pthread.h>
+ #include <stdlib.h>
++#include "audio-host/arc-sink.h"
++#include "audio-host/arc-rate.h"
++#include "audio-host/arc-usb.h"
+ #include <sys/eventfd.h>
+ #include <time.h>
+@@ -39,4 +42,8 @@
+     };
+     if (ioctl(pcm->fd, SNDRV_PCM_IOCTL_WRITEI_FRAMES, &x)) x.result = -errno;
++    // A system suspend can race the successful POLLOUT above. Drop the
++    // stale queue; unlike XRUN the old frames must not be replayed.
++    if (x.result == -ENODEV || x.result == -ENXIO) return -ENODEV;
++    if (x.result == -ESTRPIPE) return -ESTRPIPE;
+     if (x.result == -EPIPE) return ya_recover(pcm, recovering);
+     // A false-ready driver must not spin. Wait interruptibly on cancellation.
+@@ -48,26 +55,86 @@
+ }
+ 
+-static inline void ya_play(struct ya_task *task, struct ya_pcm *pcm)
++static inline bool ya_play(struct ya_task *task, struct ya_pcm *pcm, bool rebound)
+ {
+     struct pollfd pf[3] = {{task->stop, POLLIN, 0}, {-1, 0, 0}, {pcm->fd, 0, 0}};
+     struct ya_playback stream = {0};
+-    bool recovering = false;
+-    if (ya_start(&stream, pf+1, &task->socket, pcm->rate, pcm->period)) return;
++    bool recovering = false, pending_resume = false;
++    struct arc_rate rate={0};
++    struct arc_sink gate = {.request=atomic_load(&arc_request)};
++    (void)arc_resumed(&gate.time);
++    bool lost=false;
++    if (ya_start(&stream, pf+1, &task->socket, pcm->rate, pcm->period)) return false;
++    if (rebound) {
++        // The slot has already received its single FORMAT. Start from a
++        // fresh local queue after the producer discarded the parked run.
++        stream.announced=true;
++        pf[1].events=POLLIN;
++    }
+     for (;;) {
+         pf[2].events = stream.queued ? POLLOUT : 0;
+-        int ret = poll(pf, 3, -1);
++        int timeout = rate.idle == 10 && !stream.queued ? 100 : 20;
++        int ret = poll(pf, 3, stream.announced ? timeout : -1);
+         if (ret < 0 && errno == EINTR) continue;
+-        if (ret < 0 || pf[0].revents || (pf[2].revents & (POLLNVAL | POLLHUP))) break;
++        if (ret<0 || pf[0].revents || (pf[1].revents&(POLLHUP|POLLNVAL|POLLERR)) ||
++            (pf[2].revents&POLLNVAL)) break;
++        if (pf[2].revents&POLLHUP) { lost=true; break; }
++        bool resume = arc_resumed(&gate.time);
+         if (pf[2].revents & POLLERR) {
+-            if (!stream.announced || ya_recover(pcm, &recovering)) break;
+-            continue;
++            struct snd_pcm_status status = {0};
++            if (!stream.announced) break;
++            if (ioctl(pcm->fd, SNDRV_PCM_IOCTL_STATUS, &status)) {
++                lost=errno==ENODEV || errno==ENXIO;
++                break;
++            }
++            if (status.state==SNDRV_PCM_STATE_DISCONNECTED) { lost=true; break; }
++            if (status.state == SNDRV_PCM_STATE_SUSPENDED) {
++                if (pending_resume && !resume) break;
++                resume=true;
++            }
++            else if (status.state == SNDRV_PCM_STATE_XRUN) {
++                if (ya_recover(pcm, &recovering)) break;
++                rate=(struct arc_rate){0};
++                // Do not lose a concurrent BOOTTIME edge to XRUN recovery.
++                if (!resume) continue;
++            } else break;
++        }
++        if (stream.announced) {
++            int gate_result=arc_gate(&gate,&stream,pcm,pf+1,resume);
++            if (gate_result<0) break;
++            if (gate_result>0) {
++                rate=(struct arc_rate){0};
++                if (resume) pending_resume=true;
++                recovering=false;
++                continue;
++            }
+         }
+         // Reconfirm just before the format send, including after socket backpressure.
+         if (!stream.announced && (!ya_prepared(pcm->fd) || !ya_wait(task->stop, 0))) break;
++        unsigned queued=stream.queued;
+         if (ya_dispatch(&stream, pf+1) < 0) break;
+-        if ((pf[2].revents & POLLOUT) &&
+-            ya_write_pcm(pcm, &stream, pf+1, task->stop, &recovering)) break;
++        arc_adjust(&rate,pcm,&stream,stream.queued-queued);
++        if ((pf[2].revents & POLLOUT) || (!ret && !stream.queued)) {
++            unsigned before=stream.queued;
++            int result=before ? ya_write_pcm(pcm, &stream, pf+1, task->stop, &recovering)
++                              : arc_quiet(&rate,pcm);
++            if (result==-ENODEV || result==-ENXIO) { lost=true; break; }
++            if (result == -ESTRPIPE) {
++                if (pending_resume || arc_gate(&gate,&stream,pcm,pf+1,true)<0) break;
++                rate=(struct arc_rate){0};
++                pending_resume=true;
++                recovering=false;
++            } else if (result) break;
++            else if (before>stream.queued) {
++                pending_resume=false;
++                if (rate.primed<2*pcm->period) rate.primed+=before-stream.queued;
++            } else if (before && recovering) rate=(struct arc_rate){0};
++        }
++    }
++    if (lost && stream.announced) {
++        task->socket=pf[1].fd;
++        return true;
+     }
+     ya_cancel(&stream, pf+1);
++    return false;
+ }
+ 
+@@ -76,14 +143,25 @@
+     struct ya_task *task = arg;
+     struct ya_pcm pcm = {.fd=-1};
+-    // A busy device gets two bounded retries before any format is sent. A
+-    // negotiated channel is never reused after an unplug or an ALSA failure.
++    // Stay on the original one-shot path unless the user explicitly asks
++    // to follow an identifiable interface across a re-enumeration.
++    const char *follow=getenv("YUDI_REC_REPLUG");
++    struct arc_usb want,seen;
++    bool pinned=follow && !strcmp(follow,"1") && arc_usb_id(task->addr.card,NULL,&want);
+     for (int attempt=0; attempt<3; ++attempt) {
+         if (!ya_wait(task->stop, 0)) break;
+         int rc = ya_open_usb(&pcm, task->addr, 48000);
+-        if (rc && errno == EINVAL && ya_wait(task->stop, 0))
+-            rc = ya_open_usb(&pcm, task->addr, 44100);
++        // The SND1 writer is fixed at 48 kHz. Never announce 44.1 kHz here.
+         if (!rc) {
+-            ya_play(task, &pcm);
+-            ya_close_pcm(&pcm);
++            if (pinned && !arc_usb_id(task->addr.card,&want,&seen)) {
++                ya_close_pcm(&pcm);
++                break;
++            }
++            bool rebound=false;
++            do {
++                bool lost=ya_play(task,&pcm,rebound);
++                ya_close_pcm(&pcm);
++                if (!lost || !pinned) break;
++                rebound=true;
++            } while (arc_wait_usb(&pcm,task->addr,task->stop,task->socket,&want));
+             break;
+         }
+--- a/tools/boot-native/audio-source.h
++++ b/tools/boot-native/audio-source.h
+@@ -36,6 +36,8 @@
+     uint64_t cursor, runs, sent, skipped;
+     unsigned quantum;
+-    bool attached, synced;
++    bool attached, synced, idle, parked;
++    uint32_t barrier;
+ };
++#include "audio-host/arc-replug.h"
+ 
+ // Suitable for anland_device_set_pre_release_cb when invoked by the owner.
+@@ -119,6 +121,10 @@
+     if (ret < 0 && errno == EINTR) return 0;
+     if (ret < 0 || ((p[0].revents | p[1].revents) & (POLLHUP | POLLERR | POLLNVAL))) goto end;
+-    if ((p[0].revents & POLLIN) && (s->quantum || yas_format(s))) goto end;
+-    if (!s->quantum) return 0;
++    if (s->quantum && (s->barrier || (p[0].revents&POLLIN))) {
++        if (arc_rebind(s)) goto end;
++        return 0;
++    }
++    if ((p[0].revents & POLLIN) && yas_format(s)) goto end;
++    if (!s->quantum || s->parked) return 0;
+     if (!s->map) {
+         if (!(p[1].revents & POLLIN)) return 0;
+@@ -128,8 +134,24 @@
+         s->map = ptr;
+     }
+-    if (!yas_valid(s)) {s->synced=false; return 0;}
++    if (!yas_valid(s)) {
++        // Between StopIO and StartIO, SND1 resets magic but keeps its
++        // monotonic counters. A stable zero marks a known end-of-run.
++        s->synced=false;
++        s->runs=yas_load(s,YAS_RUNS);
++        s->cursor=yas_load(s,YAS_WRITTEN);
++        s->idle=__atomic_load_n((const uint32_t *)s->map,__ATOMIC_ACQUIRE)==0 &&
++                s->runs==yas_load(s,YAS_RUNS);
++        return 0;
++    }
+     uint64_t runs = yas_load(s, YAS_RUNS);
+     uint64_t end_frame = yas_load(s, YAS_WRITTEN);
+-    if (!runs) {s->synced=false; return 0;}
++    if (!runs) {s->synced=s->idle=false; return 0;}
++    // Only an observed run boundary permits forwarding the first frames
++    // already written during an idle poll. Skip unknown or missed epochs.
++    if (s->idle && s->runs+1==runs) {
++        s->runs=runs;
++        s->synced=true;
++    }
++    s->idle=false;
+     if (!s->synced || runs != s->runs || end_frame < s->cursor ||
+         end_frame - s->cursor > YAS_CAPACITY) {
+@@ -168,4 +190,7 @@
+     return (int)count;
+ end:
++    // The original fd remains with Anland until pre-release. Close the
++    // audio direction now so the selected PCM does not outlive its source.
++    shutdown(s->slot,SHUT_RDWR);
+     yas_release(s);
+     return -1;
+--- a/tools/boot-native/native.c
++++ b/tools/boot-native/native.c
+@@ -365,5 +365,7 @@
+             close_fd(&lfd);
+ #if YUDI_REC_AUDIO
+-            (void)ya_launch(&audio,&cl.fd[AUDIO],getenv("YUDI_REC_PLAYBACK"));
++            const char *play=getenv("YUDI_REC_PLAYBACK");
++            if (arc_enable(play) || ya_launch(&audio,&cl.fd[AUDIO],play))
++                close_fd(&cl.fd[AUDIO]);
+ #endif
+ #if YUDI_REC_KEYBOARD

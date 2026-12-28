@@ -192,8 +192,91 @@ static void check_budget(unsigned int free_mb, unsigned int guard_mb,
 	}
 }
 
+/* Independent boot study. The final chunk can land *below* the first
+ * extent, where it must also hold the bootstrap and its page metadata.
+ * Model both address orders and actual host pressure, never MemAvailable. */
+static unsigned int rec_case(unsigned int total_free, unsigned int guard, unsigned int target,
+                             uint64_t bootstrap, bool descending, unsigned int drain)
+{
+	reset(total_free * M);
+	for (unsigned int i = 0; i < 30; i++)
+		addresses[i] = (2048 + (descending ? 29 - i : i) * 512) * M;
+	pressure = drain * M;
+	pressure_at = 2;
+	assert(!yudi_ram_alloc(&ram, bootstrap, 3072 * M, target * M, guard * M));
+	assert(free_bytes >= guard * M && ram.owned >= 3072 * M + bootstrap);
+	unsigned int result = ram.owned / M;
+	finish();
+	return result;
+}
+
+static void recovery_budget(void)
+{
+	/* Measured KC offset, image span, fixed boot data, aligned TC,
+	 * direct 1280x800 BGRA framebuffer and a 16 KiB serial page. */
+	const uint64_t boot = 0x4000 + 0x55b4000 + 0x60000 +
+		((443568ULL + 8 + 0x3fff) & ~0x3fffULL) + 0x3e8000 + 0x4000;
+	assert(boot >= YUDI_UNIT && boot < 2 * YUDI_UNIT);
+	unsigned int free_mb, guard, current, n = 0;
+	while (scanf("%u %u %u", &free_mb, &guard, &current) == 3) {
+		assert(guard >= 1024 && free_mb >= guard + 3584 && current <= 15872);
+		/* Keep the very same host guard. Target complete 512 MiB runs
+		 * with 64 MiB slack. The loader adds its actual bootstrap size
+		 * to target, so deduct one 64 MiB unit for a 64..127 MiB boot. */
+		unsigned int cap = ((free_mb - guard - 64) / 512) * 512 - 64;
+		if (cap < current) cap = current;
+		if (cap > 15872) cap = 15872;
+		for (int order = 0; order <= 1; ++order) {
+			unsigned int baseline = rec_case(free_mb, guard, current, boot, order, 0);
+			unsigned int goal = rec_case(free_mb, guard, cap, boot, order, 0);
+			unsigned int pressure_case = rec_case(free_mb, guard, cap, boot, order, 512);
+			assert(goal >= baseline && pressure_case <= goal);
+			if (free_mb == 10797 && guard == 1984 && order)
+				assert(current == 8256 && baseline == 8192 && goal == 8704 && pressure_case == 8192);
+			printf("free=%u guard=%u order=%s target=%u->%u owned=%u->%u drain512=%u\n",
+                   free_mb, guard, order ? "down" : "up", current, cap, baseline, goal, pressure_case);
+		}
+		++n;
+	}
+	assert(feof(stdin) && n);
+}
+
+/* Additional margin cases for the offline proposal. Keep the measured
+ * --recovery baseline above intact. A negative result must release all runs. */
+static void recovery_margins(void)
+{
+	unsigned int free_mb, guard, target, boot_kib, limit, stride, step, drain, rows = 0;
+	int want;
+	while (scanf("%u %u %u %u %u %u %u %u %d", &free_mb, &guard, &target, &boot_kib,
+		     &limit, &stride, &step, &drain, &want) == 9) {
+		assert(limit && stride >= limit && guard >= 1024 && target <= 15872);
+		reset(free_mb * M);
+		max_request = limit * M;
+		pressure_at = step;
+		pressure = drain * M;
+		/* Descending allocations are the difficult case for a partial tail. */
+		for (unsigned int i = 0; i < YUDI_MAX_RUNS; ++i)
+			addresses[i] = (2048 + (YUDI_MAX_RUNS - 1 - i) * stride) * M;
+		int err = yudi_ram_alloc(&ram, boot_kib * 1024ULL, 3072 * M, target * M, guard * M);
+		if (err)
+			assert(err == want && !ram.nr && !ram.owned && released == issued);
+		else
+			assert(want > 0 && ram.owned == (unsigned int)want * M);
+		assert(free_bytes >= guard * M && (!step || issued >= step));
+		printf("target=%u boot_kib=%u cap=%u stride=%u drain=%u at=%u "
+		       "owned=%llu free_after=%llu guard=%u err=%d\n",
+		       target, boot_kib, limit, stride, drain, step, ram.owned / M,
+		       free_bytes / M, guard, err);
+		finish();
+		++rows;
+	}
+	assert(feof(stdin) && rows);
+}
+
 int main(int argc, char **argv)
 {
+	if (argc == 2 && !strcmp(argv[1], "--recovery-margins")) { recovery_margins(); return 0; }
+	if (argc == 2 && !strcmp(argv[1], "--recovery")) { recovery_budget(); return 0; }
 	if (argc == 2 && !strcmp(argv[1], "--budget")) {
 		unsigned int free_mb, guard_mb, min_mb, target_mb, n = 0;
 		while (scanf("%u %u %u %u", &free_mb, &guard_mb, &min_mb, &target_mb) == 4) {

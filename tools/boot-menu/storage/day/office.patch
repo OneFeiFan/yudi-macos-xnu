@@ -1,0 +1,98 @@
+--- a/office-agent.sh
++++ b/office-agent.sh
+@@ -9,16 +9,54 @@
+     [ "$owner" = "$(/usr/bin/stat -f %u /dev/console)" ] &&
+         /usr/bin/pgrep -u "$owner" -x Finder >/dev/null
+ }
++snapshot() {
++    # Paired XnuInput publishes OSNumber and OSString values separately.
++    # A legacy office property, when present, owns both power and space.
++    report=$(/usr/sbin/ioreg -r -c XnuInput -d 1 -l) || return 1
++    printf '%s\n' "$report" | LC_ALL=C /usr/bin/awk -v now="$now" '
++        function uint(n,max) {
++            return n~/^(0|[1-9][0-9]*)$/ && length(n)<=10 && n+0<=max
++        }
++        {
++            sub(/^[ |\t]*/,"")
++            if ($1 !~ /^"Yudi(OfficeStatus|PowerUptime|PowerHostUTC|PowerGuestUTC|BatteryPercent|BatteryStatus)"$/) next
++            k=substr($1,2,length($1)-2)
++            if (++seen[k]!=1 || $2!="=" || NF!=3) bad=1
++            entry[k]=$3
++        }
++        END {
++            if (bad) exit 1
++            if (seen["YudiOfficeStatus"]) {
++                v=entry["YudiOfficeStatus"]
++                if (!uint(v,2147483647) || v+0<16) exit 1
++                printf "office:%.0f\n",v+0
++                exit
++            }
++            up=entry["YudiPowerUptime"]
++            h=entry["YudiPowerHostUTC"]; g=entry["YudiPowerGuestUTC"]
++            pct=entry["YudiBatteryPercent"]; state=entry["YudiBatteryStatus"]
++            if (!uint(up,134217727) || up+0==0 || !uint(pct,100) ||
++                !uint(h,4294967295) || !uint(g,4294967295) || !uint(now,4294967295) ||
++                h+0==0 || g+0==0 || h-g>10 || g-h>10 || now-g<0 || now-g>45) exit 1
++            if (state=="\"Discharging\"") level=pct+0<=5 ? 3 : pct+0<=15 ? 2 : 1
++            else if (state=="\"Charging\"" || state=="\"Full\"") level=1
++            else exit 1
++            # Reserve bits 2 and 3 as unknown. Guest free space cannot stand
++            # in for free blocks on the filesystem backing the sparse disk.
++            printf "power:%s:%s:%s:%s:%.0f\n",h,g,pct,state,up*16+level
++        }'
++}
+ read_host() {
+-    # Require exactly one decimal OSNumber. Never interpret ioreg output as code.
+-    report=$(/usr/sbin/ioreg -r -c XnuInput -d 1 -l) || return 1
+-    printf '%s\n' "$report" | LC_ALL=C /usr/bin/awk '
+-        $0 ~ /"YudiOfficeStatus" = / {
+-            n++
+-            if ($(NF-2)=="\"YudiOfficeStatus\"" && $(NF-1)=="=" &&
+-                $NF~/^[1-9][0-9]*$/ && $NF+0<=2147483647) v=$NF
+-        }
+-        END { if(n==1 && v!="") print v; else exit 1 }'
++    first=$(snapshot) || return 1
++    case "$first" in
++        power:*)
++            second=$(snapshot) || return 1
++            [ "$first" = "$second" ] || return 1
++            ;;
++        office:*) ;;
++        *) return 1 ;;
++    esac
++    printf '%s:%s\n' "${first%%:*}" "${first##*:}"
+ }
+ read_apfs() {
+     # Blocks available to this user on the filesystem holding their home.
+@@ -50,7 +88,13 @@
+ }
+ sample() {
+     now=$(/bin/date +%s) || now=0
+-    word=$(read_host) || word=0
++    item=$(read_host) || item=none:0
++    source_name=${item%:*}
++    word=${item#*:}
++    # Do not join readings from different providers across reloads.
++    if [ "$source_name" != "$provider" ]; then
++        last=0 seen=0 provider=$source_name
++    fi
+     stamp=$((word / 16))
+     power=0 space=0
+     # One reading after login, resume or a gap cannot prove host liveness.
+@@ -95,10 +139,14 @@
+     fi
+     p=$new_p s=$new_s a=$new_a
+ }
+-[ "$#" = 1 ] && [ "$1" = --watch ] || exit 2
++if [ "$#" != 0 ]; then
++    [ "$#" = 1 ] && [ "$1" = --watch ] || exit 2
++fi
+ desktop || exit 1
+ trap 'exit 0' HUP INT TERM
+-last=0 seen=0 p=0 s=0 a=0 cooldown=0 failed=0
++provider=none last=0 seen=0 p=0 s=0 a=0 cooldown=0 failed=0
++printf '%s\n' 'yudi · 请保留本窗口，按 Ctrl+C 退出。仅能根据可用读数提醒。' \
++    'macOS 用户卷的空闲空间不能代表平板工作盘所在分区。请在平板端预留空间。'
+ while desktop; do
+     sample
+     /bin/sleep 15

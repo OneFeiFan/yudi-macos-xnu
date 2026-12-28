@@ -24,6 +24,37 @@ permissions:
   contents: read
 
 jobs:
+  # Manual upstream compatibility replay stays independent of the install kit.
+  audio-source:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: AFK-surf/xnulinux
+          ref: e1aacf6ce3018139ac3457b0e540056818fd3af1
+          path: out/upstream/xnu-sound
+          sparse-checkout: tools/hosted/xnu-sound
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y libdrm-dev
+      - run: python3 -B tests/test_fox_audio_source.py out/upstream/xnu-sound
+      - run: python3 -IB tests/test_fox_audio_arc.py -v
+      - run: python3 -B tests/test_fox_audio_flow.py out/upstream/xnu-sound/tools/hosted/xnu-sound
+  first-use-mac:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile first-use dialogs without opening an interactive window
+        run: |
+          /usr/bin/osacompile -o "$RUNNER_TEMP/FirstUse.scpt" tools/boot-menu/locale/FirstUse.applescript
+          /bin/sh -n tools/boot-menu/locale/Start.command
+          /bin/sh -n tools/boot-menu/locale/user-language.sh
   components:
     runs-on: ubuntu-24.04
     steps:
@@ -38,10 +69,22 @@ jobs:
       - name: Install cross compiler
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-yaml gcc-aarch64-linux-gnu libc6-dev-arm64-cross clang libobjc-13-dev liblz4-1 libvulkan-dev libdrm-dev libegl-dev libgl-dev libslirp-dev
+          sudo apt-get install -y python3-yaml gcc-aarch64-linux-gnu libc6-dev-arm64-cross clang libobjc-13-dev liblz4-1 libvulkan-dev libdrm-dev libegl-dev libgl-dev libslirp-dev libssl-dev perl
       - name: Cross-compile the optional recovery display from the export
         working-directory: ${{ runner.temp }}/yudi-check
-        run: bash tools/boot-native/build.sh "$RUNNER_TEMP/yudi-native-display"
+        run: |
+          bash tools/boot-native/build.sh "$RUNNER_TEMP/yudi-native-display"
+          YUDI_REC_KEYBOARD=1 YUDI_REC_PEN=1 bash tools/boot-native/build.sh "$RUNNER_TEMP/yudi-native-inputs"
+          YUDI_REC_ACCESSIBILITY=1 YUDI_REC_KEYBOARD=1 YUDI_REC_PEN=1 bash tools/boot-native/build.sh "$RUNNER_TEMP/yudi-native-shortcut"
+          grep -aqF YUDI_REC_ACCESSIBILITY=1 "$RUNNER_TEMP/yudi-native-shortcut/yudi-native-display"
+          if grep -aqF YUDI_REC_ACCESSIBILITY=1 "$RUNNER_TEMP/yudi-native-inputs/yudi-native-display"; then exit 1; fi
+          YUDI_REC_AUDIO=1 YUDI_REC_KEYBOARD=1 YUDI_REC_PEN=1 bash tools/boot-native/build.sh "$RUNNER_TEMP/yudi-native-usb-audio"
+      - name: Pack the offline first-use helper from the export
+        working-directory: ${{ runner.temp }}/yudi-check
+        run: |
+          python3 -IB tools/boot-menu/locale/pack.py "$RUNNER_TEMP/Yudi-Start.zip"
+          cd "$RUNNER_TEMP"
+          sha256sum Yudi-Start.zip > Yudi-Start.sha256
       - name: Validate the module from the exported source
         working-directory: ${{ runner.temp }}/yudi-check
         run: python3 -B tools/build.py verify
@@ -57,6 +100,13 @@ jobs:
       - name: Build redistributable components from the exported source
         working-directory: ${{ runner.temp }}/yudi-check
         run: python3 -B tools/build.py components --output "$GITHUB_WORKSPACE/out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yudi-first-use
+          path: |
+            ${{ runner.temp }}/Yudi-Start.zip
+            ${{ runner.temp }}/Yudi-Start.sha256
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: yudi-source

@@ -8,15 +8,17 @@
  
  #include <string>
  #include <sstream>
-@@ -211,6 +212,7 @@
+@@ -211,6 +212,9 @@
  #define ADD_ACTION_EX(name, func) mf[name] = &GUIAction::func
        // These actions will be run in the caller's thread
        ADD_ACTION(reboot);
 +      ADD_ACTION(yudiHost);
++      ADD_ACTION(yudiStatus);
++      ADD_ACTION(yudiRestore);
        ADD_ACTION(home);
        ADD_ACTION(key);
        ADD_ACTION(page);
-@@ -704,6 +706,23 @@
+@@ -704,6 +708,23 @@
  
  int GUIAction::reboot(std::string arg)
  {
@@ -42,11 +44,13 @@
    DataManager::SetValue("tw_reboot_arg", arg);
 --- a/gui/objects.hpp
 +++ b/gui/objects.hpp
-@@ -559,6 +559,7 @@
+@@ -559,6 +559,9 @@
  	static std::set<std::string> setActionsRunningInCallerThread;
  
  	// GUI actions
 +	int yudiHost(std::string arg);
++	int yudiStatus(std::string arg);
++	int yudiRestore(std::string arg);
  	int reboot(std::string arg);
  	int home(std::string arg);
  	int key(std::string arg);
@@ -198,7 +202,7 @@
  		FD_ZERO(&fdset);
  		timeout.tv_sec = 0;
  		timeout.tv_usec = 1;
-@@ -1155,7 +1161,60 @@
+@@ -1155,7 +1161,108 @@
  	return gui_startPage("main", 1, 0);
  }
  
@@ -208,6 +212,7 @@
 +extern bool yudi_display_handoff(bool);
 +extern bool yudi_touch_ready();
 +static bool yudi_main = false;
++static yudi::Restore yudi_restore;
 +
 +struct YudiRecoveryHost {
 +    bool idle() {
@@ -231,7 +236,8 @@
 +               !TWFunc::Path_Exists("/data/cache/recovery/openrecoveryscript") &&
 +               yudi_touch_ready() && idle();
 +    }
-+    bool command(bool check) { return yudi::recovery_command(check); }
++    int code = 0;
++    bool command(bool check) { return yudi::recovery_command(check, &code); }
 +    void release_input() { ev_exit(); }
 +    bool release_display() { return yudi_display_handoff(true); }
 +    bool resume_display() { return yudi_display_handoff(false); }
@@ -256,11 +262,57 @@
 +    return 0;
 +}
 +
++int GUIAction::yudiStatus(std::string arg)
++{
++    if (arg != "read" || PageManager::GetCurrentPage() != "yudi_status")
++        return 1;
++    YudiRecoveryHost host;
++    yudi::History last{"yudi_history_blocked", "", ""};
++    if (!simulate && yudi_main && !yudi_requested && getegid() == 0 && host.ready())
++        last = yudi::history("/data/adb/yudi-macos");
++    // Display only. Always replace all three values, even when locked.
++    DataManager::SetValue("tw_yudi_summary", gui_lookup(last.summary, "No verified result"));
++    DataManager::SetValue("tw_yudi_detail", last.detail.empty() ? std::string() :
++                          gui_lookup(last.detail, "Check the last step"));
++    DataManager::SetValue("tw_yudi_code", last.code);
++    return 0;
++}
++
++int GUIAction::yudiRestore(std::string arg)
++{
++    static yudi::Restore shown;
++    if (PageManager::GetCurrentPage() != "yudi_restore" || yudi_requested) return 1;
++    YudiRecoveryHost host;
++    yudi::Restore pair;
++    if (!simulate && yudi_main && getegid() == 0 && host.ready())
++        pair = yudi::review("/data/adb/yudi-macos");
++    if (arg == "preview") {
++        shown = pair;
++        DataManager::SetValue("tw_yudi_can_restore", pair.valid() ? 1 : 0);
++        DataManager::SetValue("tw_yudi_from", pair.current.substr(0,16));
++        DataManager::SetValue("tw_yudi_to", pair.previous.substr(0,16));
++        return 0;
++    }
++    if (arg != "apply" || !shown.valid() || shown.current != pair.current ||
++        shown.previous != pair.previous ||
++        DataManager::GetStrValue("tw_yudi_from") != pair.current.substr(0,16) ||
++        DataManager::GetStrValue("tw_yudi_to") != pair.previous.substr(0,16)) {
++        shown = {};
++        DataManager::SetValue("tw_yudi_can_restore", 0);
++        return 1;
++    }
++    yudi_restore = shown;
++    shown = {};
++    yudi_requested = true;
++    DataManager::SetValue("tw_gui_done", 1);
++    return 0;
++}
++
 +static int yudi_run_page(const char *page_name, const int allow_commands, int stop_on_page_done)
  {
  	if (!gGuiInitialized)
  		return -1;
-@@ -1181,6 +1240,33 @@
+@@ -1181,6 +1288,47 @@
  	return runPages(page_name, stop_on_page_done);
  }
  
@@ -269,7 +321,8 @@
 +    bool resumed = false;
 +    for (;;) {
 +        yudi_main = allow_commands && !stop_on_page_done && page_name &&
-+            (!strcmp(page_name, "main") || !strcmp(page_name, "reapply_settings"));
++            (!strcmp(page_name, "main") || !strcmp(page_name, "reapply_settings") ||
++             !strcmp(page_name, "yudi_result"));
 +        int rc = yudi_run_page(page_name, allow_commands, stop_on_page_done);
 +        yudi_main = false;
 +        if (!yudi_requested) {
@@ -285,8 +338,21 @@
 +        DataManager::SetValue("tw_gui_done", 0);
 +        DataManager::SetValue("tw_reboot_arg", "");
 +        YudiRecoveryHost host;
-+        if (!yudi::handoff(host))
-+            gui_err("yudi_failed=Independent start failed. Check the recovery log.");
++        if (!yudi_restore.current.empty()) {
++            const auto request = yudi_restore;
++            yudi_restore = {};
++            // Channels closed. No display handoff, reboot, or guest launch.
++            bool ok = host.ready() && yudi::restore_command(request);
++            DataManager::SetValue("tw_yudi_result", ok ? "restore" : "refused");
++            page_name = "yudi_result";
++        } else if (!yudi::handoff(host)) {
++            if (host.code == 72 || host.code == 73 || host.code == 74) {
++                DataManager::SetValue("tw_yudi_result", std::to_string(host.code));
++                page_name = "yudi_result";
++            } else {
++                gui_err("yudi_failed=Start failed. Initial checks do not update history.");
++            }
++        }
 +        blankTimer.resetTimerAndUnblank();
 +    }
 +}
@@ -296,7 +362,7 @@
  {
 --- a/gui/theme/portrait_hdpi/pages/reboot.xml
 +++ b/gui/theme/portrait_hdpi/pages/reboot.xml
-@@ -45,6 +45,27 @@
+@@ -45,6 +45,41 @@
  					<action function="set">tw_action_param=edl</action>
  					<action function="page">rebootcheckoverlay</action>
  				</listitem>
@@ -306,6 +372,20 @@
 +					<icon res="android"/>
 +					<action function="overlay"/>
 +					<action function="page">yudi_native</action>
++				</listitem>
++				<listitem name="{@yudi_status}">
++					<condition var1="tw_yudi_automated" op="!=" var2="1"/>
++					<condition var1="tw_back" op="!=" var2="fastboot"/>
++					<icon res="android"/>
++					<action function="overlay"/>
++					<action function="page">yudi_status</action>
++				</listitem>
++				<listitem name="{@yudi_restore}">
++					<condition var1="tw_yudi_automated" op="!=" var2="1"/>
++					<condition var1="tw_back" op="!=" var2="fastboot"/>
++					<icon res="android"/>
++					<action function="overlay"/>
++					<action function="page">yudi_restore</action>
 +				</listitem>
 +				<listitem name="{@yudi_probe}">
 +					<condition var1="tw_reboot_system" var2="1"/>
@@ -324,7 +404,7 @@
  			</listbox>
  
  		
-@@ -219,5 +240,92 @@
+@@ -219,5 +254,238 @@
  				<action function="page">action_page</action>
  			</action>
  		</page>
@@ -347,6 +427,152 @@
 +				<placement x="%center_x%" y="%slider_y%" placement="5"/>
 +				<action function="yudiHost">start</action>
 +			</slider>
++			<template name="gestures"/>
++			<action>
++				<touch key="home"/>
++				<action function="page">main</action>
++			</action>
++			<action>
++				<touch key="back"/>
++				<action function="page">main</action>
++			</action>
++		</page>
++
++		<page name="yudi_status">
++			<template name="base_ex"/>
++			<action>
++				<action function="yudiStatus">read</action>
++			</action>
++			<text style="text_ab_title">
++				<placement x="%col1_x%" y="%row1_2_y%" placement="2"/>
++				<text>{@yudi_status}</text>
++			</text>
++			<text style="text_ab_subtitle">
++				<placement x="%col1_x%" y="%row2_1a_y%"/>
++				<text>%tw_yudi_summary%</text>
++			</text>
++			<text style="caption">
++				<placement x="%col1_x%" y="%row3_1_y%"/>
++				<text>%tw_yudi_detail%</text>
++			</text>
++			<text style="caption">
++				<placement x="%col1_x%" y="%row4_1_y%"/>
++				<text>%tw_yudi_code%</text>
++			</text>
++			<text style="caption">
++				<placement x="%col1_x%" y="%row5_1_y%"/>
++				<text>{@yudi_history_note}</text>
++			</text>
++			<text style="caption">
++				<placement x="%col1_x%" y="%row6_1_y%"/>
++				<text>{@yudi_readonly}</text>
++			</text>
++			<template name="gestures"/>
++			<action>
++				<touch key="home"/>
++				<action function="page">main</action>
++			</action>
++			<action>
++				<touch key="back"/>
++				<action function="page">main</action>
++			</action>
++		</page>
++
++		<page name="yudi_restore">
++			<template name="base_ex"/>
++			<action>
++				<action function="yudiRestore">preview</action>
++			</action>
++			<text style="text_ab_title">
++				<placement x="%col1_x%" y="%row1_2_y%" placement="2"/>
++				<text>{@yudi_restore}</text>
++			</text>
++			<text style="caption">
++				<condition var1="tw_yudi_can_restore" var2="0"/>
++				<placement x="%col1_x%" y="%row2_1a_y%"/>
++				<text>{@yudi_restore_missing}</text>
++			</text>
++			<text style="caption">
++				<condition var1="tw_yudi_can_restore" var2="1"/>
++				<placement x="%col1_x%" y="%row2_1a_y%"/>
++				<text>{@yudi_restore_from} %tw_yudi_from%</text>
++			</text>
++			<text style="caption">
++				<condition var1="tw_yudi_can_restore" var2="1"/>
++				<placement x="%col1_x%" y="%row3_1_y%"/>
++				<text>{@yudi_restore_to} %tw_yudi_to%</text>
++			</text>
++			<text style="caption">
++				<condition var1="tw_yudi_can_restore" var2="1"/>
++				<placement x="%col1_x%" y="%row4_1_y%"/>
++				<text>{@yudi_restore_note}</text>
++			</text>
++			<text style="caption">
++				<condition var1="tw_yudi_can_restore" var2="1"/>
++				<placement x="%col1_x%" y="%row5_1_y%"/>
++				<text>{@yudi_restore_disk}</text>
++			</text>
++			<text style="caption">
++				<condition var1="tw_yudi_can_restore" var2="1"/>
++				<placement x="%col1_x%" y="%row6_1_y%"/>
++				<text>{@yudi_restore_check}</text>
++			</text>
++			<text style="caption">
++				<condition var1="tw_yudi_can_restore" var2="1"/>
++				<placement x="%col1_x%" y="%slider_text_y%"/>
++				<text>{@yudi_restore_swipe}</text>
++			</text>
++			<slider style="slider_action">
++				<condition var1="tw_yudi_can_restore" var2="1"/>
++				<placement x="%center_x%" y="%slider_y%" placement="5"/>
++				<action function="yudiRestore">apply</action>
++			</slider>
++			<template name="gestures"/>
++			<action>
++				<touch key="home"/>
++				<action function="page">main</action>
++			</action>
++			<action>
++				<touch key="back"/>
++				<action function="page">main</action>
++			</action>
++		</page>
++
++		<page name="yudi_result">
++			<template name="base_ex"/>
++			<text style="text_ab_title">
++				<placement x="%col1_x%" y="%row1_2_y%" placement="2"/>
++				<text>{@yudi_result}</text>
++			</text>
++			<text style="caption">
++				<condition var1="tw_yudi_result" var2="restore"/>
++				<placement x="%col1_x%" y="%row2_1a_y%"/>
++				<text>{@yudi_restore_ok}</text>
++			</text>
++			<text style="caption">
++				<condition var1="tw_yudi_result" var2="refused"/>
++				<placement x="%col1_x%" y="%row2_1a_y%"/>
++				<text>{@yudi_restore_failed}</text>
++			</text>
++			<text style="caption">
++				<condition var1="tw_yudi_result" var2="72"/>
++				<placement x="%col1_x%" y="%row2_1a_y%"/>
++				<text>{@yudi_history_space}</text>
++			</text>
++			<text style="caption">
++				<condition var1="tw_yudi_result" var2="73"/>
++				<placement x="%col1_x%" y="%row2_1a_y%"/>
++				<text>{@yudi_history_battery}</text>
++			</text>
++			<text style="caption">
++				<condition var1="tw_yudi_result" var2="74"/>
++				<placement x="%col1_x%" y="%row2_1a_y%"/>
++				<text>{@yudi_history_disk}</text>
++			</text>
++			<text style="caption">
++				<placement x="%col1_x%" y="%row4_1_y%"/>
++				<text>{@yudi_readonly}</text>
++			</text>
 +			<template name="gestures"/>
 +			<action>
 +				<touch key="home"/>
@@ -419,7 +645,7 @@
  </recovery>
 --- a/gui/theme/common/languages/en.xml
 +++ b/gui/theme/common/languages/en.xml
-@@ -189,6 +189,15 @@
+@@ -189,6 +189,51 @@
  		<string name="usb_stor_mnt2">Be sure to safely remove your device</string>
  		<string name="usb_stor_mnt3">from your computer before unmounting!</string>
  		<string name="unmount_btn">Unmount</string>
@@ -427,17 +653,53 @@
 +		<string name="yudi_rescue">Unlock data first. Exit to return here.</string>
 +		<string name="yudi_swipe">Swipe to start without Android</string>
 +		<string name="yudi_blocked">Unlock user 0 in a fresh, idle recovery session.</string>
-+		<string name="yudi_failed">Independent start failed. Check the recovery log.</string>
-+		<string name="yudi_probe">macOS · Check only</string>
++		<string name="yudi_failed">Start failed. Initial checks do not update history.</string>
++		<string name="yudi_restore">macOS · Previous kit</string>
++		<string name="yudi_restore_missing">Unlock data and check the backup.</string>
++		<string name="yudi_restore_from">Current</string>
++		<string name="yudi_restore_to">Previous</string>
++		<string name="yudi_restore_note">Change the default kit only.</string>
++		<string name="yudi_restore_disk">Does not restore disks or images.</string>
++		<string name="yudi_restore_check">Checks compatibility on swipe.</string>
++		<string name="yudi_restore_swipe">Swipe to verify and restore</string>
++		<string name="yudi_result">macOS · Result</string>
++		<string name="yudi_restore_ok">Previous kit selected.</string>
++		<string name="yudi_restore_failed">Restore unconfirmed. Check the kits.</string>
++		<string name="yudi_history_space">Free space on the work volume first.</string>
++		<string name="yudi_history_battery">Battery too low. Connect power.</string>
++		<string name="yudi_status">macOS · Last recorded start</string>
++		<string name="yudi_history_note">Initial checks do not update history.</string>
++		<string name="yudi_readonly">Read only. Back does not reboot.</string>
++		<string name="yudi_history_blocked">Unlock user 0 in idle recovery.</string>
++		<string name="yudi_history_none">No verified start record.</string>
++		<string name="yudi_history_changed">Selected kit has changed.</string>
++		<string name="yudi_history_bad">Cannot verify this record.</string>
++		<string name="yudi_history_failed">Independent start failed.</string>
++		<string name="yudi_history_returned">Session ended normally.</string>
++		<string name="yudi_history_open">No final receipt.</string>
++		<string name="yudi_history_frame">Shared frame and KMS acknowledged.</string>
++		<string name="yudi_history_wait">Last step only. Outcome unknown.</string>
++		<string name="yudi_history_interrupted">The session was interrupted.</string>
++		<string name="yudi_history_unexpected">An unexpected step failed.</string>
++		<string name="yudi_history_hardware">A required device is unavailable.</string>
++		<string name="yudi_history_kit">Check the selected kit and its files.</string>
++		<string name="yudi_history_preflight">Kit or memory preflight failed.</string>
++		<string name="yudi_history_disk">Check work disk and runtime files.</string>
++		<string name="yudi_history_display">Display service not ready or lost.</string>
++		<string name="yudi_history_launch">The guest launcher failed.</string>
++		<string name="yudi_history_halt">Shutdown was not confirmed.</string>
++		<string name="yudi_history_cleanup">Could not release all resources.</string>
++		<string name="yudi_history_incomplete">No complete session receipt.</string>
++		<string name="yudi_probe">Reboot to Android to check macOS</string>
 +		<string name="yudi_desktop">macOS · Start once</string>
-+		<string name="yudi_unlock">Unlock Android after reboot.</string>
++		<string name="yudi_unlock">After reboot, unlock Android user 0.</string>
 +		<string name="yudi_unavailable">Check data unlock, boot module and active kit.</string>
  		<string name="rb_system_btn">System</string>
  		<string name="rb_poweroff_btn">Power Off</string>
  		<string name="rb_recovery_btn">Recovery</string>
 --- a/gui/theme/extra-languages/languages/zh_CN.xml
 +++ b/gui/theme/extra-languages/languages/zh_CN.xml
-@@ -221,6 +221,15 @@
+@@ -221,6 +221,51 @@
          <string name="usb_stor_mnt2">在安全地移除你的设备之前</string>
          <string name="usb_stor_mnt3">请务必将其从计算机中弹出！</string>
          <string name="unmount_btn">取消挂载</string>
@@ -445,8 +707,44 @@
 +        <string name="yudi_rescue">请先解锁数据。退出后返回橙狐。</string>
 +        <string name="yudi_swipe">滑动启动，不进入 Android</string>
 +        <string name="yudi_blocked">请在空闲的手动恢复会话中解锁主用户。</string>
-+        <string name="yudi_failed">独立启动失败，请查看恢复日志。</string>
-+        <string name="yudi_probe">macOS · 仅检查</string>
++        <string name="yudi_failed">独立启动失败。初检未通过不会更新记录。</string>
++        <string name="yudi_restore">macOS · 恢复上一启动项</string>
++        <string name="yudi_restore_missing">请解锁数据并确认有上次选择记录。</string>
++        <string name="yudi_restore_from">当前版本</string>
++        <string name="yudi_restore_to">上次版本</string>
++        <string name="yudi_restore_note">只更改默认启动项，不重启。</string>
++        <string name="yudi_restore_disk">不还原磁盘、系统文件或镜像。</string>
++        <string name="yudi_restore_check">滑动后将检查配套，失败请核对记录。</string>
++        <string name="yudi_restore_swipe">滑动验证并恢复启动项</string>
++        <string name="yudi_result">macOS · 操作结果</string>
++        <string name="yudi_restore_ok">已恢复上一次的默认启动项。</string>
++        <string name="yudi_restore_failed">未确认恢复成功，请核对配套和记录。</string>
++        <string name="yudi_history_space">工作盘所在分区空间不足，请先腾出空间。</string>
++        <string name="yudi_history_battery">电量过低，请先连接充电器。</string>
++        <string name="yudi_status">macOS · 上次独立启动记录</string>
++        <string name="yudi_history_note">初检未通过不会更新本页。</string>
++        <string name="yudi_readonly">本页只读，返回不会重启。</string>
++        <string name="yudi_history_blocked">请先解锁主用户并等橙狐空闲。</string>
++        <string name="yudi_history_none">没有可核实的独立启动记录。</string>
++        <string name="yudi_history_changed">当前选择与上次记录不符。</string>
++        <string name="yudi_history_bad">无法核实记录或当前选择。</string>
++        <string name="yudi_history_failed">上次独立启动未完成。</string>
++        <string name="yudi_history_returned">上次会话已正常结束。</string>
++        <string name="yudi_history_open">上次会话没有结束回执。</string>
++        <string name="yudi_history_frame">已收到共享帧和上屏回执。</string>
++        <string name="yudi_history_wait">仅保留最后阶段，结果未知。</string>
++        <string name="yudi_history_interrupted">会话被中断。</string>
++        <string name="yudi_history_unexpected">会话在当前阶段意外退出。</string>
++        <string name="yudi_history_hardware">所需设备或恢复组件不可用。</string>
++        <string name="yudi_history_kit">请检查当前安装包和配套文件。</string>
++        <string name="yudi_history_preflight">安装包或内存预检未通过。</string>
++        <string name="yudi_history_disk">请检查工作盘及运行目录。</string>
++        <string name="yudi_history_display">显示程序未就绪或已退出。</string>
++        <string name="yudi_history_launch">访客启动器执行失败。</string>
++        <string name="yudi_history_halt">未确认访客已正常停机。</string>
++        <string name="yudi_history_cleanup">会话资源未完全释放。</string>
++        <string name="yudi_history_incomplete">缺少完整的会话回执。</string>
++        <string name="yudi_probe">重启到 Android 后检查 macOS</string>
 +        <string name="yudi_desktop">macOS · 启动一次</string>
 +        <string name="yudi_unlock">重启后请解锁 Android 主用户。</string>
 +        <string name="yudi_unavailable">请检查数据解锁、启动模块和当前安装包。</string>

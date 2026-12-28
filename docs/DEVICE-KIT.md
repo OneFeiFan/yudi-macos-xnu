@@ -13,6 +13,28 @@
 
 B13 同时更换 Android 宿主和 macOS Metal 插件。保留旧套件及工作盘备份。请勿拼装不同运行的文件。B13 已做离线装配测试，新包实机首装、升级和回退待验收。
 
+### 橙狐独立启动实验
+
+选择 B13 和 `fki-loans-v1`。新版构建在 `rec-radio/` 中提供独立模式无线模块和 WPA，在 `rec/` 中提供核对源码。用解压包自己的 `python3 -I -B prepare.py --check` 检查配套（Linux 或 WSL 需安装 `kmod`）。按[联合候选说明](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/gpu-b13-source/docs/REC-JOINT-INPUT.md)提供对应的 `--rec-guest` 和 `--rec-inputs`。不用在安装电脑重新编译无线模块或 WPA。仍需本地访客内核集合、固件、输入组件、橙狐镜像和工作盘资料。若没有 `rec-radio/radio.json`，请沿用源码装配说明。普通 Android 安装不会启用这些实验件。
+
+**从橙狐传一份文件。** 带 `rec-files/` 的 B13 实验包提供访达助手 `rec-files/Yudi-Exchange.zip`。需使用同批文件菜单镜像，在原生 WLAN 联合装配命令中明确添加 `--rec-files`，核对 `--check-pair` 中的 `exchange` 为 `single-selection-v1`。只在橙狐选择发送或接收并滑动确认后，才允许领取这一次选择。普通启动不共享目录。镜像、启动包和助手的安装与撤回见[单文件配套](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/gpu-b13-source/docs/REC-FILES.md#文件菜单联合装配)。实机操作仍待验证。
+
+**原生 Wi-Fi 仍在开发。** 带 `rec-wlan/route-host.json` 的实验包可以额外配对本地 WLAN 内核集合。默认使用原来的诊断版。需要验证原生路径时，按[可选 WLAN 装配说明](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/gpu-b13-source/docs/REC-JOINT-INPUT.md#可选-wlan-装配)单独生成候选，保留诊断版。新版 `route-v2` 只接受 `--variant wifi15` 构建的访客 KC。要在橙狐预先批准一个开放热点，请按[无线菜单说明](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/gpu-b13-source/docs/REC-WIFI-MENU.md)组合配套，核对 `approval` 为 `one-open`。仅完成离线回放和配对，实机菜单、连接和断线恢复待验。
+
+**一次选择文件和热点。** 只有在文件确认页看到“同时选择一个开放 Wi-Fi”时才支持。可按[联动说明](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/gpu-b13-source/docs/REC-COMBINED.md)同时核对两项并滑动一次。进入桌面后仍需选网和操作文件助手。未完成实机验收。
+
+登录桌面后可单独复制 `Yudi-Start.zip` 到 macOS，解压并双击 `Start.command`。它会显示本机时间，可打开系统设置或确认切换简体中文。再次打开可还原。它不参与安装或自动登录。
+
+同一台平板再次装配时，已有 `local.json` 的私有配套目录可直接复用。将 `LOCAL` 指向该目录，`OUT` 设为新的输出目录，在原安装包目录执行以下命令。
+
+```bash
+python3 -IB prepare.py --rec-local "$LOCAL" --output "$OUT"
+```
+
+第一次保存时，在联合装配命令中加入 `--save-rec-local "$LOCAL"`。有原安装成功记录时，可以用 `--rec-state "$STATE"` 替代固件、工作盘和卷标识参数，详见[私有配套步骤](https://github.com/OneFeiFan/yudi-macos-xnu/blob/codex/gpu-b13-source/docs/REC-JOINT-INPUT.md#复用同一台设备的私有配套)。两种命令都只在电脑上准备文件。安装包版本或工作盘变化后请重新绑定，勿公开本机配套或把它传给另一台平板。
+
+刷写前，在这个安装包目录执行 `python3 -IB rec/tools/boot-menu/rec-local.py --check-pair "$IMAGE" "$PREPARED"`。两个参数分别是含 `recovery.img` 的目录和与它配套的启动包目录。核对 `YUDI_REC_PAIR_OK`。其中 `shortcut` 为 `compiled` 时，表示编入了连按三次音量加请求 macOS 无障碍快捷键的入口。这个检查不接平板。
+
 ## 已安装的设备
 
 更新运行组件请读随包的 [UPGRADE.md](UPGRADE.md)。原地升级保留工作盘，无需重传系统镜像。只想启动已选版本，在 KernelSU 或 Magisk 的 **Yudi macOS Launcher** 卡片点击「操作」。

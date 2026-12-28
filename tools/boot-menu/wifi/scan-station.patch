@@ -1,0 +1,42 @@
+SPDX-License-Identifier: BSD-3-Clause
+--- a/main.c
++++ b/main.c
+@@ -17,4 +17,5 @@
+ #include "driver_i.h"
+ #include "p2p_supplicant.h"
++#include "yudi/scan-run.inc"
+ 
+ 
+@@ -389,6 +390,11 @@
+ #endif /* CONFIG_MATCH_IFACE */
+ 
+-	if (exitcode == 0)
++	if (exitcode == 0) {
++		const char *rec = getenv("YUDI_REC_SCAN");
++		if (rec && !strcmp(rec, "1"))
++			yw_start(global);
+ 		exitcode = wpa_supplicant_run(global);
++		yw_stop(global);
++	}
+ 
+ 	wpa_supplicant_deinit(global);
+--- a/wpa_supplicant_i.h
++++ b/wpa_supplicant_i.h
+@@ -279,4 +279,5 @@
+ struct wpa_global {
+ 	struct wpa_supplicant *ifaces;
++	void (*yw_radio_changed)(struct wpa_global *global);
+ 	struct wpa_params params;
+ 	struct ctrl_iface_global_priv *ctrl_iface;
+--- a/notify.c
++++ b/notify.c
+@@ -88,6 +88,9 @@
+ {
+ 	if (wpa_s->p2p_mgmt)
+ 		return;
++	if (wpa_s->global->yw_radio_changed &&
++	    os_strcmp(wpa_s->ifname, "wlan0") == 0)
++		wpa_s->global->yw_radio_changed(wpa_s->global);
+ 
+ 	/* notify the new DBus API */
+ 	wpas_dbus_signal_prop_changed(wpa_s, WPAS_DBUS_PROP_STATE);

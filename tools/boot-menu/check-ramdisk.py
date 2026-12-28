@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import os
+import runpy
 from pathlib import Path
 import stat
 import struct
@@ -62,10 +63,46 @@ def check(kit, root):
 
     for name in COMMANDS:
         read("system/bin/" + name, True, True)
+    # Reject mixed kits without imposing new actions on pre-history images.
+    patch = "yudi-orangefox-once.patch"
+    history = restore = guided = False
+    if patch in sums:
+        path = kit / patch
+        if not path.is_file() or path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != sums[patch]:
+            issues.append("invalid recovery source patch")
+        else:
+            guided = b"yudi_first_login" in path.read_bytes()
+            history = b"ADD_ACTION(yudiStatus)" in path.read_bytes()
+            restore = b"ADD_ACTION(yudiRestore)" in path.read_bytes()
     for name in OVERLAY:
         data = read("system/bin/" + name, True)
         if data and hashlib.sha256(data).hexdigest() != sums.get(PREFIX + name):
             issues.append(f"kit mismatch: {name}")
+        if name == "yudi-native-display" and guided and b"YUDI_REC_ACCESSIBILITY=1" not in data:
+            issues.append("keyboard hint without chassis shortcut")
+        if name == "yudi-recovery.sh" and data:
+            producer = b"YUDI_REC1" in data and b".recovery-result" in data
+            if producer != history:
+                issues.append("history writer and menu differ")
+    if restore:
+        if not history:
+            issues.append("missing history alongside restore")
+        for name, marker in (("yudi-select.sh", b"restore-reviewed"), ("yudi-storage.sh", b"YUDI_STORAGE1")):
+            data = read("system/bin/" + name, True)
+            if marker not in data or hashlib.sha256(data).hexdigest() != sums.get(PREFIX+name):
+                issues.append("invalid recovery helper: " + name)
+        for applet in ("ln", "fsync", "printf"):
+            read("system/bin/" + applet, True, True)
+        if b"yudi-storage.sh" not in read("system/bin/yudi-recovery.sh", True):
+            issues.append("missing storage preflight")
+        if not all(token in read("system/bin/recovery", True)
+                   for token in (b"yudiRestore", b"/system/bin/yudi-select.sh", b"restore-reviewed")):
+            issues.append("missing reviewed selection handler")
+    if history:
+        recipe = runpy.run_path(str(Path(__file__).with_name("prepare.py")))
+        recovery = read("system/bin/recovery", True)
+        if not all(item in recovery for item in (b"yudiStatus", b".recovery-result", b"YUDI_REC1")):
+            issues.append("missing recovery history reader")
     for name, markers in (
         ("system/bin/recovery", (b"yudiHost", b"/system/bin/yudi-recovery.sh", b"tw_yudi_automated")),
         ("system/lib64/libminuitwrp.so", (b"yudi_display_handoff", b"yudi_touch_ready", b"drmDropMaster")),
@@ -74,9 +111,24 @@ def check(kit, root):
         data = read(name, name == "system/bin/recovery")
         if data and not all(token in data for token in markers):
             issues.append(f"missing handoff: {name}")
+    if "idle-mtp.patch" in sums:
+        recovery = read("system/bin/recovery", True)
+        if not all(item in recovery for item in
+                   (b"YUDI_RECOVERY_MTP=", b"restore-failed", b"paused", b"unchanged",
+                    b"/sys/class/power_supply/usb/online", b"/sys/class/typec/port0-partner",
+                    b"/sys/class/usb_role/a600000.ssusb-role-switch/role")):
+            issues.append("missing idle MTP handoff in recovery")
     pages = read("twres/pages/reboot.xml")
     if pages:
         menu = ET.fromstring(pages)
+        if history:
+            try:
+                recipe["check_first_use"](menu, guided)
+                recipe["check_status"](menu)
+                if restore:
+                    recipe["check_restore"](menu)
+            except ValueError as exc:
+                issues.append(str(exc))
         native = menu.findall(".//page[@name='yudi_native']/slider/action[@function='yudiHost']")
         buttons = [item.findall("action") for item in menu.findall(".//page[@name='reboot']/listbox/listitem")
                    if any(a.text == "yudi_native" for a in item.findall("action[@function='page']"))]
@@ -86,6 +138,11 @@ def check(kit, root):
             issues.append("independent boot confirmation obscured by reboot overlay")
     for lang in ("zh_CN", "en"):
         data = read(f"twres/languages/{lang}.xml")
+        if history and data:
+            try:
+                recipe["check_translations"](data.decode(), guided)
+            except (ET.ParseError, ValueError) as exc:
+                issues.append(f"history translations {lang}: {exc}")
         if data and any(data.count(f'<string name="yudi_{key}">'.encode()) != 1
                         for key in ("native", "rescue", "swipe", "blocked", "failed")):
             issues.append(f"missing or duplicate menu translations: {lang}")

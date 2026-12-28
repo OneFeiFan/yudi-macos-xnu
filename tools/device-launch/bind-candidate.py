@@ -20,6 +20,21 @@ def digest(path):
 CONSUMERS = ('com.anland.consumer', 'com.anland.consumer.yudisafefence')
 
 
+# A bare --check verifies the archive without requiring recovery to be running.
+# The UI's --check recovery and the real launch must both match the live system.
+REC_INPUT_CHECK = '''if [ "$#" != 1 ] || [ "$1" != --check ]; then
+    if [ "$#" != 2 ] || [ "$2" != recovery ] || [ "$(getprop init.svc.recovery)" != running ]; then
+        echo YUDI_REC_INPUT_REQUIRES_RECOVERY >&2
+        exit 1
+    fi
+    sha256sum -c REC-INPUT.sha256 >/dev/null || {
+        echo YUDI_REC_INPUT_MISMATCH >&2
+        exit 1
+    }
+fi
+'''
+
+
 def paired_files(root, release, revision):
     common = ['bin/display-bridge', 'lib/ld-linux-aarch64.so.1', 'guest/MANIFEST.json', 'guest/guest-install.sh']
     marker = root / 'GRAPHICS'
@@ -73,18 +88,17 @@ def check_memory_profile(profile, direct, module, kernel=None, *, dma=None, rend
     return split
 
 
-def memory_plan(templates, split, loans=False):
+def memory_plan(templates, split, loans=False, adjustment=""):
     if not split:
         return ('if [ -n "$single" ]; then ram=4200; else ram=6000; fi\n'
                 'set -- "ram_mb=$ram"')
     desktop = '\nif [ -z "$single" ]; then set -- "$@" fki_loan=1; fi' if loans else ''
     return ((templates / 'fki-budget.sh').read_text() +
             'yudi_fki_budget "$1" /proc /sys/module/fki/parameters || fail "FKI memory preflight"\n'
-            'set -- "ram_mb=$ram" "ram_min_mb=$ram_min" "host_guard_mb=$host_guard"' + desktop)
+            + adjustment + 'set -- "ram_mb=$ram" "ram_min_mb=$ram_min" "host_guard_mb=$host_guard"' + desktop)
 
 
-def bind(root, inputs, disk_inode, disk_bytes, *, disk, root_uuid, boot_uuid,
-         preboot_uuid=None, consumer=CONSUMERS[0]):
+def validate_disk(disk_inode, disk_bytes, *, disk, root_uuid, boot_uuid, preboot_uuid, consumer):
     if not re.fullmatch(r'/data/local/tmp/(?:[a-zA-Z0-9_-][a-zA-Z0-9._-]*/)+[a-zA-Z0-9_-][a-zA-Z0-9._-]*[.](?:img|raw)', disk):
         raise ValueError('Invalid work disk path')
     if disk == '/data/local/tmp/xnu/mac2.img' or consumer not in CONSUMERS:
@@ -94,6 +108,13 @@ def bind(root, inputs, disk_inode, disk_bytes, *, disk, root_uuid, boot_uuid,
         raise ValueError('Empty volume UUID')
     if disk_inode <= 0 or disk_bytes <= 0 or disk_bytes % 512:
         raise ValueError('Invalid test disk identity')
+    return uuids
+
+
+def bind(root, inputs, disk_inode, disk_bytes, *, disk, root_uuid, boot_uuid,
+         preboot_uuid=None, consumer=CONSUMERS[0]):
+    uuids = validate_disk(disk_inode, disk_bytes, disk=disk, root_uuid=root_uuid,
+                          boot_uuid=boot_uuid, preboot_uuid=preboot_uuid, consumer=consumer)
     if (root / 'start-main.sh').exists() or (root / 'sha256.installed').exists():
         raise ValueError('Use an unpacked runtime, not a bound release')
     for p in root.rglob('*'):
@@ -125,8 +146,19 @@ def bind(root, inputs, disk_inode, disk_bytes, *, disk, root_uuid, boot_uuid,
     split = check_memory_profile(profile, direct, root / 'modules/xnu.ko', firmware / 'kc.bin',
                                  dma=root / 'modules/yudi_dma16.ko',
                                  renderer=root / 'lib/libxnu_m2v.so' if direct else None)
+    tune = inputs.get('rec_tune', False)
+    adjustment = ''
+    if tune:
+        if (tune is not True or not direct or not split or profile != 'fki-loans-v1' or
+                not (root / 'REC-INPUT.sha256').is_file()):
+            raise ValueError('Tuning needs a paired B13 REC release with FKI loans')
+        import runpy
+        helper = templates.parent / 'boot-menu/rec-memory.py'
+        if not helper.is_file():
+            helper = templates.parent / 'rec/tools/boot-menu/rec-memory.py'
+        adjustment = runpy.run_path(str(helper))['desktop_adjustment'](root, probe)
     fields = {
-        'MEMORY_PLAN': memory_plan(templates, split, profile == 'fki-loans-v1'),
+        'MEMORY_PLAN': memory_plan(templates, split, profile == 'fki-loans-v1', adjustment),
         'WORK_DISK': disk, 'DISK_ID': f'{disk_inode} {disk_bytes}',
         'KC_SHA': required['firmware/kc.bin'],
         'CACHE_SHA': required['firmware/trustcache.bin'],
@@ -213,6 +245,12 @@ else
     fi
 fi
 ''' if split else ''
+    if (root / 'REC-INPUT.sha256').is_file():
+        if not split or not (root / 'WIFI-ONCE').is_file() or not (root / 'REC-INPUT.json').is_file():
+            raise ValueError('Unpaired recovery input configuration')
+        preflight = REC_INPUT_CHECK + preflight
+    if tune:
+        preflight += 'if [ "${2:-}" = recovery ]; then export YUDI_M2V_TUNE=coop; fi\n'
     launcher = launcher.replace('@PREFLIGHT@', preflight)
     launcher = launcher.replace('@WORK_DISK@', disk).replace('@CONSUMER@', consumer)
     start = root / 'start.sh'

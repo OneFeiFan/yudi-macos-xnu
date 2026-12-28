@@ -14,6 +14,46 @@
 #include <sys/un.h>
 #include <time.h>
 
+#ifndef YUDI_REC_KEYBOARD
+#define YUDI_REC_KEYBOARD 0
+#endif
+#if YUDI_REC_KEYBOARD == 1
+#include "keyboard-hotplug.h"
+enum { ACCESSORY_FDS = YK_POLL_COUNT };
+#elif YUDI_REC_KEYBOARD == 0
+enum { ACCESSORY_FDS = 0 };
+#else
+#error YUDI_REC_KEYBOARD must be 0 or 1
+#endif
+
+#if YUDI_REC_ACCESSIBILITY
+#if !YUDI_REC_KEYBOARD
+#error YUDI_REC_ACCESSIBILITY requires YUDI_REC_KEYBOARD
+#endif
+#include "accessibility.h"
+#endif
+
+#ifndef YUDI_REC_PEN
+#define YUDI_REC_PEN 0
+#endif
+#if YUDI_REC_PEN == 1
+#include "pen-evdev.h"
+enum { PEN_FDS = YP_POLL_COUNT };
+#elif YUDI_REC_PEN == 0
+enum { PEN_FDS = 0 };
+#else
+#error YUDI_REC_PEN must be 0 or 1
+#endif
+
+#ifndef YUDI_REC_AUDIO
+#define YUDI_REC_AUDIO 0
+#endif
+#if YUDI_REC_AUDIO == 1
+#include "audio-output.h"
+#elif YUDI_REC_AUDIO != 0
+#error YUDI_REC_AUDIO must be 0 or 1
+#endif
+
 static volatile sig_atomic_t stopping;
 static void stop(int sig) { (void)sig; stopping=1; }
 
@@ -132,6 +172,13 @@ static int present(struct client *cl, struct panel *p, int *fence) {
 struct input {
     struct input_absinfo x,y;
     int slot, down, sent, changed, drop, upkey, downkey, request;
+#if YUDI_REC_KEYBOARD
+    int volume[MAX_KEYS];
+    bool volume_drop[MAX_KEYS];
+#if YUDI_REC_ACCESSIBILITY
+    struct ya11y shortcut;
+#endif
+#endif
 };
 static float normalize(struct input_absinfo a) {
     double f=((double)a.value-a.minimum)/((double)a.maximum-a.minimum);
@@ -153,15 +200,20 @@ static int emit(struct input *in, int fd) {
     in->sent=in->down; in->changed=0;
     return 0;
 }
-static int sample(struct input *in, const struct input_event *ev, int touch, int fd) {
-    int code=ev->code, value=ev->value;
-    if (ev->type==EV_KEY && (code==KEY_VOLUMEUP || code==KEY_VOLUMEDOWN)) {
+static inline void volume_sample(struct input *in, int code, int value) {
+    if (code==KEY_VOLUMEUP || code==KEY_VOLUMEDOWN) {
         if (code==KEY_VOLUMEUP) in->upkey=value!=0; else in->downkey=value!=0;
         if (in->upkey && in->downkey && !in->request) {
             in->request=1;
             puts("YUDI_NATIVE_STOP_REQUEST");
         }
     }
+}
+static int sample(struct input *in, const struct input_event *ev, int touch, int fd) {
+    int code=ev->code, value=ev->value;
+#if !YUDI_REC_KEYBOARD
+    if (ev->type==EV_KEY) volume_sample(in,code,value);
+#endif
     if (!touch) return 0;
     if (ev->type==EV_SYN && code==SYN_DROPPED) {in->drop=1;in->down=0;in->changed=1;}
     if (ev->type==EV_SYN && code==SYN_REPORT) {in->drop=0;return emit(in,fd);}
@@ -175,6 +227,31 @@ static int sample(struct input *in, const struct input_event *ev, int touch, int
     in->changed=1;
     return 0;
 }
+// Index zero is the touch panel. In keyboard builds each other built-in
+// descriptor is authorized for exactly one key, never for accessory input.
+static inline int builtin_event(struct input *in, const struct input_event *ev, int index, int fd) {
+#if YUDI_REC_KEYBOARD
+    if (!index) return sample(in,ev,1,fd);
+    if (index<1 || index>MAX_KEYS || !in->volume[index-1]) return 0;
+    bool *drop=&in->volume_drop[index-1];
+#if YUDI_REC_ACCESSIBILITY
+    ya11y_note(&in->shortcut,ev,in->volume[index-1],
+               fd<0 || *drop || in->request || in->downkey || in->down);
+#endif
+    if (ev->type==EV_SYN && ev->code==SYN_DROPPED) {
+        *drop=true;
+        in->upkey=in->downkey=0;
+    } else if (ev->type==EV_SYN && ev->code==SYN_REPORT) {
+        *drop=false;
+    } else if (!*drop && ev->type==EV_KEY && ev->code==in->volume[index-1] &&
+               (ev->value==0 || ev->value==1)) {
+        volume_sample(in,ev->code,ev->value);
+    }
+    return 0;
+#else
+    return sample(in,ev,index==0,fd);
+#endif
+}
 static int bit(const uint8_t *v,int n) {return (v[n/8]>>(n%8))&1;}
 static int open_input(struct input *in, struct pollfd *pf, const char *path) {
     int n=1, up=0, down=0;
@@ -183,9 +260,20 @@ static int open_input(struct input *in, struct pollfd *pf, const char *path) {
         snprintf(name,sizeof(name),"/dev/input/event%d",i);
         int fd=open(name,O_RDONLY|O_NONBLOCK|O_CLOEXEC);
         if (fd<0) continue;
+#if YUDI_REC_PEN
+        if (yp_model(fd)>=0) {close(fd);continue;}
+#endif
+#if YUDI_REC_KEYBOARD
+        struct yk_caps c;
+        if (yk_probe(fd,&c) || c.bus==BUS_VIRTUAL) {close(fd);continue;}
+        const uint8_t *prop=c.prop;
+        char label[64]={0};
+        int volume=ioctl(fd,EVIOCGNAME(sizeof label-1),label)>0 ? yk_volume_code(&c,label) : 0;
+#else
         uint8_t keys[KEY_MAX/8+1]={0}, prop[INPUT_PROP_MAX/8+1]={0};
         ioctl(fd,EVIOCGBIT(EV_KEY,sizeof(keys)),keys);
         ioctl(fd,EVIOCGPROP(sizeof(prop)),prop);
+#endif
         struct input_absinfo x,y,id;
         if (pf[0].fd<0 && (path ? !strcmp(name,path) : bit(prop,INPUT_PROP_DIRECT)) &&
             !ioctl(fd,EVIOCGABS(ABS_MT_POSITION_X),&x) && x.maximum>x.minimum &&
@@ -193,10 +281,22 @@ static int open_input(struct input *in, struct pollfd *pf, const char *path) {
             !ioctl(fd,EVIOCGABS(ABS_MT_TRACKING_ID),&id)) {
             in->x=x; in->y=y;
             pf[0]=(struct pollfd){fd,POLLIN,0};
+#if YUDI_REC_KEYBOARD
+        } else if ((!up && volume==KEY_VOLUMEUP) || (!down && volume==KEY_VOLUMEDOWN)) {
+            in->volume[n-1]=volume;
+#if YUDI_REC_ACCESSIBILITY
+            if (volume==KEY_VOLUMEUP) ya11y_open(&in->shortcut,fd);
+#endif
+            up|=volume==KEY_VOLUMEUP;
+            down|=volume==KEY_VOLUMEDOWN;
+            pf[n++]=(struct pollfd){fd,POLLIN,0};
+        } else close(fd);
+#else
         } else if (bit(keys,KEY_VOLUMEUP)||bit(keys,KEY_VOLUMEDOWN)) {
             pf[n++]=(struct pollfd){fd,POLLIN,0};
         } else {close(fd); continue;}
         up|=bit(keys,KEY_VOLUMEUP); down|=bit(keys,KEY_VOLUMEDOWN);
+#endif
     }
     if (pf[0].fd<0 || !up || !down) {errno=ENODEV;return -1;}
     return n;
@@ -224,7 +324,16 @@ static int run(struct panel *p,const char *path,const char *touch) {
     struct client cl={.index=MAP_FAILED};
     for (int i=0;i<CHANNELS;++i) cl.fd[i]=cl.peer[i]=-1;
     struct input input={0};
-    struct pollfd pf[3+1+MAX_KEYS];
+#if YUDI_REC_AUDIO
+    struct ya_output audio={.stop=-1};
+#endif
+#if YUDI_REC_KEYBOARD
+    struct yk_hotplug hub={0};
+#endif
+#if YUDI_REC_PEN
+    struct yp_reader pens={0};
+#endif
+    struct pollfd pf[3+1+MAX_KEYS+ACCESSORY_FDS+PEN_FDS];
     for (unsigned i=0;i<COUNT(pf);++i) pf[i]=(struct pollfd){-1,POLLIN,0};
     int lfd=-1, control=-1, fence=-1;
     int n=open_input(&input,pf+3,touch);
@@ -238,22 +347,47 @@ static int run(struct panel *p,const char *path,const char *touch) {
         pf[1].fd=fence<0 ? cl.fd[FENCE] : fence;
         pf[2].fd=cl.fd[DATA];
         // Keep evdev live during guest boot, idle, and render-fence waits.
-        int ready=poll(pf,3+n,250);
+        int ready=poll(pf,3+n+ACCESSORY_FDS+PEN_FDS,250);
         if (stopping) break;
         if (ready<0 && errno==EINTR) continue;
         if (ready<0) goto out;
+#if YUDI_REC_KEYBOARD
+        if (hub.dir && yk_resume(&hub,cl.fd[DATA])) {
+            close_fd(&cl.fd[DATA]);
+            goto out;
+        }
+#endif
         if (!ready) continue;
         if (pf[0].revents) {
             if (control>=0) {puts("YUDI_NATIVE_BRIDGE_CLOSED");goto out;}
             control=accept4(lfd,NULL,NULL,SOCK_CLOEXEC);
             if (control<0 || accept_producer(&cl,p,control)) {perror("handshake");goto out;}
             close_fd(&lfd);
+#if YUDI_REC_AUDIO
+            (void)ya_launch(&audio,&cl.fd[AUDIO],getenv("YUDI_REC_PLAYBACK"));
+#endif
+#if YUDI_REC_KEYBOARD
+            if (yk_start(&hub,pf+3+n,cl.fd[DATA],"/dev/input")) goto out;
+#endif
+#if YUDI_REC_PEN
+            bool shared_watch=false;
+#if YUDI_REC_KEYBOARD
+            shared_watch=pf[3+n+YK_WATCH].fd>=0;
+#endif
+            if (yp_start(&pens,pf+3+n+ACCESSORY_FDS,cl.fd[DATA],"/dev/input",shared_watch)) {
+                close_fd(&cl.fd[DATA]);
+                goto out;
+            }
+#endif
         }
         if (pf[1].revents) {
             if (!(pf[1].revents&POLLIN)) {puts("YUDI_NATIVE_FENCE_CLOSED");goto out;}
             if (fence<0 && completion(&cl,&fence)) {perror("completion");goto out;}
             if (fence<0 || fence==pf[1].fd) {
                 if (present(&cl,p,&fence)) {perror("present");goto out;}
+#if YUDI_REC_ACCESSIBILITY
+                if (cl.flips==1) input.shortcut.earliest=(int64_t)(cl.last_report_ns/1000)+1;
+#endif
             }
         }
         if (pf[2].revents) {
@@ -266,12 +400,55 @@ static int run(struct panel *p,const char *path,const char *touch) {
             if (bytes<0 && (errno==EINTR || errno==EAGAIN)) continue;
             if (bytes<=0 || bytes%(ssize_t)sizeof(batch[0])) goto out;
             for (int j=0;j<bytes/(ssize_t)sizeof(batch[0]);++j)
-                if (sample(&input,&batch[j],i==3,cl.fd[DATA])) goto out;
+                if (builtin_event(&input,&batch[j],i-3,cl.fd[DATA])) {
+#if YUDI_REC_KEYBOARD || YUDI_REC_PEN
+                    // A short touch packet invalidates the shared stream.
+                    close_fd(&cl.fd[DATA]);
+#endif
+                    goto out;
+                }
         }
+#if YUDI_REC_PEN
+        bool changed=false;
+#if YUDI_REC_KEYBOARD
+        // Observe the notification before the keyboard reader consumes it.
+        changed=(pf[3+n+YK_WATCH].revents&POLLIN)!=0;
+#endif
+        if (pens.dir && yp_dispatch(&pens,pf+3+n+ACCESSORY_FDS,cl.fd[DATA],changed)) {
+            close_fd(&cl.fd[DATA]);
+            goto out;
+        }
+#endif
+#if YUDI_REC_KEYBOARD
+        if (hub.dir && yk_dispatch(&hub,pf+3+n,cl.fd[DATA])) {
+            close_fd(&cl.fd[DATA]);
+            goto out;
+        }
+#if YUDI_REC_ACCESSIBILITY
+        bool busy=input.request || input.down || input.downkey || input.drop ||
+                  pf[3].revents || pf[3+n+YK_DEVICE].revents || pf[3+n+YK_WATCH].revents;
+#if YUDI_REC_PEN
+        busy=busy || pens.active;
+#endif
+        if (ya11y_flush(&input.shortcut,&hub.keys,cl.fd[DATA],busy)) {
+            close_fd(&cl.fd[DATA]);
+            goto out;
+        }
+#endif
+#endif
     }
 out:
+#if YUDI_REC_PEN
+    if (pens.dir && yp_stop(&pens,pf+3+n+ACCESSORY_FDS,cl.fd[DATA])) close_fd(&cl.fd[DATA]);
+#endif
+#if YUDI_REC_KEYBOARD
+    if (hub.dir && !hub.keys.broken && cl.fd[DATA]>=0) yk_release(&hub.keys,cl.fd[DATA]);
+#endif
     if (lfd>=0 || control>=0) unlink(path);
     close_fd(&fence);close_fd(&control);close_fd(&lfd);
+#if YUDI_REC_AUDIO
+    ya_stop(&audio);
+#endif
     release(&cl);
     for (unsigned i=3;i<COUNT(pf);i++) close_fd(&pf[i].fd);
     return stopping ? 0 : 1;

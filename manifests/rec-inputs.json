@@ -1,0 +1,11 @@
+{
+  "pen_input_sha256": {
+    "source/graphics/display-bridge/bridge-keyboard.h": "8cb5f32ccee5b75d24eddabe23a3d7eb1f7f9bbf2ef7cb167518d716e43bca70",
+    "source/graphics/display-bridge/bridge-pen.h": "f05562fc5037dad929ea183b9dfa5c1010d53084aebb00f6af56ee43d6c9dd98",
+    "source/graphics/display-bridge/mac-anland-fixed-shared.c": "fc9425c394be272cd31e45d3389baf9ac85bd2781787e44b0cd4530506218073",
+    "source/xnulinux/kexts/XnuInput/XnuInput.cpp": "f154fffd47603e533e566ca3a4d76a630ebf821efb0ed33cb6ec9aae4fcab2eb",
+    "source/xnulinux/kexts/XnuInput/YudiKeyboardHID.h": "f2166f7b18c00be7dbb8e85d005303b18bf31830ac998d28c9cb6ed3ea27c40d",
+    "source/xnulinux/kexts/XnuInput/YudiPenHID.h": "64017426bbbb7a824d57b0437703ed42b371f86e027faf54f8588624db94796d",
+    "source/xnulinux/kexts/XnuInput/YudiPenWire.h": "d24daf293389002075740cc666771acca88ada650f1633f3542ddd1adaa87ac4"
+  }
+}

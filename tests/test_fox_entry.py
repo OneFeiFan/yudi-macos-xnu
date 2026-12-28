@@ -133,6 +133,157 @@ int main() {
                 "-x", "c++", "-", "-o", target], input=code, text=True, check=True)
         sp.run([target], cwd=d, check=True, timeout=5)
 
+    def test_idle_mtp(self):
+        # Compile the opt-in patch's actual guards with fake sysfs and a fake child.
+        lines = (MENU / "idle-mtp.patch").read_text().splitlines()
+        def block(start, stop):
+            i = lines.index(start)
+            j = lines.index(stop, i + 1)
+            return "\n".join(x[1:] for x in lines[i:j+1] if x.startswith(("+", " "))) + "\n"
+        guard = block("+bool TWPartitionManager::Pause_MTP_For_Yudi(void) {", "+}")
+        host = block("+    bool paused_mtp = false;", "         ev_exit();")
+        reap = block("+\t\tconst pid_t child = mtppid;", " \t\tmtp_write_fd = -1;")
+        code = r'''
+#include "yudi-once.hpp"
+#include <cassert>
+#include <map>
+#define TW_HAS_MTP
+#define LOGINFO(...) printf(__VA_ARGS__)
+using std::string;
+static string link_state="not attached", cable="0", role="none", fault;
+static int starts, stops, waits, closes;
+static std::map<string,string> props{
+    {"sys.usb.controller","a600000.dwc3"}, {"sys.usb.configfs","1"},
+    {"sys.usb.mode_ready","1"}, {"sys.usb.ffs.mtp.ready","1"},
+    {"sys.usb.config","mtp,adb"}, {"sys.usb.state","mtp,adb"}};
+namespace android { namespace base {
+string GetProperty(string k,string) {return props.at(k);}
+bool ReadFileToString(string k,string* s) {
+    if (k=="/sys/class/udc/a600000.dwc3/state") *s=link_state;
+    else if (k=="/sys/class/power_supply/usb/online") *s=cable;
+    else {assert(k=="/sys/class/usb_role/a600000.ssusb-role-switch/role"); *s=role;}
+    return fault!="missing";
+}
+string Trim(string s) {return s;}
+}}
+struct DataManager {static int GetIntValue(string) {return fault!="user-disabled";}};
+static int check_child(idtype_t kind, id_t pid, siginfo_t *info, int flags) {
+    assert(kind==P_PID && pid==82 && flags==(WEXITED|WNOHANG|WNOWAIT));
+    if (fault=="exited") info->si_pid=pid;
+    return fault=="stale" ? -1 : 0;
+}
+static int check_port(const char* path, struct stat* st) {
+    assert(string(path)=="/sys/class/typec/port0");
+    st->st_mode=S_IFDIR;
+    return fault=="noport" ? -1 : 0;
+}
+static int check_partner(const char* path, struct stat*) {
+    assert(string(path)=="/sys/class/typec/port0-partner");
+    errno=fault=="denied" ? EACCES : ENOENT;
+    return fault=="accessory" ? 0 : -1;
+}
+#define stat(...) check_port(__VA_ARGS__)
+#define lstat(...) check_partner(__VA_ARGS__)
+#define waitid check_child
+struct TWPartitionManager {
+    pid_t mtppid=82;
+    int mtp_write_fd=11;
+    bool Pause_MTP_For_Yudi();
+    bool Enable_MTP() {++starts; return fault!="restore";}
+    bool Disable_MTP_Impl(bool save) {
+        assert(!save);
+        int status;
+        auto kill=[](int p,int sig){assert(p==82 && sig==SIGKILL);++stops;};
+        auto waitpid=[](int p,int*,int flags){
+            assert(p==82 && flags==0);
+            errno=EINTR;
+            return ++waits==1 ? -1 : p;
+        };
+        auto close=[](int fd){assert(fd==11);++closes;};
+''' + reap + r'''
+        return true;
+    }
+} PartitionManager;
+''' + guard + r'''
+static bool yudi_display_handoff(bool drop) {return !drop || fault!="drop";}
+static bool yudi_touch_ready() {return true;}
+static int input_attempt;
+static int ev_init() {return input_attempt++ ? 0 : -1;}
+static void ev_exit() {}
+struct Host {
+    bool ready(){return true;}
+    bool idle(){return true;}
+    bool command(bool check){return check ? fault!="check" : fault!="run";}
+    void release_input(){}
+    void pause(){}
+''' + host + r'''
+        return false;
+    }
+};
+static void session(string f, int expected) {
+    fault=f; starts=stops=waits=closes=input_attempt=0;
+    PartitionManager=TWPartitionManager{};
+    if (f=="absent") PartitionManager.mtppid=0;
+    Host h;
+    bool ok=yudi::handoff(h);
+    assert(ok==(f!="check" && f!="drop" && f!="run"));
+    assert(stops==expected && starts==expected && closes==expected && waits==2*expected);
+}
+int main() {
+    session("",1); session("run",1); session("restore",1);
+    for (auto f:{"check","drop","stale","absent","missing","exited","user-disabled","noport","denied","accessory"}) session(f,0);
+    for (auto s:{"configured","suspended","powered","unknown",""}) {link_state=s;session("",0);}
+    link_state="not attached"; cable="1"; session("",0); cable="0";
+    for (auto s:{"host","unknown",""}) {role=s;session("",0);}
+    role="device";session("",1);
+    for (auto &p:props) {auto old=p.second; p.second=""; session("",0); p.second=old;}
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "mtp"
+            sp.run(["c++", "-std=c++14", "-Wall", "-Wextra", "-Werror", "-I", str(MENU),
+                    "-x", "c++", "-", "-o", exe], input=code, text=True, check=True)
+            sp.run([exe], check=True, timeout=5, stdout=sp.PIPE)
+
+    def test_idle_mtp_reaps_only_its_own_child(self):
+        # Leave an unrelated child waitable in the same process group.
+        diff = (MENU / 'idle-mtp.patch').read_text().splitlines()
+        start = diff.index('+\t\tconst pid_t child = mtppid;')
+        end = diff.index(' \t\tmtp_write_fd = -1;', start)
+        body = '\n'.join(x[1:] for x in diff[start:end + 1] if x.startswith(('+', ' ')))
+        code = r'''
+#include "yudi-once.hpp"
+#include <cassert>
+int main() {
+    const pid_t other = fork();
+    assert(other >= 0);
+    if (!other) _exit(23);
+    siginfo_t info = {};
+    assert(waitid(P_PID, other, &info, WEXITED | WNOWAIT) == 0);
+    int pipefd[2];
+    assert(pipe(pipefd) == 0);
+    int mtp_write_fd = pipefd[1], status = 0;
+    pid_t mtppid = fork();
+    assert(mtppid >= 0);
+    if (!mtppid) { alarm(3); for (;;) pause(); }
+    const pid_t original = mtppid;
+    assert(original > 1);
+''' + body + r'''
+    assert(mtppid == 0 && mtp_write_fd == -1);
+    assert(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+    assert(waitpid(original, &status, WNOHANG) == -1 && errno == ECHILD);
+    assert(waitpid(other, &status, WNOHANG) == other);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 23);
+    assert(fcntl(pipefd[1], F_GETFD) == -1 && errno == EBADF);
+    close(pipefd[0]);
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'mtp-reap'
+            sp.run(['c++', '-std=c++14', '-Wall', '-Wextra', '-Werror', '-I', str(MENU),
+                    '-x', 'c++', '-', '-o', exe], input=code, text=True, check=True)
+            sp.run([exe], check=True, timeout=5)
+
     def test_transfer_and_return(self):
         # The actual dispatcher and ownership state machine, with no Android
         # device paths accessed. Mock the GUI, input, shell and KMS endpoints.
@@ -145,7 +296,9 @@ int main() {
 static std::string events, fault, page="yudi_native";
 static bool yudi_main, yudi_requested, simulated;
 static int attempts, returned, pauses, failures;
+static yudi::Restore yudi_restore;
 struct YudiRecoveryHost {
+    int code = 0;
     bool ready() { return fault!="busy"; }
     bool command(bool check) {
         events += check ? 'C':'R';

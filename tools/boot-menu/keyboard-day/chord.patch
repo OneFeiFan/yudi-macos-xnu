@@ -1,0 +1,45 @@
+--- a/tools/boot-native/keyboard-input.h
++++ b/tools/boot-native/keyboard-input.h
+@@ -193,6 +193,34 @@
+     return yk_reselect(k, data);
+ }
+ 
++// The DATA consumer emits one HID report per edge. In a single evdev
++// state update containing just one ordinary key and accompanying modifiers,
++// make the chord visible before its ordinary press, and release in reverse.
++// Never combine reports or reorder typing, rollover, or mixed transitions.
++static inline void yk_order_chord(struct yk_keyboard *k)
++{
++    if (k->count < 2 || k->count > 9) return;
++    bool press = k->pending[0].down;
++    if (k->regular != (press ? 0u : 1u)) return;
++    unsigned key = k->count;
++    for (unsigned i = 0; i < k->count; ++i) {
++        struct yk_edge edge = k->pending[i];
++        if (edge.down != press || k->down[edge.code] == press) return;
++        if (!yk_modifier(edge.code)) {
++            if (key != k->count) return;
++            key = i;
++        }
++    }
++    unsigned target = press ? k->count - 1 : 0;
++    if (key == k->count || key == target) return;
++    struct yk_edge ordinary = k->pending[key];
++    if (press)
++        memmove(k->pending + key, k->pending + key + 1, (target - key) * sizeof ordinary);
++    else
++        memmove(k->pending + 1, k->pending, key * sizeof ordinary);
++    k->pending[target] = ordinary;
++}
++
+ static inline int yk_feed(struct yk_keyboard *k, int data, uint64_t token,
+                           const struct input_event *e)
+ {
+@@ -204,6 +232,7 @@
+     }
+     if (e->type == EV_SYN && e->code == SYN_REPORT) {
+         k->dropped = false;
++        yk_order_chord(k);
+         for (unsigned i=0; i<k->count; ++i)
+             if (yk_emit(k, data, k->pending[i].code, k->pending[i].down)) return -1;
+         k->count = 0;

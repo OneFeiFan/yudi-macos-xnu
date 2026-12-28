@@ -1,0 +1,20 @@
+--- a/tools/boot-menu/wifi/controller-abi.py
++++ b/tools/boot-menu/wifi/controller-abi.py
+@@ -357,2 +357,5 @@
+     drivers = [str(desc) if name=='XnuEthernet' else 'drivers/'+name+'.json' for name in meta['drivers']]
++    # This projection is exclusively for the paired route build.
++    require(skywalk and len(drivers) == 8, 'expected eight drivers and native queues')
++    drivers[meta['drivers'].index('XnuInput')] = str(work/'pen.json')
+     output = work/'test.kc'
+@@ -388,3 +391,3 @@
+     for cls, base in (('XnuEthernet','IOEthernetController'),('YudiWifiAbi',CONTROLLER),
+-                      ('YudiStationProbe',PROTOCOL)):
++                      ('YudiStationProbe',PROTOCOL), ('XnuHIDDevice','IOHIDDevice')):
+         line = f'vtable check {cls} vs {base}: 1 problem slots'
+@@ -392,4 +395,4 @@
+                 report[report.index(line)-1] == padding, f'{cls}: unexpected padding or mismatch')
+-    require(report.count(padding) == 3, 'unexpected additional mismatch')
+-    info['shared_sdk_difference'] = '16: _RESERVEDOSMetaClassBase3 vs Dispatch (also on XnuEthernet)'
++    require(report.count(padding) == 4 and sum('vtable slot ' in line for line in report)==4, 'unexpected additional mismatch')
++    info['vtable_report'] = report
+     subprocess.run([sys.executable,'-B','scripts/verify-hosted-kc.py',output,'--fki-extents','--fki-loans'],

@@ -1,0 +1,12 @@
+--- a/xnu_net.c
++++ b/xnu_net.c
+@@ -157,3 +157,9 @@
+     inet_pton(AF_INET, "192.168.77.1", &cfg.vhost);
++#if defined(YUDI_WIFI_ROUTE) && YUDI_WIFI_ROUTE && defined(YUDI_REC_RESOLVER)
++    // REC may have two DHCP clients, each with its real MAC. libslirp
++    // grants consecutive leases. Keep .1 gateway, .3 DNS and .4 files out.
++    inet_pton(AF_INET, follow ? "192.168.77.16" : "192.168.77.2", &cfg.vdhcp_start);
++#else
+     inet_pton(AF_INET, "192.168.77.2", &cfg.vdhcp_start);
++#endif
+     if (!fixture && open_link()) { perror("xnu0 setup"); return 1; }

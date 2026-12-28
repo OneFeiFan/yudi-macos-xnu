@@ -1,0 +1,38 @@
+--- a/tools/boot-menu/wifi/controller-probe.cpp
++++ b/tools/boot-menu/wifi/controller-probe.cpp
+@@ -11,2 +11,7 @@
+ #include "wifi-lifecycle.h"
++#ifndef YUDI_WIFI_LIFECYCLE_REPLAY
++#include <mach/mach_time.h>
++#include <kern/clock.h>
++#endif
++#include "resume-match.h"
+ #include "wcl-scan.h"
+@@ -20,2 +25,3 @@
+     bool configured = false;
++    YwRadioBinding resumeBinding{};
+ 
+@@ -25,2 +31,4 @@
+ #endif
++    bool matchesRadio(const yw_station &fresh, bool &ready) const
++        { return resumeBinding.current(fresh, ready); }
+     bool prepareRadio();
+@@ -51,2 +59,3 @@
+ OSDefineMetaClassAndStructors(YudiWifiAbi, IO80211Controller)
++#include "resume-match.inc"
+ 
+@@ -127,2 +136,3 @@
+         // controller start as registration or permission to own xnu0.
++        resumeBinding.bind(identity);
+         if (rc == kIOReturnBusy) IOLog("YudiWifi: registration pending or busy\n");
+--- a/tools/boot-menu/wifi/controller-abi.py
++++ b/tools/boot-menu/wifi/controller-abi.py
+@@ -282,3 +282,7 @@
+                     target,'-i',carrier],cwd=work,check=True,stdout=sys.stderr)
+-    return target, dict(original=digest(src), patch=digest(patch),
++    resume = folder/'resume-ethernet.patch'
++    require(digest(target) == '54ecc14b2ebad486cbc96da1189101e32bea492b0d345580d084f57f8eef6041', 'unreviewed base route')
++    subprocess.run(['patch','--batch','--forward','--fuzz=0','--no-backup-if-mismatch',
++                    target,'-i',resume],cwd=work,check=True,stdout=sys.stderr)
++    return target, dict(original=digest(src), patch=digest(patch), resume=digest(resume),
+                         carrier=digest(carrier), patched=digest(target))

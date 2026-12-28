@@ -1,0 +1,8 @@
+{
+  "auto.sh": "8d9f951a17c668b874381dcc4aa22e06f442ff01157c850b0678236bcc692bfa",
+  "leave-producer.inc": "2eb8aa6c592dd4bab99bd5b8ea91e6756a558bd54ecfc4eafbdbb17a76d73833",
+  "link.sh": "a3939897c0f4baa85a85ba2c9ebd88e04ce3f6e15aafdc1e3b568c00e09b2516",
+  "scan-run.inc": "8ba0eb81bf52491e4ee4cf0c5a845ad884c9ac219857b1034b50e1e66a7a4070",
+  "scan.c": "df60b1c11f0263b04c6c1219f69c0066f88611237d3baf909fbd4d011ace48bd",
+  "scan.h": "7b6a5a232ff6350225a90625296d1befcd0479c984f6f8b208bed7678e0d053b"
+}

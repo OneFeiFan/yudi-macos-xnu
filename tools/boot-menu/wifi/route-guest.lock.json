@@ -1,0 +1,13 @@
+{
+  "kc_sha256": "caeba374b0e9c1bfafbde57bf8d2ae59f7ad28e99614808554f2e87930cf214a",
+  "receipt_sha256": "e01bb8b174f7238ebbd281e098b41182aad3690a1014fa064603e4a18cbbeee2",
+  "schema": 1,
+  "wifi15": {
+    "kc_sha256": "2f85b56e245237bf4d004d626958f66862e5b30b966fb21f14eddb3be6713a46",
+    "receipt_sha256": "c849c312041e08906a8f55fd8d5703c6b6a7819e4395950809ca1adfd78355d4",
+    "schema": 1,
+    "sources_sha256": "f975edb17a6de78f670dfc845665a318e6bc55b86400807e4aad63b319ae0cf0",
+    "stage": "REC pen + keyboard + WIFI-15 resume route offline",
+    "variant": "wifi15"
+  }
+}

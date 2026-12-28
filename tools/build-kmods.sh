@@ -46,6 +46,16 @@ case "${YUDI_FKI_LOANS:-0}" in
         ;;
     *) echo "Unknown YUDI_FKI_LOANS option" >&2; exit 2 ;;
 esac
+case "${YUDI_REC_SCAN:-0}" in
+    0) ;;
+    1)
+        [[ ${YUDI_FKI_LOANS:-0} == 1 ]] || { echo "REC scan requires the paired loans profile" >&2; exit 2; }
+        wifi="$root/tools/boot-menu/wifi"
+        patch -s --batch --forward --fuzz=0 -d "$writer" -p1 < "$wifi/scan-host.patch"
+        cp "$wifi"/scan-{abi,slot,host}.h "$writer/"
+        ;;
+    *) echo "Unknown YUDI_REC_SCAN option" >&2; exit 2 ;;
+esac
 PATH="$ACK_BIN:$PATH" make "${args[@]}" M="$dma" "${dma_args[@]}" modules
 PATH="$ACK_BIN:$PATH" make "${args[@]}" M="$scanout" KBUILD_EXTRA_SYMBOLS="$dma/Module.symvers" modules
 PATH="$llvm14:$PATH" make "${args[@]}" M="$writer" CC=clang AS=clang GCC_TOOLCHAIN=/ ccflags-remove-y= \

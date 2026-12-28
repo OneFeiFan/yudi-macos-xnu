@@ -1,0 +1,117 @@
+--- a/Yudi-Watch.command
++++ b/Yudi-Watch.command
+@@ -19,9 +19,13 @@
+         }
+         {
+             sub(/^[ |\t]*/,"")
+-            if ($1 !~ /^"Yudi(OfficeStatus|PowerUptime|PowerHostUTC|PowerGuestUTC|BatteryPercent|BatteryStatus)"$/) next
++            if ($1 !~ /^"Yudi(OfficeStatus|PowerUptime|PowerHostUTC|PowerGuestUTC|WorkSpace|BatteryPercent|BatteryStatus)"$/) next
+             k=substr($1,2,length($1)-2)
+-            if (++seen[k]!=1 || $2!="=" || NF!=3) bad=1
++            if (++seen[k]!=1 || $2!="=" || NF!=3) {
++                if (k=="YudiBatteryStatus" || k=="YudiBatteryPercent") bad_power=1
++                else if (k=="YudiWorkSpace") bad_space=1
++                else bad=1
++            }
+             entry[k]=$3
+         }
+         END {
+@@ -35,15 +39,21 @@
+             up=entry["YudiPowerUptime"]
+             h=entry["YudiPowerHostUTC"]; g=entry["YudiPowerGuestUTC"]
+             pct=entry["YudiBatteryPercent"]; state=entry["YudiBatteryStatus"]
+-            if (!uint(up,134217727) || up+0==0 || !uint(pct,100) ||
++            if (!uint(up,134217727) || up+0==0 ||
+                 !uint(h,4294967295) || !uint(g,4294967295) || !uint(now,4294967295) ||
+-                h+0==0 || g+0==0 || h-g>10 || g-h>10 || now-g<0 || now-g>45) exit 1
+-            if (state=="\"Discharging\"") level=pct+0<=5 ? 3 : pct+0<=15 ? 2 : 1
+-            else if (state=="\"Charging\"" || state=="\"Full\"") level=1
+-            else exit 1
+-            # Reserve bits 2 and 3 as unknown. Guest free space cannot stand
+-            # in for free blocks on the filesystem backing the sparse disk.
+-            printf "power:%s:%s:%s:%s:%.0f\n",h,g,pct,state,up*16+level
++                h+0==0 || g+0==0) exit 1
++            if (h-g>10 || g-h>10 || now-g<0 || now-g>45) {
++                print "expired:0"; exit
++            }
++            level=space=0
++            if (!bad_power && uint(pct,100)) {
++                if (state=="\"Discharging\"") level=pct+0<=5 ? 3 : pct+0<=15 ? 2 : 1
++                else if (state=="\"Charging\"" || state=="\"Full\"") level=1
++            }
++            backing=entry["YudiWorkSpace"]
++            if (!bad_space && uint(backing,536870911) && int(backing/4)==up)
++                space=backing%4
++            printf "power:%s:%s:%.0f\n",h,g,up*16+space*4+level
+         }'
+ }
+ read_host() {
+@@ -53,7 +63,7 @@
+             second=$(snapshot) || return 1
+             [ "$first" = "$second" ] || return 1
+             ;;
+-        office:*) ;;
++        office:*|expired:0) ;;
+         *) return 1 ;;
+     esac
+     printf '%s:%s\n' "${first%%:*}" "${first##*:}"
+@@ -97,6 +107,11 @@
+     fi
+     stamp=$((word / 16))
+     power=0 space=0
++    case "$source_name" in
++        expired) state=expired ;;
++        none) state=unavailable ;;
++        *) state=warming ;;
++    esac
+     # One reading after login, resume or a gap cannot prove host liveness.
+     if [ "$stamp" != "$last" ]; then
+         if [ "$last" -gt 0 ] && [ "$stamp" -gt "$last" ] &&
+@@ -104,12 +119,25 @@
+            [ "$now" -ge "$seen" ] && [ $((now-seen)) -le 45 ]; then
+             power=$((word % 4))
+             space=$((word / 4 % 4))
++            if [ "$space" = 0 ]; then state=unavailable; else state=live; fi
++        elif [ "$last" -gt 0 ]; then
++            state=expired
+         fi
+         last=$stamp seen=$now
+     else
+         # No new host reading: preserve host incidents including rearm state.
+         if [ "$stamp" -gt 0 ] && [ "$now" -ge "$seen" ] &&
+-           [ $((now-seen)) -le 45 ]; then power=-1 space=-1; fi
++           [ $((now-seen)) -le 45 ]; then
++            power=-1 space=-1 state=$prior
++        elif [ "$stamp" -gt 0 ]; then state=expired; fi
++    fi
++    if [ "$state" != "$prior" ]; then
++        case "$state" in
++            expired) printf '%s\n' '工作盘所在分区的读数已过期，正在等待新读数。' ;;
++            unavailable) printf '%s\n' '暂时无法测量工作盘所在分区的余量。' ;;
++            live) printf '%s\n' '已收到工作盘所在分区的新读数。' ;;
++        esac
++        prior=$state
+     fi
+     home=$(read_apfs) || home=0
+     home=${home:-0}
+@@ -118,7 +146,7 @@
+     if [ "$power" -ge 0 ]; then
+         advance "$p" "$power" '平板电量低，请接入电源。'
+         new_p=$next
+-        advance "$s" "$space" '平板存储余量低，请暂停大文件写入。'
++        advance "$s" "$space" '工作盘所在分区余量低，请暂停大文件写入。'
+         new_s=$next
+     fi
+     advance "$a" "$home" 'macOS 用户卷空间不足，请检查可用空间。'
+@@ -144,9 +172,9 @@
+ fi
+ desktop || exit 1
+ trap 'exit 0' HUP INT TERM
+-provider=none last=0 seen=0 p=0 s=0 a=0 cooldown=0 failed=0
++prior=warming provider=none last=0 seen=0 p=0 s=0 a=0 cooldown=0 failed=0
+ printf '%s\n' 'yudi · 请保留本窗口，按 Ctrl+C 退出。仅能根据可用读数提醒。' \
+-    'macOS 用户卷的空闲空间不能代表平板工作盘所在分区。请在平板端预留空间。'
++    '正在等待读数。工作盘所在分区和 macOS 用户卷分别检查。'
+ while desktop; do
+     sample
+     /bin/sleep 15

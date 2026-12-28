@@ -1,0 +1,54 @@
+        <page name="yudi_audio_review">
+            <template name="base_ex"/>
+            <text style="text_ab_title">
+                <placement x="%col1_x%" y="%row1_2_y%" placement="2"/>
+                <text>本次启动使用 USB 耳机或声卡</text>
+            </text>
+            <text style="caption">
+                <placement x="%col1_x%" y="%row3_1_y%"/>
+                <text>YUDI_AUDIO_LABEL</text>
+            </text>
+            <text style="caption">
+                <placement x="%col1_x%" y="%row3_2_y%"/>
+                <text>YUDI_AUDIO_DETAIL</text>
+            </text>
+            <text style="caption">
+                <placement x="%col1_x%" y="%row4_1_y%"/>
+                <text>查找或刷新 USB 输出</text>
+            </text>
+            <button style="menu_btn">
+                <placement x="%gl_text_x%" y="%row4_1_y%" w="%input_w%" h="%mb_h_hide%"/>
+                <action function="yudiHost">audio_list</action>
+            </button>
+            <text style="caption">
+                <placement x="%col1_x%" y="%row4_2_y%"/>
+                <text>仅播放，不开麦。拔出停播，返回取消。</text>
+            </text>
+            <text style="caption">
+                <placement x="%col1_x%" y="%row5_1_y%"/>
+                <text>‹ 上一个输出</text>
+            </text>
+            <button style="menu_btn">
+                <placement x="%gl_text_x%" y="%row5_1_y%" w="%input_w%" h="%mb_h_hide%"/>
+                <action function="yudiHost">audio_previous</action>
+            </button>
+            <text style="caption">
+                <placement x="%col1_x%" y="%row6_1_y%"/>
+                <text>下一个输出 ›</text>
+            </text>
+            <button style="menu_btn">
+                <placement x="%gl_text_x%" y="%row6_1_y%" w="%input_w%" h="%mb_h_hide%"/>
+                <action function="yudiHost">audio_next</action>
+            </button>
+            <text style="caption">
+                <placement x="%center_x%" y="%slider_text_y%" placement="5"/>
+                <text>滑动以使用此输出并启动 macOS</text>
+            </text>
+            <slider style="slider_action">
+                <placement x="%center_x%" y="%slider_y%" placement="5"/>
+                <action function="yudiHost">audio_accept</action>
+            </slider>
+            <template name="gestures"/>
+            <action><touch key="back"/><action function="page">main</action></action>
+            <action><touch key="home"/><action function="page">main</action></action>
+        </page>

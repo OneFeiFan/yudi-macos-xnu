@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+# Inserted after active.conf and release are verified. The run path already
+# holds .select.lock. Never let a paired request fall back to a normal boot.
+switch_require() {
+    [ -f "$1" ] && [ ! -L "$1" ] && [ "$(readlink -f "$1")" = "$1" ] &&
+    [ "$(sha256sum "$1" | cut -d ' ' -f1)" = "$2" ] || error switch-input
+}
+switch_ticket=/tmp/yudi-wifi/allow-once
+if [ "$ordered" != no ]; then
+    switch_require "$release/firmware/kc.bin" @KC@
+    switch_require "$release/rec-wifi/wpa_supplicant" @WPA@
+    switch_require "$bin/yudi-files/Yudi-Exchange.zip" @ZIP@
+    [ "$ordered" = scan ] && exit 0
+    [ -f "$switch_ticket" ] && [ ! -L "$switch_ticket" ] &&
+        grep -q '^YWA2 ' "$switch_ticket" || error switch-ticket
+elif [ "$action" = run ] && [ -f "$switch_ticket" ] && grep -q '^YWA2 ' "$switch_ticket"; then
+    error switch-unbound
+fi

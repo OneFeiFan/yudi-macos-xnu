@@ -29,6 +29,11 @@ class Recovery(unittest.TestCase):
         (t / "firmware_class/parameters/path").write_text("/lib/firmware\n")
         (f.mod / "yudi-frames.sh").write_bytes((f.mod / "frames.sh").read_bytes())
         (f.mod / "yudi-launch.sh").write_bytes((f.mod / "launch.sh").read_bytes())
+        self.power = t / "sim-battery"
+        self.power.mkdir()
+        storage = (MENU / "storage/preflight.sh").read_text().replace(
+            "/sys/class/power_supply/battery", str(self.power))
+        (f.mod / "yudi-storage.sh").write_text(storage)
         # All filesystem and executable substitutions are test-only. No
         # switches in the installed script can change device or runtime paths.
         script = (MENU / "yudi-recovery.sh").read_text()
@@ -42,6 +47,8 @@ class Recovery(unittest.TestCase):
             ("/dev/kmsg", "/dev/null"), ('kill -TERM "$pid"', 'echo "terminated $pid"'),
             ("rmmod ", "false "), ("mount -t", "false -t"), ("umount ", "false ")):
             script = script.replace(key, str(value))
+        script = script.replace('0:0:600:1', f'{os.getuid()}:{os.getgid()}:600:1')
+        self.record = f.r / '.recovery-result'
         self.control = f.mod / "yudi-recovery.sh"
         self.control.write_text(script)
         self.tool(t / "getprop", '''case "$1" in
@@ -106,6 +113,54 @@ rmdir "$TEST/xnu/parameters" "$TEST/xnu"
         self.assertFalse((self.f.tmp / "live").exists(), text)
         return text
 
+    def assert_record(self, step, status, reason):
+        import re
+        sha = (self.f.r / "active.conf").read_text().split("launcher_sha256=")[1].strip()
+        self.assertFalse(self.record.is_symlink())
+        self.assertEqual(self.record.stat().st_mode & 0o7777, 0o600)
+        self.assertEqual(self.record.stat().st_nlink, 1)
+        self.assertLessEqual(self.record.stat().st_size, 320)
+        self.assertRegex(self.record.read_text(),
+                         rf"\Aformat=YUDI_REC1\nlauncher_sha256={re.escape(sha)}\n"
+                         rf"session={re.escape(self.f.boot)}-[1-9][0-9]{{0,8}}\n"
+                         rf"step={step}\nstatus={status}\nreason={reason}\n\Z")
+        self.assertEqual(list(self.f.r.glob(".recovery-result.*")), [])
+
+    def test_untrusted_result_never_redirects_write(self):
+        target = self.f.tmp / "untouched"
+        target.write_text("private")
+        target.chmod(0o600)
+        for kind in ("symbolic", "hard", "fifo"):
+            with self.subTest(kind=kind):
+                if kind == "symbolic":
+                    self.record.symlink_to(target)
+                elif kind == "hard":
+                    os.link(target, self.record)
+                else:
+                    os.mkfifo(self.record)
+                inode = self.record.lstat().st_ino
+                output = self.call("run", False, NATIVE="blocked")
+                self.assertIn("YUDI_RECOVERY_RESULT_UNAVAILABLE", output)
+                self.assertIn("native-exited", output)
+                self.assertEqual(self.record.lstat().st_ino, inode)
+                self.assertEqual(target.read_text(), "private")
+                self.record.unlink()
+
+    def test_abort_before_first_frame(self):
+        self.control.write_text(self.control.read_text().replace(
+            'step=native\npublish running none', 'step=native\npublish running none\nkill -TERM $$'))
+        self.assertIn("interrupted", self.call("run", False))
+        self.assert_record("native", "failed", "interrupted")
+        saved = self.record.read_bytes()
+        self.call("check")
+        self.assertEqual(self.record.read_bytes(), saved)
+
+    def test_bad_cleanup_is_not_a_clean_return(self):
+        self.control.write_text(self.control.read_text().replace(
+            'rmdir "$work" || rc=1', 'rmdir "$work"; rc=1'))
+        self.assertIn("YUDI_RECOVERY_RETURN status=1", self.call("run", False))
+        self.assert_record("cleanup", "failed", "cleanup")
+
     def test_check_is_readonly_and_requires_recovery(self):
         t = self.f.tmp
         initial = set(t.rglob("*"))
@@ -117,8 +172,21 @@ rmdir "$TEST/xnu/parameters" "$TEST/xnu"
         self.assertIn("pending-operation", self.call("check", False))
         self.assertFalse((t / "started").exists())
 
+    def test_critical_battery_blocks_before_handoff(self):
+        (self.power / "status").write_text("Discharging\n")
+        (self.power / "capacity").write_text("4\n")
+        self.assertIn("reason=battery", self.call("check", False))
+        self.assertFalse(self.record.exists())
+        self.assertIn("reason=battery", self.call("run", False))
+        self.assert_record("selection", "failed", "battery")
+        self.assertFalse((self.f.tmp / "started").exists())
+        (self.power / "status").write_text("Charging\n")
+        self.assertIn("YUDI_RECOVERY_CHECKED", self.call("check"))
+        self.assert_record("selection", "failed", "battery")
+
     def test_no_start_without_native_socket(self):
         self.assertIn("native-exited", self.call("run", False, NATIVE="blocked"))
+        self.assert_record("native", "failed", "native-exited")
         self.assertFalse((self.f.tmp / "started").exists())
         self.assertFalse((self.f.tmp / "stops").exists())
 
@@ -127,6 +195,7 @@ rmdir "$TEST/xnu/parameters" "$TEST/xnu"
         self.assertIn("YUDI_RECOVERY_PRESENTED", result)
         self.assertIn("boottime_ns=110 done_ns=111", result)
         self.assertIn("YUDI_RECOVERY_RETURN status=0", result)
+        self.assert_record("return", "returned", "none")
         t = self.f.tmp
         self.assertEqual((t / "stops").read_text().splitlines(), ["stop"])
         self.assertEqual((t / "firmware_class/parameters/path").read_text(), "/lib/firmware\n")
@@ -186,6 +255,18 @@ rmdir "$TEST/xnu/parameters" "$TEST/xnu"
                 f'<string name="yudi_{key}">test</string>' for key in ("native", "rescue", "swipe", "blocked", "failed")))
         verify = check["check"]
         self.assertEqual(verify(kit, root), [])
+        manifest = kit / "SHA256SUMS"
+        saved = manifest.read_text()
+        manifest.write_text(saved + "0" * 64 + "  idle-mtp.patch\n")
+        self.assertEqual(verify(kit, root), ["missing idle MTP handoff in recovery"])
+        with (bin_dir / "recovery").open("a") as f:
+            f.write("YUDI_RECOVERY_MTP= restore-failed paused unchanged /sys/class/power_supply/usb/present")
+        self.assertEqual(verify(kit, root), ["missing idle MTP handoff in recovery"])
+        with (bin_dir / "recovery").open("a") as f:
+            f.write("/sys/class/power_supply/usb/online /sys/class/typec/port0-partner "
+                    "/sys/class/usb_role/a600000.ssusb-role-switch/role")
+        self.assertEqual(verify(kit, root), [])
+        manifest.write_text(saved)
         menu = root / "twres/pages/reboot.xml"
         correct = menu.read_text()
         menu.write_text(correct.replace('<action function="overlay"/>', ''))
@@ -221,10 +302,12 @@ rmdir "$TEST/xnu/parameters" "$TEST/xnu"
                         report += chunk
                 self.assertTrue((t / "xnu/parameters/disk").is_file())
                 self.assertFalse((t / "stops").exists())
+                self.assert_record("monitor", "failed", "display-lost")
                 (t / "live/stop").touch()
                 out, _ = proc.communicate(timeout=6)
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertIn("incomplete-session", out)
+                self.assert_record("monitor", "failed", "display-lost")
                 self.assertNotIn("YUDI_RECOVERY_PRESENTED", report.decode()+out)
                 self.assertFalse((t / "live").exists())
                 self.assertEqual((t / "stops").read_text().splitlines(), ["stop"])
@@ -238,6 +321,7 @@ rmdir "$TEST/xnu/parameters" "$TEST/xnu"
         result = self.call("run", False, NATIVE="clear-only")
         self.assertNotIn("YUDI_RECOVERY_PRESENTED", result)
         self.assertIn("incomplete-session", result)
+        self.assert_record("monitor", "failed", "incomplete-session")
         logs = self.f.tmp / "work.img.yudi/visible-ab"
         self.assertIn("boottime_ns=110", next(logs.glob("*.shared.log")).read_text())
         self.assertEqual((self.f.tmp / "stops").read_text().splitlines(), ["stop"])

@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Single transaction in the existing GUI owner. No duplicate name, code,
+// controller or serialised session state. Only the worker updates scan phase.
+struct Selection {
+    bool linked=false;
+    bool sending=false;
+    int64_t ticket=0;
+    struct stat expected{};
+};
+static Selection motion;
+static bool require_both=false;
+
+// Check the open file and the directory entry independently. Renaming a
+// directory or substituting another inode must not resume the old selection.
+static bool unchanged() {
+    const auto &p=yudi_pick::current();
+    if (!motion.linked || !p.code[0] || p.sending!=motion.sending) return false;
+    if (!p.committed && (!p.visible() || p.until!=motion.ticket)) return false;
+    if (!p.sending) return p.selected<0;
+    struct stat entry{},opened{};
+    int dir=yudi_pick::download(yudi_pick::root);
+    const bool listed=dir>=0 && yudi_pick::listable(dir,p.name,entry);
+    yudi_pick::drop(dir);
+    const auto &s=motion.expected;
+    return listed && !fstat(p.selected,&opened) && yudi_pick::regular(opened) &&
+           opened.st_dev==s.st_dev && opened.st_ino==s.st_ino &&
+           entry.st_dev==s.st_dev && entry.st_ino==s.st_ino &&
+           opened.st_size==s.st_size && opened.st_ctim.tv_sec==s.st_ctim.tv_sec &&
+           opened.st_ctim.tv_nsec==s.st_ctim.tv_nsec;
+}
+static bool attach() {
+    Lock lock(guard);
+    const auto &p=yudi_pick::current();
+    if (motion.linked || require_both || !p.visible() ||
+        (phase!=Phase::scanning && phase!=Phase::ready)) return false;
+    motion.linked=true;
+    motion.sending=p.sending;
+    motion.ticket=p.until;
+    motion.expected=p.chosen;
+    return unchanged();
+}
+static bool selected() {
+    Lock lock(guard);
+    return motion.linked && unchanged();
+}
+static bool join() {
+    Lock lock(guard);
+    if (phase!=Phase::confirmed || !motion.linked || !unchanged() ||
+        !yudi_pick::current().confirm()) return false;
+    require_both=true;
+    return true;
+}
+static bool preflight() {
+    Lock lock(guard);
+    if (!require_both) return !motion.linked;
+    return phase==Phase::confirmed && yudi_pick::current().committed && unchanged();
+}
+static bool invalid() {
+    return motion.linked && phase!=Phase::confirmed &&
+           (!yudi_pick::current().visible() || phase==Phase::empty);
+}

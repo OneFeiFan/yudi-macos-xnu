@@ -5,6 +5,11 @@ if [[ $# -ne 3 ]]; then
     echo "Usage: $0 ANLAND_GIT VIRGL_GIT OUTPUT" >&2
     exit 2
 fi
+case "${YUDI_REC_PEN-0}" in
+    0) pen_flags=() ;;
+    1) pen_flags=(-DYUDI_REC_PEN=1) ;;
+    *) echo "YUDI_REC_PEN must be 0 or 1" >&2; exit 2 ;;
+esac
 root=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$3"
 out=$(realpath "$3")
@@ -25,7 +30,7 @@ cmake -S "$work/anland/libdisplay_producer" -B "$work/producer"
 cmake --build "$work/producer" --parallel 4
 bridge="$root/source/graphics/display-bridge"
 # Keep the daemon-only diagnostic pattern generator out of display-bridge.
-cc -O2 -pthread -ffunction-sections -Wl,--gc-sections -I"$bridge" -I"$work/anland/libdisplay_producer" -I"$work/anland/common" \
+cc "${pen_flags[@]}" -O2 -pthread -ffunction-sections -Wl,--gc-sections -I"$bridge" -I"$work/anland/libdisplay_producer" -I"$work/anland/common" \
     "$bridge/mac-anland-fixed-shared.c" "$bridge/display_gpu.c" -L"$work/producer" \
     -ldisplay_producer -lvulkan -lm -o "$work/display-bridge"
 # The legacy CSV upload column is zero by construction. Fail packaging if

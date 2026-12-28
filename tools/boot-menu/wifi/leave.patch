@@ -1,0 +1,268 @@
+--- a/tools/boot-menu/wifi/scan-host.h
++++ b/tools/boot-menu/wifi/scan-host.h
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: MIT
+ // Optional REC extension compiled into xnu.ko. No wireless control on xnu0.
+ #include "scan-slot.h"
++#include "leave-slot.h"
++static struct yw_depart_slot yw_departure;
+ static bool rec_wifi;
+ module_param(rec_wifi, bool, 0400);
+ static struct yw_slot yw_host;
+@@ -23,6 +25,17 @@
+     struct yw_query *q = req->buf;
+     req->result = 0;
+     if (!yw_registered || !q) return;
++    if (req->len == sizeof(struct yw_depart)) {
++        struct yw_depart *r = req->buf;
++        if (r->abi != YW_DEPART_ABI) return;
++        r->status = YW_BUSY;
++        if (yw_enter()) {
++            r->status = yw_depart_request(&yw_departure, r, fki_counter(), 2*yw_air.lifetime);
++            yw_leave();
++        }
++        req->result = YW_DEPART_ABI;
++        return;
++    }
+     if (req->len == sizeof(struct yw_station_query)) {
+         struct yw_station_query *r = req->buf;
+         if (r->radio.abi != YW_STATION_ABI) return;
+@@ -51,7 +64,11 @@
+     if (req->len != sizeof(*q)) return;
+     q->status = YW_BUSY;
+     if (yw_enter()) {
+-        yw_query_slot(&yw_host, q);
++        if (q->operation != YW_JOIN ||
++            !yw_depart_pending(&yw_departure, fki_counter(), 2*yw_air.lifetime))
++            yw_query_slot(&yw_host, q);
++        if (q->operation == YW_JOIN && q->status == YW_PENDING)
++            __builtin_memset(&yw_departure, 0, sizeof yw_departure);
+         yw_leave();
+     }
+     req->result = YW_SCAN_ABI;
+@@ -76,6 +93,16 @@
+         yw_radio_issue(&yw_air, &p, fki_counter());
+         yw_leave();
+         if (copy_to_user(buf, &p, count)) return -EFAULT;
++        return count;
++    }
++    if (count == sizeof(struct yw_depart)) {
++        struct yw_depart p;
++        if (!yw_enter()) return -EAGAIN;
++        pending = yw_depart_pending(&yw_departure, fki_counter(), 2*yw_air.lifetime);
++        p = yw_departure.ticket;
++        yw_leave();
++        if (!pending) return -EAGAIN;
++        if (copy_to_user(buf, &p, sizeof p)) return -EFAULT;
+         return count;
+     }
+     if (count != sizeof(job)) return -EINVAL;
+@@ -113,11 +140,28 @@
+         if (err) return err;
+         return count;
+     }
++    if (count == sizeof(struct yw_depart)) {
++        struct yw_depart p;
++        struct yw_station_query live = {0};
++        if (copy_from_user(&p, buf, count)) return -EFAULT;
++        if (!yw_enter()) return -EAGAIN;
++        yw_station_readback(&yw_air, &live, fki_counter());
++        err = yw_depart_ack(&yw_departure, &p, fki_counter(), 2*yw_air.lifetime, &live) ? 0 : -ESTALE;
++        yw_leave();
++        if (err) return err;
++        return count;
++    }
+     if (count == sizeof(struct yw_receipt)) {
+         struct yw_receipt receipt;
+         if (copy_from_user(&receipt, buf, count)) return -EFAULT;
+         if (!yw_enter()) return -EAGAIN;
+         err = yw_complete(&yw_host, &receipt) ? 0 : -ESTALE;
++        if (!err && receipt.status == YW_READY) {
++            struct yw_station_query live = {0};
++            yw_station_readback(&yw_air, &live, fki_counter());
++            if (live.radio.status == YW_READY && (live.radio.value.flags & YW_RADIO_ASSOC))
++                yw_depart_admit(&yw_departure, receipt.key, &live.station);
++        }
+         yw_leave();
+         if (err) return err;
+         return count;
+--- a/tools/boot-menu/wifi/scan-run.inc
++++ b/tools/boot-menu/wifi/scan-run.inc
+@@ -65,10 +65,15 @@
+     }
+ }
+ 
++#include "../config.h"
++#include "leave-radio.inc"
++#include "leave-producer.inc"
++
+ static void yw_report_radio(struct wpa_global *global)
+ {
+     struct yw_station_packet p;
+     struct wpa_supplicant *sta = global ? wpa_supplicant_get_iface(global, "wlan0") : NULL;
++    yw_owner_event(sta);
+     int fd = yw_device(O_RDWR);
+     if (fd < 0) return;
+     ssize_t n = read(fd, &p, sizeof p);
+@@ -126,7 +131,7 @@
+ static pid_t joining;
+ static struct yw_receipt ack;
+ 
+-static void yw_publish_link(void)
++static void yw_publish_link(struct wpa_global *global)
+ {
+     int code;
+     if (joining > 0) {
+@@ -141,6 +146,9 @@
+         int e = errno;
+         close(fd);
+         if (r < 0 && (e == EAGAIN || e == EINTR)) return;
++        yw_confirm_owner(wpa_supplicant_get_iface(global, "wlan0"), &ack, r == sizeof ack);
++    } else {
++        memset(&yw_owner, 0, sizeof yw_owner);
+     }
+     ack.status = 0;
+ }
+@@ -158,7 +166,8 @@
+         return;
+     }
+     yw_report_radio(ctx);
+-    if (ack.status) { yw_publish_link(); return; }
++    if (ack.status) { yw_publish_link(ctx); return; }
++    if (yw_depart_turn(ctx)) return;
+     if (answer && publishing) { yw_publish(); return; }
+     if (answer && now_ms() >= operation.until_ms) {
+         yw_input(operation.fd, NULL, NULL);
+@@ -172,6 +181,7 @@
+     if (answer && yw_same(answer->key, job.key)) return;
+     yw_drop();
+     if (job.operation == YW_JOIN) {
++        yw_prepare_owner(wpa_supplicant_get_iface(ctx, "wlan0"), &job);
+         ack.key = job.key;
+         joining = yw_join_open(&job.target, "/tmp/yudi-wifi/run/link.sh");
+         ack.status = joining > 0 ? YW_PENDING : YW_ERROR;
+@@ -193,6 +203,7 @@
+ static void yw_start(struct wpa_global *global)
+ {
+     memset(&reported, 0, sizeof reported);
++    memset(&yw_owner, 0, sizeof yw_owner);
+     if (!eloop_register_timeout(0, 0, yw_tick, global, NULL))
+         global->yw_radio_changed = yw_report_radio;
+ }
+--- a/tools/boot-menu/wifi/scan-guest.cpp
++++ b/tools/boot-menu/wifi/scan-guest.cpp
+@@ -4,6 +4,20 @@
+ // Always issue YW_END on completion, cancellation, timeout or stop.
+ #include <linux64/linux64.h>
+ #include "scan-client.h"
++#include "leave-slot.h"
++extern "C" unsigned yudi_wifi_depart(const struct yw_depart *);
++extern "C" unsigned yudi_wifi_depart(const struct yw_depart *ticket)
++{
++    if (!linux64_hook) return 0;
++    struct yw_depart q = *ticket;
++    q.status = YW_ERROR;
++    struct linux64_buf_req req = {&q, sizeof q, 0};
++    linux64_call2(static_cast<enum linux64_call>(YUDI_LINUX64_WIFI),
++                  reinterpret_cast<unsigned long>(&req), YW_SCAN_ABI);
++    if (req.result != YW_DEPART_ABI) return 0;
++    if (!yw_depart_same(&q, ticket) || q.status < YW_READY || q.status > YW_STALE) return YW_ERROR;
++    return q.status;
++}
+ extern "C" unsigned yudi_wifi_radio(struct yw_radio *out)
+ {
+     if (!out) return YW_ERROR;
+--- a/tools/boot-menu/wifi/station-probe.cpp
++++ b/tools/boot-menu/wifi/station-probe.cpp
+@@ -32,6 +32,8 @@
+ #include <mach/mach_time.h>
+ #endif
+ #include "skywalk-family.h"
++#include "leave-slot.h"
++extern "C" unsigned yudi_wifi_depart(const struct yw_depart *);
+ #endif
+ 
+ class YudiStationProbe final : public IO80211InfraProtocol {
+@@ -85,6 +87,10 @@
+     UInt64 until = 0, nextRenewal = 0, leaseTicks = 0;
+     yw_transfer claim{};
+     yw_key choice{};
++    yw_depart departure{};
++    UInt64 departureUntil = 0;
++    IOReturn pollDeparture();
++    void requestDeparture();
+     static void dataTick(OSObject *, IOTimerEventSource *);
+     IOReturn prepareChoice();
+     void serviceData();
+@@ -143,6 +149,7 @@
+ #include "wifi-interface.inc"
+ #ifdef YUDI_WIFI_SKYWALK
+ #include "skywalk-port.inc"
++#include "leave-guest.inc"
+ #include "skywalk-workloop.inc"
+ #endif
+ #endif
+--- a/tools/boot-menu/wifi/skywalk-workloop.inc
++++ b/tools/boot-menu/wifi/skywalk-workloop.inc
+@@ -5,6 +5,8 @@
+ {
+     if (path != Path::idle || requested || netService || observedLink)
+         return kIOReturnBusy;
++    if (departure.abi && pollDeparture()==kIOReturnBusy) return kIOReturnBusy;
++    departure={};
+     if (disabled && network.holder == this) {
+         IOReturn rc = removeInterface();
+         if (rc) return rc;
+@@ -52,7 +54,13 @@
+ void YudiStationProbe::serviceData()
+ {
+     if (path == Path::retiring) return attemptRelease();
+-    if (path == Path::idle) return;
++    if (path == Path::idle) {
++        if (departure.abi) {
++            IOReturn rc=pollDeparture();
++            if (rc!=kIOReturnBusy) IOLog("YudiWifi: REC leave result %x\n", (unsigned)rc);
++        }
++        return;
++    }
+     UInt64 now = mach_continuous_time();
+     if (path == Path::acquiring) {
+         // Re-check the original receipt, owner and current REC epoch at the
+@@ -139,6 +147,7 @@
+     IOReturn status = removeInterface();
+     if (!status) {
+         path = Path::idle;
++        if (departure.abi && closeAttempts) pollDeparture();
+         return;
+     }
+     // Allow drain and completion reentry. A permanently blocked family
+@@ -155,20 +164,25 @@
+ IOReturn YudiStationProbe::cancelChoice(bool leave)
+ {
+     if (!matched) return kIOReturnUnsupported;
++    if (leave && departure.abi) {
++        if (path==Path::retiring && closeAttempts>=5) attemptRelease();
++        return pollDeparture();
++    }
++    if (leave && (path==Path::online || path==Path::acquiring)) {
++        requestDeparture();
++        return pollDeparture();
++    }
+     if (path == Path::acquiring) {
+         settleChoice(kIOReturnAborted);
+     } else if (requested && session->joining && session->accepted && session->cursor.active) {
+         finish(kIOReturnAborted);
+     } else if (!leave) {
+         return kIOReturnNotReady;
+-    } else if (path == Path::online) {
+-        retirePort();
+     } else if (path == Path::retiring) {
+         wakeTimer->cancelTimeout();
+         attemptRelease();
+     }
+     // JOIN_ABORT cancels the local outstanding WCL request and revokes
+-    // its ticket. REC has no explicit disassociate command. Do not tell
+-    // the system that a physical LEAVE was completed.
++    // its ticket. A pending join has no confirmed profile to revoke.
+     return leave ? kIOReturnUnsupported : kIOReturnSuccess;
+ }

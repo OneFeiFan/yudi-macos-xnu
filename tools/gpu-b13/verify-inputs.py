@@ -45,9 +45,59 @@ def verify_arm_host(folder):
     print(f"arm64 release dependencies: {len(sources)} matched, sha256={digest}")
 
 
+def default_input(data):
+    """Keep exact fallback lines, stripping only opt-in REC input sections."""
+    guard = b"#if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1\n"
+    state, blocks = "default", 0
+    lines = []
+    for line in data.splitlines(keepends=True):
+        if line == guard:
+            if state != "default":
+                raise ValueError("Nested REC input guard")
+            state = "extension"
+            blocks += 1
+        elif state != "default" and line == b"#endif\n":
+            state = "default"
+        elif state == "extension" and line == b"#else\n":
+            state = "fallback"
+        elif state != "default" and line.lstrip().startswith(b"#") and not line.startswith(b"#include "):
+            raise ValueError("Unexpected REC input directive")
+        elif state != "extension":
+            lines.append(line)
+    if state != "default":
+        raise ValueError("Unterminated REC input guard")
+    return b"".join(lines), blocks
+
+
+def check_input_extension(folder, measured, extra):
+    # Never replace B13's measured input with a fresh digest of today's code.
+    # Pin the whole extension separately and also reproduce the original bytes.
+    bridge = "source/graphics/display-bridge/mac-anland-fixed-shared.c"
+    guest = "source/xnulinux/kexts/XnuInput/XnuInput.cpp"
+    expected = {bridge, guest, "source/graphics/display-bridge/bridge-pen.h",
+                "source/graphics/display-bridge/bridge-keyboard.h",
+                "source/xnulinux/kexts/XnuInput/YudiPenWire.h",
+                "source/xnulinux/kexts/XnuInput/YudiPenHID.h",
+                "source/xnulinux/kexts/XnuInput/YudiKeyboardHID.h"}
+    if set(extra) != expected or (set(extra) & measured.keys()) != {bridge}:
+        raise ValueError("Wrong REC input set")
+    # Guest reference is the unextended 6a495b8 XnuInput.cpp.
+    for path, count, digest in (
+        (bridge, 10, measured[bridge]),
+        (guest, 13, "9873059551abd0399f3cf802e4c155123f8e52e9e18f12b787f41ae73ad6a525"),
+    ):
+        original, blocks = default_input((folder / path).read_bytes())
+        if blocks != count or sha256(original).hexdigest() != digest:
+            raise ValueError("Default input source differs from reference: " + path)
+    return {**measured, **extra}
+
+
 def verify_source():
     # The diagnostic patch creates headers which cannot be listed as regular Git files.
     manifest = json.loads((root / "manifests/host-m2v-b13-20261219.json").read_text())
+    addon = json.loads((root / "manifests/rec-inputs.json").read_text())
+    manifest["candidate_input_sha256"] = check_input_extension(
+        root, manifest["candidate_input_sha256"], addon["pen_input_sha256"])
     recipe = json.loads((root / "manifests/source-inputs.json").read_text())
     listed = set().union(*recipe["groups"].values())
     overlay = json.loads((root / "tools/gpu-b13/overlay.json").read_text())

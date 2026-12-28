@@ -13,6 +13,10 @@
 #include <IOKit/hid/IOHIDDevice.h>
 #include <IOKit/hid/IOHIDEventServiceKeys.h>
 #include <IOKit/hidevent/IOHIDEventService.h>
+#if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
+#include "YudiPenHID.h"
+#include "YudiKeyboardHID.h"
+#endif
 #include <kern/thread.h>
 
 extern "C" long linux64_input_read(void *buffer, unsigned long size);
@@ -22,7 +26,11 @@ namespace {
 enum : uint16_t { evSyn = 0, evKey = 1, evRel = 2, evAbs = 3, synReport = 0 };
 enum : uint16_t { absX = 0x00, absY = 0x01, relHWheel = 0x06, relWheel = 0x08, relWheelHiRes = 0x0b, relHWheelHiRes = 0x0c,
                   btnLeft = 0x110, btnRight = 0x111, btnMiddle = 0x112, btnTouch = 0x14a };
+#if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
+enum class Kind : uint8_t { keyboard, tablet, pen };
+#else
 enum class Kind : uint8_t { keyboard, tablet };
+#endif
 constexpr unsigned pollMs = 4;
 constexpr long noInputSource = -19;   // Linux's -ENODEV (linux64_input_read): the host has no input source
 
@@ -91,14 +99,38 @@ public:
   OSString *newManufacturerString() const override { return OSString::withCString("xnulinux"); }
   OSString *newProductString() const override
   {
+#if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
+    if (fKind == Kind::pen) return OSString::withCString("xnulinux Pen");
+#endif
     return OSString::withCString(fKind == Kind::keyboard ? "xnulinux Keyboard" : "xnulinux Tablet");
   }
   OSNumber *newVendorIDNumber() const override { return OSNumber::withNumber(0x1209, 32); }   // pid.codes' open-source vendor ID
+#if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
+  OSNumber *newProductIDNumber() const override
+  {
+    if (fKind == Kind::pen) return OSNumber::withNumber(0x5804, 32);
+    return OSNumber::withNumber(fKind == Kind::keyboard ? 0x5801 : 0x5802, 32);
+  }
+  OSNumber *newLocationIDNumber() const override
+  {
+    if (fKind == Kind::pen) return OSNumber::withNumber(0x58550004, 32);
+    return OSNumber::withNumber(fKind == Kind::keyboard ? 0x58550001 : 0x58550002, 32);
+  }
+  OSNumber *newPrimaryUsagePageNumber() const override
+  {
+    if (fKind == Kind::pen) return OSNumber::withNumber(0x0d, 32);
+    return OSNumber::withNumber(kHIDPage_GenericDesktop, 32);
+  }
+#else
   OSNumber *newProductIDNumber() const override { return OSNumber::withNumber(fKind == Kind::keyboard ? 0x5801 : 0x5802, 32); }
   OSNumber *newLocationIDNumber() const override { return OSNumber::withNumber(fKind == Kind::keyboard ? 0x58550001 : 0x58550002, 32); }
   OSNumber *newPrimaryUsagePageNumber() const override { return OSNumber::withNumber(kHIDPage_GenericDesktop, 32); }
+#endif
   OSNumber *newPrimaryUsageNumber() const override
   {
+#if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
+    if (fKind == Kind::pen) return OSNumber::withNumber(0x02, 32);
+#endif
     return OSNumber::withNumber(fKind == Kind::keyboard ? kHIDUsage_GD_Keyboard : kHIDUsage_GD_Mouse, 32);
   }
 };
@@ -109,6 +141,12 @@ IOReturn XnuHIDDevice::newReportDescriptor(IOMemoryDescriptor **descriptor) cons
 {
   const uint8_t *bytes = fKind == Kind::keyboard ? keyboardDescriptor : tabletDescriptor;
   size_t length = fKind == Kind::keyboard ? sizeof(keyboardDescriptor) : sizeof(tabletDescriptor);
+#if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
+  if (fKind == Kind::pen) {
+    bytes = yudiPenDescriptor;
+    length = sizeof(yudiPenDescriptor);
+  }
+#endif
   *descriptor = IOBufferMemoryDescriptor::withBytes(bytes, length, kIODirectionNone);
   return *descriptor ? kIOReturnSuccess : kIOReturnNoMemory;
 }
@@ -181,6 +219,14 @@ class XnuInput : public IOService {
   OSDeclareDefaultStructors(XnuInput)
 
   XnuHIDDevice *fKeyboard = nullptr, *fTablet = nullptr;
+#if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
+  XnuHIDDevice *fPen = nullptr;
+  YudiPenHID fPenState{};
+  bool fPenPending = false;
+  void penReport();
+  YudiKeyboardHID fKeyboardDelivery{};
+  void keyboardReport(bool reset);
+#endif
   uint8_t fModifiers = 0, fKeys[6] = {}, fLastKeyboard[8] = {};
   XnuScroll *fScroll = nullptr;
   int32_t fScrollX = 0, fScrollY = 0;
@@ -252,6 +298,10 @@ bool XnuInput::start(IOService *provider)
     IOLog("XnuInput: cannot start the HID devices (keyboard %p, tablet %p, scroll %p)\n", fKeyboard, fTablet, fScroll);
     return false;
   }
+#if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
+  fPen = makeDevice(Kind::pen);
+  IOLog("XnuInput: independent pen %s\n", fPen ? "started" : "unavailable");
+#endif
   registerService();
   thread_t thread;
   if (kernel_thread_start(pollThread, this, &thread) != KERN_SUCCESS)
@@ -261,8 +311,42 @@ bool XnuInput::start(IOService *provider)
   return true;
 }
 
+#if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
+void XnuInput::keyboardReport(bool reset)
+{
+  fKeyboardDelivery.report(fModifiers, fKeys, fLastKeyboard, reset, [this](uint8_t *bytes) {
+    auto *r = IOBufferMemoryDescriptor::withBytes(bytes, sizeof(fLastKeyboard), kIODirectionNone);
+    if (!r) return false;
+    bool ok = fKeyboard->handleReport(r) == kIOReturnSuccess;
+    r->release();
+    return ok;
+  });
+}
+
+void XnuInput::penReport()
+{
+  if (!fPen) return;
+  // Keep the latest state pending on transient allocation/report failures.
+  // In particular, don't strand a pressed tip after a failed release.
+  fPenPending = true;
+  if (IOBufferMemoryDescriptor *r = IOBufferMemoryDescriptor::withBytes(
+        fPenState.report, sizeof(fPenState.report), kIODirectionNone)) {
+    fPenPending = fPen->handleReport(r) != kIOReturnSuccess;
+    r->release();
+  }
+}
+#endif
 void XnuInput::event(const Event &e)
 {
+#if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
+  if (fPen && fPenState.feed(e.type, e.code, static_cast<uint32_t>(e.value))) penReport();
+  if (e.type == YUDI_PEN_TYPE) return;
+  if (e.type == evSyn && YudiKeyboardHID::resetRecord(e.code, e.value)) {
+    keyboardReport(true);
+    return;
+  }
+  if (e.type == evKey && e.code < 0x100 && fKeyboardDelivery.pendingRelease) return;
+#endif
   if (e.type == evSyn) {
     if (e.code == synReport)
       report();
@@ -309,6 +393,9 @@ void XnuInput::event(const Event &e)
 // At the end of a frame: a report from each device whose state changed.
 void XnuInput::report()
 {
+#if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
+  keyboardReport(false);
+#else
   uint8_t keyboard[8] = {fModifiers, 0};
   memcpy(keyboard + 2, fKeys, sizeof(fKeys));
   if (memcmp(keyboard, fLastKeyboard, sizeof(keyboard))) {
@@ -318,6 +405,7 @@ void XnuInput::report()
       r->release();
     }
   }
+#endif
   uint16_t x = clamp15(fX), y = clamp15(fY);
   int8_t wheel = clamp8(fWheel), pan = clamp8(fPan);
   fWheel = fPan = 0;
@@ -363,6 +451,14 @@ void XnuInput::pollThread(void *self, wait_result_t)
   for (;;) {
     long bytes = linux64_input_read(input->fEvents, sizeof(input->fEvents));
     if (bytes == noInputSource) {
+#if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
+      if (input->fPenState.release() || input->fPenPending) input->penReport();
+      input->keyboardReport(true);
+      if (input->fKeyboardDelivery.pendingRelease) {
+        IOSleep(pollMs);
+        continue;
+      }
+#endif
       // no input_in: no event will come. The polling ends here; the devices stay, so the system still sees a keyboard
       // (no Keyboard Setup Assistant).
       IOLog("XnuInput: the host has no input source: polling stops\n");
@@ -375,8 +471,18 @@ void XnuInput::pollThread(void *self, wait_result_t)
     failing = bytes < 0;
     for (long i = 0; i + 8 <= bytes; i += 8)
       input->event(input->fEvents[i / 8]);
+#if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
+    // Retry a neutral report on the existing input thread. Never send a
+    // delayed DOWN or wait for another frame before clearing a modifier.
+    if (input->fKeyboardDelivery.pendingRelease) input->keyboardReport(true);
+    if (bytes < static_cast<long>(sizeof(input->fEvents))) {
+      IOSleep(pollMs);
+      if (input->fPenState.idle(pollMs) || input->fPenPending) input->penReport();
+    }
+#else
     if (bytes < static_cast<long>(sizeof(input->fEvents)))
       IOSleep(pollMs);
+#endif
   }
   thread_terminate(current_thread());
 }

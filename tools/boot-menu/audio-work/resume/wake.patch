@@ -1,0 +1,120 @@
+--- a/tools/boot-native/audio-host/arc-sink.h
++++ b/tools/boot-native/audio-host/arc-sink.h
+@@ -44,19 +44,16 @@
+     return ya_parse_address(path,&addr) ? -1 : aw_enable_controls();
+ }
+-
++
++#include "wake.h"
++
+ struct arc_sink {
++    struct ywr_resume wake;
+     struct arc_time time;
+     unsigned request;
+     bool flushing;
+ };
+-
++
+-static inline int arc_resume_pcm(struct ya_pcm *pcm)
+-{
+-    if (ioctl(pcm->fd,SNDRV_PCM_IOCTL_DROP,0) && errno!=ESTRPIPE) return -1;
+-    return ioctl(pcm->fd,SNDRV_PCM_IOCTL_PREPARE,0) || !ya_prepared(pcm->fd) ? -1 : 0;
+-}
+-
+-// -1 = lost sink, 0 = normal dispatch, 1 = discard this turn. Drain only
++// A negative result stops playback, 0 dispatches, 1 discards. Drain only
+ // bounded batches. Closing a socket while muted must still end the worker.
+ static inline int arc_gate(struct arc_sink *gate, struct ya_playback *stream,
+                            struct ya_pcm *pcm, struct pollfd *slot, bool resume)
+@@ -64,11 +61,13 @@
+     if (slot->revents & (POLLHUP|POLLERR|POLLNVAL)) return -1;
+     unsigned request=atomic_load_explicit(&arc_request,memory_order_acquire);
+     if (resume || request!=gate->request) {
++        if (request!=gate->request) gate->wake.attempts=0;
+         gate->request=request;
+         stream->head=stream->queued=0;
+         slot->events=POLLIN;
+         gate->flushing=true;
+-        if (arc_resume_pcm(pcm)) return -1;
++        int rc=ywr_prepare(&gate->wake,pcm->fd,slot->fd);
++        if (rc) return rc;
+     }
+     if (!gate->flushing && !(request&1)) return 0;
+     for (int i=0;i<16;i++) {
+--- a/tools/boot-native/audio-output.h
++++ b/tools/boot-native/audio-output.h
+@@ -65,7 +65,8 @@
+     struct ya_playback stream = {0};
+     bool recovering = false, pending_resume = false;
+     struct arc_rate rate={0};
+-    struct arc_sink gate = {.request=atomic_load(&arc_request)};
++    struct arc_sink gate = {.request=atomic_load(&arc_request),
++                            .wake={.stop=task->stop,.selector=task->selector}};
+     (void)arc_resumed(&gate.time);
+     bool lost=false;
+     if (ya_start(&stream, pf+1, &task->socket, pcm->rate, pcm->period)) return false;
+@@ -78,7 +79,7 @@
+     for (;;) {
+         pf[2].events = stream.queued ? POLLOUT : 0;
+         int timeout = rate.idle == 10 && !stream.queued ? 100 : 20;
+-        int ret = poll(pf, task->selector<0 ? 3 : 4, stream.announced ? timeout : -1);
++        int ret = poll(pf, task->selector<0 ? 3 : 4, pending_resume ? 0 : stream.announced ? timeout : -1);
+         if (ret < 0 && errno == EINTR) continue;
+         if (ret<0 || pf[0].revents || (pf[1].revents&(POLLHUP|POLLNVAL|POLLERR)) ||
+             (pf[2].revents&POLLNVAL)) break;
+@@ -89,16 +90,18 @@
+         }
+         if (pf[2].revents&POLLHUP) { lost=true; break; }
+         bool resume = arc_resumed(&gate.time);
++        if (resume) gate.wake.attempts=0;
++        resume |= pending_resume;
++        pending_resume=false;
+         if (pf[2].revents & POLLERR) {
+             struct snd_pcm_status status = {0};
+             if (!stream.announced) break;
+             if (ioctl(pcm->fd, SNDRV_PCM_IOCTL_STATUS, &status)) {
+-                lost=errno==ENODEV || errno==ENXIO;
+-                break;
++                if (ywr_transient(errno)) status.state=SNDRV_PCM_STATE_SUSPENDED;
++                else { lost=errno==ENODEV || errno==ENXIO; break; }
+             }
+             if (status.state==SNDRV_PCM_STATE_DISCONNECTED) { lost=true; break; }
+             if (status.state == SNDRV_PCM_STATE_SUSPENDED) {
+-                if (pending_resume && !resume) break;
+                 resume=true;
+             }
+             else if (status.state == SNDRV_PCM_STATE_XRUN) {
+@@ -110,10 +113,14 @@
+         }
+         if (stream.announced) {
+             int gate_result=arc_gate(&gate,&stream,pcm,pf+1,resume);
+-            if (gate_result<0) break;
++            if (gate_result<0) {
++                task->reselect=gate_result==-EINPROGRESS;
++                lost=task->reselect || gate_result==-ENODEV ||
++                     (task->selector>=0 && gate_result==-ETIMEDOUT);
++                break;
++            }
+             if (gate_result>0) {
+                 rate=(struct arc_rate){0};
+-                if (resume) pending_resume=true;
+                 recovering=false;
+                 continue;
+             }
+@@ -129,13 +136,12 @@
+                               : arc_quiet(&rate,pcm);
+             if (result==-ENODEV || result==-ENXIO) { lost=true; break; }
+             if (result == -ESTRPIPE) {
+-                if (pending_resume || arc_gate(&gate,&stream,pcm,pf+1,true)<0) break;
+-                rate=(struct arc_rate){0};
++                // Recheck cancellation and device selection before resetting.
+                 pending_resume=true;
+-                recovering=false;
+             } else if (result) break;
+             else if (before>stream.queued) {
+-                pending_resume=false;
++                // PREPARED alone does not prove the device can play.
++                gate.wake.attempts=0;
+                 if (rate.primed<2*pcm->period) rate.primed+=before-stream.queued;
+             } else if (before && recovering) rate=(struct arc_rate){0};
+         }
