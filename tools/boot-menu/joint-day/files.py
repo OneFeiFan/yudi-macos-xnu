@@ -26,6 +26,10 @@ CONTROLLER = '2512ec1f93bb54c538458d12555dd43bb279e4c48e8fb39ace2768cec1e1864e'
 ARCHIVE = '789ef796ead9bf907c0a703c8bc2b89692ecf8520f0ec13e694289d2e5f0b55b'
 PLAIN = '3a983255c40b9c0b89e78c29dd57f2ce32e3e24bdf4fb0243305906cc4c201c7'
 SENDER = '1117531a232ac6afbd85913c9024756ece4357969c2fe4f96e2615ffccb54e5f'
+CONTINUITY_ARCHIVE = '5bae5974115ff0695cf0a16cf5fa63c2147cb55036e363017bd96641ab4185a5'
+CONTINUITY_SENDER = 'ac1390d432f84815d126d01f40dfafe611bab2d20f53754488814823de167d77'
+CONTINUITY_PLAIN = 'f6a30fa2df933b7c7fbf75e162e1c2a0b3381e554fc947c0575ae04ef11f1fe9'
+CONTINUITY_CONTROLLER = 'a7b5ba92a90f65825c6155bf50d9c5a5bb1ae913c5c42fde500a905d0039ae22'
 OLD = 'e979e982187bf4ebb7dc768ee3de40f729b17b286ba503b5ff6e6134fc050621'
 SSL = 'libssl-dev_3.0.13-0ubuntu3.18_arm64.deb'
 DEB = '41afe6daff79a70fc920829f5eff00e8e116c43905c7511d8649138a41c5433b'
@@ -56,7 +60,7 @@ def read_pair(kit):
     return files, onboard
 
 
-def candidate(kit, client, work):
+def candidate(kit, client, work, *, continuity=False):
     """Build in a private source subset. Commit only after both receipt checks."""
     old_files, old_first = read_pair(kit)
     before = old_files['verify'](kit)
@@ -64,6 +68,17 @@ def candidate(kit, client, work):
     api = runpy.run_path(str(MENU/'files/workday/stage.py'))
     expected = api['project']((kit/'rec-files'/ZIP).read_bytes())
     need(sha256(expected).hexdigest() == ARCHIVE, 'review Finder workday projection')
+    sender = api['sender']((kit/FILES/'choose.pl').read_text())
+    archive, script, plain, control = ARCHIVE, SENDER, PLAIN, CONTROLLER
+    if continuity:
+        # Transform only in memory. Never authorize an already modified kit or
+        # put the intermediate package or old controller into the candidate.
+        variant = runpy.run_path(str(MENU/'files/continuity/stage.py'))
+        expected = variant['project'](expected)
+        sender = variant['sender'](sender)
+        archive, script = CONTINUITY_ARCHIVE, CONTINUITY_SENDER
+        plain, control = CONTINUITY_PLAIN, CONTINUITY_CONTROLLER
+        need(sha256(expected).hexdigest()==archive, 'unexpected continuity projection')
     stage = work/'staged'
     shutil.copytree(kit/'rec',stage/'rec')
     for name in ('rec-wlan/route-host.json', 'rec-radio/station/RUN.sha256',
@@ -81,11 +96,11 @@ def candidate(kit, client, work):
         original = MENU/'files'/name
         need(digest(original) == former['inputs'][name], 'unpaired first recipe')
         shutil.copyfile(original,src/name)
-    (src/'choose.pl').write_text(api['sender']((src/'choose.pl').read_text()))
-    need(digest(src/'choose.pl') == SENDER, 'unexpected sending client')
+    (src/'choose.pl').write_text(sender)
+    need(digest(src/'choose.pl') == script, 'unexpected sending client')
     lock = src/'onboard/desktop.lock.json'
     pin = json.loads(lock.read_text())
-    pin.update(archive=ARCHIVE,base=PLAIN)
+    pin.update(archive=archive,base=plain)
     lock.write_text(json.dumps(pin,sort_keys=True,indent=2)+'\n')
     files, onboard = read_pair(stage)
     need(files['finder'](client)==expected, 'pinned desktop program or archive changed')
@@ -120,18 +135,21 @@ def candidate(kit, client, work):
     (dst/ZIP).write_bytes(expected)
     files['RADIO']['save'](dst,'files.json',files['record'](stage,dst))
     proof = onboard['export'](first,stage)
-    need(files['verify'](stage) == dict(before,finder=ARCHIVE), 'changed station or picker')
+    need(files['verify'](stage) == dict(before,finder=archive), 'changed station or picker')
     delta = {k for k,v in former['inputs'].items() if proof['inputs'][k]!=v}
     need(delta=={'choose.pl','sources/archive.h','sources/'+ZIP}, 'changed first controller inputs')
     elf = (stage/'rec-onboard'/FIRST).read_bytes()
-    need(sha256(elf).hexdigest()==CONTROLLER and ARCHIVE.encode() in elf and
-         OLD.encode() not in elf and str(len(expected)).encode() in elf,
+    need(archive.encode() in elf and OLD.encode() not in elf and
+         (not continuity or ARCHIVE.encode() not in elf) and str(len(expected)).encode() in elf,
          'stale controller or archive length')
+    need(sha256(elf).hexdigest()==control, 'different first controller '+sha256(elf).hexdigest())
     return stage
 
 
-def apply(kit: Path, projection: Path, client=None) -> dict[str,bytes]:
+def apply(kit: Path, projection: Path, client=None, *, continuity=False) -> dict[str,bytes]:
     """Patch only disposable copies. The caller owns the switch and image transaction."""
+    need(type(continuity) is bool, 'explicit continuity mode required')
+    expected = CONTINUITY_ARCHIVE if continuity else ARCHIVE
     kit, projection = Path(kit).resolve(strict=True), Path(projection).resolve(strict=True)
     client = Path(client or ROOT/'out/rec-desklife-1228/ui').resolve(strict=True)
     base = ROOT/'out/rec-session-safe-1228/candidate'
@@ -143,12 +161,12 @@ def apply(kit: Path, projection: Path, client=None) -> dict[str,bytes]:
         need(ROOT/'out' in path.parents and base not in path.parents and info.st_nlink==1 and
              path.resolve()==path and digest(path)==value, 'expected private b87 copy: '+path.name)
     with tempfile.TemporaryDirectory(dir=kit.parent) as tmp:
-        stage = candidate(kit,client,Path(tmp))
+        stage = candidate(kit,client,Path(tmp),continuity=continuity)
         for name in INPUTS:
             (kit/name).write_bytes((stage/name).read_bytes())
         archive.write_bytes((stage/'rec-files'/ZIP).read_bytes())
     files,onboard = read_pair(kit)
-    need(files['verify'](kit)['finder']==digest(archive)==ARCHIVE, 'unpaired projection')
+    need(files['verify'](kit)['finder']==digest(archive)==expected, 'unpaired projection')
     result = {PREFIX+ZIP:archive.read_bytes(),PREFIX+FIRST:(kit/'rec-onboard'/FIRST).read_bytes()}
     need(onboard['verify'](kit)['ram']=={k:sha256(v).hexdigest() for k,v in result.items()},
          'first download CPIO mismatch')

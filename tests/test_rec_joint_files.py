@@ -4,7 +4,9 @@
 
 YUDI_JOINT_FILES points to the new installer/ + projection/; YUDI_FILES_BASE to
 the old b87 pair; YUDI_FETCH_CLIENT, YUDI_FIRST_FLOW, YUDI_PICK_BUILD (scratch)
-and QEMU_AARCH64 are ordinary offline FILE-9 fixtures. No real interfaces or disk.
+and QEMU_AARCH64 are ordinary offline FILE-9 fixtures. No real network or disk.
+With YUDI_FILES_CONTINUITY=1 the old pair must instead be the deployed 789ef796.
+YUDI_FILES_PROJECTION can point to the separate double-hotspot source projection.
 """
 import os
 from pathlib import Path
@@ -39,17 +41,30 @@ class JointFiles(unittest.TestCase):
         new = Path(os.environ['YUDI_JOINT_FILES']).resolve(strict=True)
         old = Path(os.environ['YUDI_FILES_BASE']).resolve(strict=True)/'installer'
         kit = new/'installer'
-        gui = new/'projection/gui'
+        mode = os.environ.get('YUDI_FILES_CONTINUITY','0')
+        self.assertIn(mode, ('0','1'))
+        continuity = mode=='1'
+        target = 'CONTINUITY_' if continuity else ''
+        projection = Path(os.environ.get('YUDI_FILES_PROJECTION',new/'projection')).resolve(strict=True)
+        gui = projection/'gui'
         self.ui = Path(os.environ['YUDI_FETCH_CLIENT']).resolve(strict=True)
-        self.expected = JOINT['ARCHIVE']
+        self.expected = JOINT[target+'ARCHIVE']
         files, onboard = JOINT['read_pair'](kit)
         pair = files['verify'](kit)
         self.assertEqual(pair['finder'],self.expected)
         self.assertEqual(files['finder'](self.ui),(kit/'rec-files'/ZIP).read_bytes())
-        self.assertEqual(digest(new/'projection'/JOINT['PREFIX']/ZIP),self.expected)
-        self.assertEqual(digest(kit/'rec-onboard'/FIRST),JOINT['CONTROLLER'])
-        self.assertEqual(digest(old/'rec-files'/ZIP),JOINT['OLD'])
-        self.assertEqual(digest(old/'rec-onboard'/FIRST),JOINT['INPUTS'][Path('rec-onboard')/FIRST])
+        self.assertEqual(digest(projection/JOINT['PREFIX']/ZIP),self.expected)
+        self.assertEqual(digest(kit/'rec-onboard'/FIRST),JOINT[target+'CONTROLLER'])
+        if continuity:
+            self.assertEqual(digest(old/'rec-files'/ZIP),JOINT['ARCHIVE'])
+            self.assertEqual(digest(old/'rec-onboard'/FIRST),JOINT['CONTROLLER'])
+            self.assertEqual(digest(kit/'rec-files/files.json'),
+                             '4de5a5299ac7ee800e08531ea61e77596d2cc07aed402b7a8da125a7203c04ce')
+            self.assertEqual(digest(kit/'rec-onboard/onboard.json'),
+                             'd5adb259985b9a62f197149f2d9082fbb3ae4e3adb09423591cda234feab4160')
+        else:
+            self.assertEqual(digest(old/'rec-files'/ZIP),JOINT['OLD'])
+            self.assertEqual(digest(old/'rec-onboard'/FIRST),JOINT['INPUTS'][Path('rec-onboard')/FIRST])
         page = ET.parse(gui/'theme/portrait_hdpi/pages/reboot.xml')
         self.assertIsNotNone(page.find(".//page[@name='yudi_switch_review']"))
         self.assertEqual([n.text for n in page.findall(".//action[@function='yudiHost']")
@@ -91,13 +106,18 @@ class JointFiles(unittest.TestCase):
               'libslirp',digest(libs/'libslirp.so.0'),flush=True)
         with patch.dict(os.environ,{'YUDI_RADIO_LIBS':str(libs)}):
             delivered = self.fetch()
-            self.assertEqual(digest(delivered),JOINT['SENDER'])
+            self.assertEqual(digest(delivered),JOINT[target+'SENDER'])
             # Keep the actual curl-delivered file. The grant after receipt is independent.
             (work/'client').symlink_to(delivered)
             loader=[os.environ['QEMU_AARCH64'],user/'ld-linux-aarch64.so.1',
                     '--library-path',user,user/onboard['BASE']]
             for case,guest,host in [('stable',0,0), ('middle',7,1), ('ack',8,0)]:
                 SEND['fixture'](work,loader,case,guest,host)
+            if continuity:
+                # Use bytes from the curl download, never a locally projected script.
+                transfer=runpy.run_path(str(HERE/'test_rec_transfer_continuity.py'))
+                for fault in ('lost','short-body'):
+                    transfer['replay'](work,loader,delivered.read_bytes(),fault,9,SEND['T']['DATA'])
             # Force the two old/new mixes into the private simulated ramdisk:
             # even a valid ticket must not hand out an incompatible payload.
             stale = self.session()

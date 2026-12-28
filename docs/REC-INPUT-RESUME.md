@@ -1,5 +1,7 @@
 # 独立模式的输入恢复候选
 
+本页保留单项开发记录。后续进展见[独立桌面 6e4ab088](REC-JOINT-HOME.md)。新版输入程序已随橙狐装机，换笔后的第一划待实测。
+
 **仅通过离线回放和 ARM64 静态链接。** 这是[键盘与触控笔配套](REC-JOINT-INPUT.md)可选的宿主输入实现。默认启动、显示桥、访客驱动和已配对的原件保持不变。
 
 ## 故障与依据
@@ -42,3 +44,25 @@ python3 -B tools/boot-menu/input-resume/build.py out/rec-input-wake/candidate
 按[组合装配](REC-COMBINED.md#装配一个可恢复的组合)准备输入。保留原重链结果，设置新的 `IMAGE` 和 `PREPARED` 路径。重打包命令额外使用 `YUDI_REC_WAKE_INPUT=1`，保持 `YUDI_REC_ACCESSIBILITY=1 YUDI_REC_PEN=1 YUDI_REC_KEYBOARD=1`，不同时启用实验音频。[可选构建](../tools/boot-menu/input-resume/guided.py)核对原快捷键版摘要，只在本轮未封装的暂存目录装入新程序。已生成的镜像及其目录不能就地替换。保留上一版作为成对恢复点。
 
 实际带快捷键的 ARM64 程序摘要以 `574de2f9` 开头。原程序为 `b7d2d732`。离线配套差分确认，只有 `system/bin/yudi-native-display` 与两项配套记录改变。按键、笔、触摸均待真实挂起后验收。电池上报实验未并入此镜像。
+
+## 桌面工作中更换笔设备节点
+
+[独立桌面](REC-JOINT-DAY.md)的 `e7f4e3b6` 配套使用 `7e3a5d7c`。它已有[唤醒首笔保护](REC-INPUT-DAY.md)。这一轮覆盖桌面保持唤醒时的另一种情况。旧节点改名后仍有目录项、未报挂断，原名已经指向另一个输入设备。旧读端只检查链接数，仍可发送旧压力变化。若更换时原笔正落下，显示桥还会定期刷新旧状态。两种笔的离线对照都观察到访客 HID 连续四次刷新仍保持按下。
+
+[可重放补丁](../tools/boot-menu/input-resume/pen-rebind.patch)把已有的同名节点身份检查复用到输入目录变动通知。即使内核未接受 BOOTTIME 时钟，也会记住打开时的节点名。目录变动后先比对旧读端和当前路径的设备号、inode，再决定是否读取积压事件。节点更换后使用原有取消、重新选择和抬笔确认机制，新笔仍落下时须先抬起。没有额外轮询、后台进程或协议。键盘、触摸、桥、访客 HID、显示时序和绘制代码保持原样。
+
+### 离线复现
+
+在主仓根目录运行。需 [首笔构建工具](REC-INPUT-DAY.md)、C++ 编译器和 Anland 本地仓。测试仅读取上游 `c1f3916fc10f1c13b862e0672b7d2ed5c7d7b80d` 的 `anland_tablet.h` 并比对其摘要。缺少 Anland 时用例会跳过，没有 QEMU 时仅跳过 ARM64 回放。生成独立候选不需要模拟器。若无本机验收镜像，可省略 `--reference`，回执将明确标为未核对原件。
+
+```sh
+export ANLAND_REPO="$PWD/out/native-recipe-test/anland.git"
+export QEMU_AARCH64="$PWD/out/fox-install-1227/deps/usr/bin/qemu-aarch64-static"
+python3 -B tests/test_rec_input_resume_rebind.py -v
+python3 -B tools/boot-menu/input-resume/rebind.py out/rec-key-resume-1228/new \
+  --reference out/rec-joint-day-1228/session/image/kit/device/xiaomi/yudi/recovery/root/system/bin/yudi-native-display
+```
+
+- [回放](../tests/test_rec_input_resume_rebind.py)使用可替换的 FIFO、模拟 evdev 能力与时钟、真实目录通知和 Unix DATA，经 [bridge-pen.h](../source/graphics/display-bridge/bridge-pen.h) 到 [YudiPenHID](../source/xnulinux/kexts/XnuInput/YudiPenHID.h)。M80p 和 P81c 分别组合有无事件时钟、换入时落笔或抬笔，共八种。ASan/UBSan 与静态 ARM64 QEMU 均通过。无关通知保持笔触，换代舍弃两条旧事件、只取消一次、首个新点划有按下和抬起，交叠的 Meta 保持按下直到真实释放。
+- 本地证据在 `out/rec-key-resume-1228/{before,after,arm,build}.log` 与 `candidate/rebind.json`。静态 ARM64 程序 SHA-256 为 `481b4b63c1c4420b20109ff7b2bdaec1506e8a801c5d0c675d7f4b54f9255f32`。原有构建输入未变，新加投影器和补丁。未封包或部署，保留原配套。
+- 该故障是可复现的事件序列，尚无实机记录证明 yudi 固件会这样换节点。目录通知不可用、身份检查与实际读取之间再次换代、固件同节点内静默重置均未覆盖。正式接入需重新绑定启动器和输入摘要、装配独立镜像，并确认真实换笔和触控互不干扰。恢复时使用原配套，勿在旧镜像内单换程序。

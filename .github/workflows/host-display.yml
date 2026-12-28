@@ -21,6 +21,10 @@ on:
       - 'tools/boot-native/**'
       - 'tests/test_fox_keyboard*'
       - 'tests/test_fox_pen*'
+      - 'tools/boot-menu/input-resume/**'
+      - 'tools/boot-menu/input-day/**'
+      - 'tools/boot-menu/keyboard-day/**'
+      - 'tests/test_rec_input_resume_rebind*'
 permissions:
   contents: read
 jobs:
@@ -56,6 +60,12 @@ jobs:
           sudo apt-get install -y build-essential git patch cmake meson ninja-build pkg-config python3-mako libdrm-dev libgbm-dev libegl-dev libepoxy-dev libvulkan-dev libpipewire-0.3-dev
       - name: Replay keyboard and stylus input with the pinned Anland decoder
         run: ANLAND_REPO=out/upstream/anland bash tests/test_fox_pen_replay.sh --all-inputs
+      - name: Replay stylus node replacement through the guest HID decoder
+        env:
+          ANLAND_REPO: out/upstream/anland
+        run: |
+          test -d "$ANLAND_REPO/.git"
+          python3 -IB tests/test_rec_input_resume_rebind.py -v Rebind.test_before Rebind.test_after
       - name: Build the renderer, daemon, bridge and producer
         run: bash tools/build-host-display.sh out/upstream/anland out/upstream/virglrenderer out/display
       - name: Build the B13 multi-session host and M2V

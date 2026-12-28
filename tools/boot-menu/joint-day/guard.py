@@ -40,10 +40,14 @@ fi
 """
 
 
-def apply(kit, reclaim=False):
+HOME_INSTALLER = '1a51c5a6b10e052ab06f62ff986bb7eda658d4b2a0dfe6534c0df8ed9e93921e'
+
+
+def apply(kit, reclaim=False, *, home=False):
     path = kit/MENU/'rec-memory.py'
     seal = kit/'SHA256SUMS'
-    require(sha(seal) == INSTALLER and sha(path) == MEMORY, 'unexpected desktop tuner')
+    require(not home or reclaim, 'home requires the full reclaim policy')
+    require(sha(seal) == (HOME_INSTALLER if home else INSTALLER) and sha(path) == MEMORY, 'unexpected desktop tuner')
     files = PKG['inventory'](kit)
     label = path.relative_to(kit).as_posix()
     def manifest():

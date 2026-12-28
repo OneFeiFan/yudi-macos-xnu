@@ -40,14 +40,21 @@ def system(path,menu,dest):
     return checksum,entries
 
 
-def simulate(d, target=TARGET):
+def simulate(d, target=TARGET, history=None, *, previous_pair=None):
+    old, old_image, old_id, expected = OLD, OLD_IMAGE, OLD_ID, P['B']['REC']
+    if previous_pair:
+        old, old_id, expected = previous_pair
+        old_image = old/'image'
+        assert (old/'prepared/candidate.conf').read_bytes()==(
+            ('revision=kit-'+old_id[:16]+'\nlauncher_sha256='+old_id+'\n').encode())
+
     menu = target/'installer'/P['MENU']
     image = target/'image'
     report=json.loads((target/'build.json').read_bytes())
     new=report['launcher']
-    assert new not in (OLD_ID,P['SAFE']['FAILED']) and report['deployed'] is False
+    assert new not in (old_id,P['SAFE']['FAILED']) and report['deployed'] is False
     P['B']['FIT']['check_boot'](BOOT)
-    assert system(OLD_IMAGE,OLD/'installer'/P['MENU'],d/'previous')[0]==P['B']['REC']
+    assert system(old_image,old/'installer'/P['MENU'],d/'previous')[0]==expected
     live,ram=system(image,menu,d/'current')
     assert live==report['recovery'] and report['selector']==ram[P['SEL']]
     assert P['sha'](target/'prepared/select-kit.sh')==report['selector']
@@ -101,8 +108,10 @@ exec /bin/sh "$@"
               '--clearenv','--setenv','PATH','/mock:/usr/bin:/bin',
               '--ro-bind','/usr','/usr','--symlink','usr/bin','/bin','--symlink','usr/lib','/lib',
               '--symlink','usr/lib64','/lib64','--dev','/dev','--dir','/tmp','--bind',data,'/data',
-              '--ro-bind',OLD/'prepared','/old','--ro-bind',target/'prepared','/new',
+              '--ro-bind',old/'prepared','/old','--ro-bind',target/'prepared','/new',
               '--ro-bind',BOOT,'/dev/block/by-name/boot_a']
+        if history:
+            argv+=['--ro-bind',image/'recovery.img','/dev/block/by-name/recovery_a']
         for folder in ['system','twres','sys','proc','mock']:
             root=layer if folder in ('system','twres') else d
             argv+=['--bind' if folder=='sys' else '--ro-bind',root/folder,'/'+folder]
@@ -112,8 +121,10 @@ exec /bin/sh "$@"
         if (p.returncode!=0)!=refuse:
             raise ValueError((cmd[:2],p.returncode,p.stderr[-220:],p.stdout[-180:]))
         return p.stdout+p.stderr
+    if history:
+        put(d/'mock/protect',history['script'])
     call('/old/recovery.sh','stage',prior=True)
-    previous=runtime/'releases'/('kit-'+OLD_ID[:16])
+    previous=runtime/'releases'/('kit-'+old_id[:16])
     disk=(previous/'WORK-DISK').read_text().strip()
     assert re.fullmatch('/data/local/tmp/yudi-kit-[0-9a-f]{20}/work.img',disk)
     put(d/disk[1:],b'cold disk fixture')
@@ -124,10 +135,15 @@ exec /usr/bin/stat "$@"
 ''')
     call('/old/recovery.sh','select',prior=True)
     original=active.read_bytes()
-    assert original==(OLD/'prepared/candidate.conf').read_bytes()
-    print('original selection',OLD_ID[:16],flush=True)
+    assert original==(old/'prepared/candidate.conf').read_bytes()
+    print('original selection',old_id[:16],flush=True)
     assert 'YUDI_REC_TRANSFER_OK' in call('/new/recovery.sh','check')
     call('/new/recovery.sh','stage')
+    if history:
+        history['exercise'](d, call, runtime, target)
+        assert active.read_bytes()==original
+        assert (d/disk[1:]).read_bytes()==b'cold disk fixture' and not (d/(disk[1:]+'.yudi')).exists()
+        return
     switch=('/new/recovery.sh','select')
     call(*switch,prior=True,refuse=True)
     assert active.read_bytes()==original
@@ -137,7 +153,7 @@ exec /usr/bin/stat "$@"
     assert 'YUDI_RECOVERY_CHECKED' in call(CTL,'check')
     call(CTL,'switch-check')
     print('new selection and ordered Wi-Fi preflight',new[:16],flush=True)
-    restore=('/system/bin/yudi-select.sh','restore-reviewed',new,OLD_ID)
+    restore=('/system/bin/yudi-select.sh','restore-reviewed',new,old_id)
     call(*restore,refuse=True)
     assert active.read_bytes()==(target/'prepared/candidate.conf').read_bytes()
     call(*restore,prior=True)

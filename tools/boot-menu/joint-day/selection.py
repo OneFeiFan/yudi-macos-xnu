@@ -3,6 +3,7 @@
 """Pair a private copy of the session-safe installer with the pen and file changes."""
 from hashlib import sha256
 import json
+import difflib
 from pathlib import Path
 import re
 import runpy
@@ -41,17 +42,29 @@ def once(data, old, new):
     return data.replace(old.encode(), new.encode())
 
 
-def verify_launcher(prepared: Path) -> str:
+def verify_launcher(prepared: Path, *, home=False) -> str:
     """Extra collision check alongside rec-local.check_pair, which verifies archive contents."""
     match = re.fullmatch(rb'revision=kit-([0-9a-f]{16})\nlauncher_sha256=([0-9a-f]{64})\n',
                          read(prepared/'candidate.conf'))
     require(match and match[1] == match[2][:16], 'invalid candidate selection')
     require(match[1].decode() not in RESERVED, 'reserved runtime directory')
-    read(prepared/'select-kit.sh', SELECT)
+    expected = SELECT
+    if home:
+        policy = runpy.run_path(str(Path(__file__).parent/'home/menu.py'))
+        expected = policy['SELECTOR']
+        reject = (*policy['DAY']['REJECT'],policy['DAY']['RAM']['LAUNCHER'])
+        require(all(match[1].decode()!=v[:16] for v in reject), 'existing home runtime directory')
+    read(prepared/'select-kit.sh', expected)
     return match[2].decode()
 
 
-def apply(kit: Path, projection: Path) -> dict[str, bytes]:
+def verify_menu(home, policy):
+    require(type(home) is bytes and sha256(home).hexdigest()==policy['RECOVERY'],
+            'unrecognized linked recovery')
+    return policy['RECOVERY']
+
+
+def apply(kit: Path, projection: Path, *, home=None) -> dict[str, bytes]:
     """Call after replacing both ZIPs, before regenerating SHA256SUMS and REC."""
     wifi = kit/'rec/tools/boot-menu/wifi'
     menu = wifi/'queue/init/menu.lock.json'
@@ -64,22 +77,44 @@ def apply(kit: Path, projection: Path) -> dict[str, bytes]:
     original = read(script, session['launcher'])
     read(kit/'select-kit.sh', SELECT)
     read(kit/'rec/tools/installer/select-kit.sh', SELECT)
-    read(kit/'rec-files/Yudi-Exchange.zip', ZIP)
+    archive, panel = ZIP, PEN
+    updates = {}
+    if home is not None:
+        policy = runpy.run_path(str(Path(__file__).parent/'home/menu.py'))
+        hdr, selector = policy['controls']()
+        archive, panel = policy['DAY']['ASSISTANT'], policy['PEN']
+        require(session['selector']==SELECT and session['recovery']==policy['BEFORE'],
+                'wrong original controls')
+        session['recovery'] = verify_menu(home, policy)
+        session['selector'] = policy['SELECTOR']
+        name = policy['UI']['H']
+        old_header = read(projection/name, record['files'][name])
+        require(old_header==policy['DAY']['home_header']().encode(), 'unpaired file picker')
+        delta = ''.join(difflib.unified_diff(old_header.decode().splitlines(True),
+                        hdr.decode().splitlines(True), 'a/'+name, 'b/'+name)).encode()
+        updates[projection/name] = hdr
+        updates[projection/'menu.patch'] = read(projection/'menu.patch', record['files']['menu.patch'])+delta
+        for path in (kit/'select-kit.sh', kit/'rec/tools/installer/select-kit.sh'):
+            updates[path] = selector
+    read(kit/'rec-files/Yudi-Exchange.zip', archive)
     for name, value in record['files'].items():
-        read(projection/name, ZIP if name == ARCHIVE else value)
+        read(projection/name, archive if name == ARCHIVE else value)
+    if home is not None:
+        for name in (policy['UI']['H'], 'menu.patch'):
+            record['files'][name] = sha256(updates[projection/name]).hexdigest()
 
     old = '    switch_require "$bin/yudi-files/Yudi-Exchange.zip" '
-    launcher = once(original, old+base['archive'], old+ZIP+'\n    switch_require "$native" '+PEN)
-    record['checks']['ZIP'] = record['files'][ARCHIVE] = session['archive'] = ZIP
+    launcher = once(original, old+base['archive'], old+archive+'\n    switch_require "$native" '+panel)
+    record['checks']['ZIP'] = record['files'][ARCHIVE] = session['archive'] = archive
     record['files'][LAUNCH] = session['launcher'] = sha256(launcher).hexdigest()
     session['projection'] = sha256(encode(record)).hexdigest()
-    session['input'] = PEN
+    session['input'] = panel
     src = once(src, OLD_MENU, sha256(encode(session)).hexdigest())
     # Keep the historical wake profile paired to its own display and archive.
     src = once(src, "        new='two-open-init-v1'", """        require(ram.get('system/bin/yudi-native-display')==lock['input'] and
                 ram.get(ARCHIVE)==lock['archive'], 'incomplete day pairing (input or file)')""")
 
-    updates = {script: launcher, index: encode(record), menu: encode(session), api: src}
+    updates.update({script: launcher, index: encode(record), menu: encode(session), api: src})
     for path in updates:
         require(path.stat().st_nlink == 1, 'shared output '+path.name)
     prior = {path: read(path) for path in updates}

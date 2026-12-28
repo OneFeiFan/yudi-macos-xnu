@@ -60,6 +60,12 @@ on:
       - 'tests/test_rec_derived.py'
       - 'tests/test_rec_rebuild.py'
       - 'tests/test_rec_joint_*.py'
+      - 'tests/test_rec_ram_profile.py'
+      - 'tests/test_rec_compact*'
+      - 'tests/test_rec_input_resume_rebind*'
+      - 'tests/test_rec_headroom.py'
+      - 'tests/test_rec_transfer_continuity.py'
+      - 'source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local/crates/metal2vulkan-runtime/src/memory.rs'
       - 'tests/test_rec_file_workday.py'
       - 'tests/test_rec_input_day.py'
       - 'tests/test_rec_input_day.c'
@@ -273,6 +279,11 @@ jobs:
           python3 -IB tests/test_rec_joint_selection.py -v
           python3 -IB tests/test_rec_joint_guard.py -v
           python3 -IB tests/test_rec_joint_reclaim.py -v
+          python3 -IB tests/test_rec_joint_rescue.py -v
+          python3 -IB tests/test_rec_joint_home.py -v
+          python3 -IB tests/test_rec_compact.py -v
+          python3 -IB tests/test_rec_ram_profile.py -v
+          python3 -IB tests/test_rec_headroom.py -v
           python3 -IB tests/test_rec_file_workday.py -v
           python3 -IB tests/test_rec_input_day.py -v
           python3 -IB tests/test_rec_restore_safety.py -v

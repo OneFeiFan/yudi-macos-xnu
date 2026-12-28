@@ -1,0 +1,73 @@
+SPDX-License-Identifier: GPL-3.0-or-later
+--- a/tools/boot-native/pen-evdev.h
++++ b/tools/boot-native/pen-evdev.h
+@@ -126,6 +126,19 @@
+     return n==YUDI_PEN_RECORDS && data>=0 ? yp_publish(r,i,data,ev) : 0;
+ }
+ 
++// A replaced node may still have another link and a live evdev reader.
++// Check the name used at selection before reading a notified generation.
++static inline bool yp_same_node(const struct yp_reader *r,const struct pollfd *pf,unsigned i)
++{
++    int dir=open(r->dir,O_DIRECTORY|O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
++    if (dir<0) return false;
++    struct stat old,current;
++    bool same=!fstat(pf[i].fd,&old) && !fstatat(dir,r->slots[i].node,&current,AT_SYMLINK_NOFOLLOW) &&
++              old.st_dev==current.st_dev && old.st_ino==current.st_ino;
++    close(dir);
++    return same;
++}
++
+ static inline int yp_scan(struct yp_reader *r, struct pollfd *pf, int data)
+ {
+     if (pf[0].fd>=0 && pf[1].fd>=0) return 0;
+@@ -135,7 +148,8 @@
+     int rc=0;
+     while ((entry=readdir(d))) {
+         const char *name=entry->d_name;
+-        if (strncmp(name,"event",5) || !name[5] || name[5+strspn(name+5,"0123456789")]) continue;
++        if (strncmp(name,"event",5) || !name[5] || strlen(name)>=sizeof r->slots[0].node ||
++            name[5+strspn(name+5,"0123456789")]) continue;
+         int fd=openat(dirfd(d),name,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
+         if (fd<0) continue;
+         int i=yp_model(fd);
+@@ -144,8 +158,8 @@
+         // In evdev a clock change can flush a nonempty queue. Set it only
+         // when opening a new reader, before collecting its initial snapshot.
+         int clock=CLOCK_BOOTTIME;
+-        s->boot_clock=strlen(name)<sizeof s->node && !ioctl(fd,EVIOCSCLOCKID,&clock);
+-        if (s->boot_clock) strcpy(s->node,name);
++        s->boot_clock=!ioctl(fd,EVIOCSCLOCKID,&clock);
++        strcpy(s->node,name);
+         s->resume_after_us=0;
+         if (yp_snapshot(fd,(unsigned)i,&s->pen)) {
+             close(fd);
+@@ -187,10 +201,9 @@
+     }
+     if (watch->revents&(POLLERR|POLLHUP|POLLNVAL)) yp_close(watch);
+     for (unsigned i=0;i<YP_COUNT;++i) {
+-        struct stat st;
+         if (pf[i].fd<0) continue;
+         bool lost=(pf[i].revents&(POLLERR|POLLHUP|POLLNVAL)) ||
+-                  (scan && !fstat(pf[i].fd,&st) && !st.st_nlink);
++                  (scan && !yp_same_node(r,pf,i));
+         if (!lost && !(pf[i].revents&POLLIN)) continue;
+         struct input_event batch[32];
+         ssize_t bytes=lost ? 0 : read(pf[i].fd,batch,sizeof batch);
+--- a/tools/boot-native/input-resume.h
++++ b/tools/boot-native/input-resume.h
+@@ -83,13 +83,7 @@
+         s->tip || s->canceled_tip || s->shadow || p->phase!=YUDI_PEN_READY ||
+         p->visible || p->dirty || p->wait_for_lift || p->pending.proximity ||
+         p->pending.tip || p->pending.buttons || clock_gettime(CLOCK_MONOTONIC,&now)) return false;
+-    int dir=open(r->dir,O_DIRECTORY|O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+-    if (dir<0) return false;
+-    struct stat old,current;
+-    bool same=!fstat(pf[i].fd,&old) && !fstatat(dir,s->node,&current,AT_SYMLINK_NOFOLLOW) &&
+-              old.st_dev==current.st_dev && old.st_ino==current.st_ino;
+-    close(dir);
+-    if (!same) return false;
++    if (!yp_same_node(r,pf,i)) return false;
+     s->resume_after_us=((int64_t)now.tv_sec*1000000000+now.tv_nsec+previous)/1000;
+     return true;
+ }
