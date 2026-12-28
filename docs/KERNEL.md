@@ -4,6 +4,8 @@
 
 开发中的[分段内存实验](FKI-EXTENTS.md)复用当前 FKI 接口，默认关闭。
 
+12 月 28 日独立启动实机使用 `4a478ef8`，沿用 `958a83d6` 内核并移除旧的 `mem=8G` 和固定预留。[补充分配候选](REC-FIT.md)仅完成离线配对，未包含在 `pre.2` 中。
+
 ## 如何选择内核
 
 先核对 Android 宿主内核，再准备 macOS 系统盘。宿主内核由[独立内核项目](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases)发布。macOS 安装器可以下载匹配的启动镜像，刷写 Android 分区由设备持有人另行完成。
@@ -12,7 +14,7 @@
 
 | 版本 | `Image` | `boot.img` | 验证范围 |
 | --- | --- | --- | --- |
-| 测试平板当前版本 | `958a83d6` | `0b868ade` | [实机桌面和组合压力测试](DEVICE-20261212.md#独立工作盘组合压力测试)通过，记录到三次非致命合成等待超时 |
+| 12 月 12 日实测版 | `958a83d6` | `0b868ade` | [实机桌面和组合压力测试](DEVICE-20261212.md#独立工作盘组合压力测试)通过，记录到三次非致命合成等待超时 |
 | [开发预发布 pre.2](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/releases/tag/yudi-fki-5.10.272-pre.2) | `46dc5ca9` | `57fbe974` | 离线接口和安装器文件校验通过，尚未实机启动 |
 | 旧预发布 `pre.1`（已撤下） | `42a8619c` | `642ea309` | 缺少 `fki_file_sync`，无法加载当前 `xnu.ko` |
 

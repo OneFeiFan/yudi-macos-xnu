@@ -48,6 +48,15 @@ on:
       - 'tests/fki_extents.c'
       - 'tests/test_rec_memory_window.py'
       - 'tests/test_rec_block_census.py'
+      - 'tests/test_rec_fit.py'
+      - 'tests/test_rec_fit_read.py'
+      - 'tests/test_rec_halt_trace.py'
+      - 'tests/test_rec_resize.py'
+      - 'tests/test_rec_resize_pair.py'
+      - 'tests/test_fox_wifi_next.py'
+      - 'tests/rec_fit.c'
+      - 'tests/test_rec_halt_trace.c'
+      - 'tests/test_fox_wifi_next.inc'
       - 'tests/test_rec_fault_release.py'
       - 'tests/test_rec_layout.py'
       - 'tests/test_rec_layout_exact.py'
@@ -225,6 +234,12 @@ jobs:
           python3 -IB tests/test_rec_fki_tail.py -v
           python3 -IB tests/test_rec_memory_window.py -v
           python3 -IB tests/test_rec_block_census.py -v
+          python3 -IB tests/test_rec_fit.py -v
+          python3 -IB tests/test_rec_fit_read.py -v
+          python3 -IB tests/test_rec_halt_trace.py -v
+          python3 -IB tests/test_rec_resize.py -v
+          python3 -IB tests/test_rec_resize_pair.py -v
+          python3 -IB tests/test_fox_wifi_next.py -v
           python3 -IB tests/test_rec_fault_release.py -v
           python3 -IB tests/test_rec_layout.py -v
           python3 -IB tests/test_rec_layout_exact.py -v

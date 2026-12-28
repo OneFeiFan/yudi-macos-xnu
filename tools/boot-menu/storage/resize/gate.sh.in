@@ -1,0 +1,46 @@
+# Explicit, non-default REC transition. The ordinary installation selector
+# continues to require identical WORK-DISK contents on both releases.
+test "$rec" = 1
+test -f "$active" && test ! -L "$active" || exit 1
+test "$(stat -c '%u:%g:%a:%h' "$active")" = 0:0:600:1
+previous_rev=kit-$(printf '%.16s' "$reviewed")
+if [ "$mode" = select ]; then
+    printf 'revision=%s\nlauncher_sha256=%s\n' "$previous_rev" "$reviewed" | cmp -s - "$active"
+else
+    test -f "$slot/before.conf" && test ! -L "$slot/before.conf" || exit 1
+    test ! -e "$slot/no-default" && test ! -L "$slot/no-default" || exit 1
+fi
+
+check_copy() {
+    volume=$1
+    folder=${volume%/*}
+    test "$(readlink -f "$folder")" = "$folder"
+    test "$(stat -c '%u:%g:%a' "$folder")" = 0:0:700
+    test -f "$volume" && test "$(readlink -f "$volume")" = "$volume" || exit 1
+    test "$(stat -c '%u:%g:%a:%h' "$volume")" = 0:0:600:1
+    test "$(stat -c '%i:%s' "$volume")" = "$2:$3"
+    test "$(readlink -f "$volume.yudi")" = "$volume.yudi"
+    test "$(stat -c '%u:%g:%a' "$volume.yudi")" = 0:0:700
+    state_key=$volume.yudi/keystore.bin
+    test -f "$state_key" && test ! -L "$state_key" || exit 1
+    test "$(stat -c '%u:%g:%a:%h' "$state_key")" = 0:0:600:1
+    test "$(stat -c '%s' "$state_key")" = 1048576
+    calculated=$(sha256sum "$volume") || exit 1
+    test "${calculated%% *}" = "$4"
+    test "$(stat -c '%h:%i:%s' "$volume")" = "1:$2:$3"
+}
+check_disks() {
+    test "$prior" = "$r/releases/$previous_rev"
+    printf '%s\n' @OLD_DISK@ | cmp -s - "$prior/WORK-DISK"
+    printf '%s\n' @NEW_DISK@ | cmp -s - "$release/WORK-DISK"
+    check_copy @OLD_DISK@ @OLD_INODE@ @OLD_LENGTH@ @OLD_CHECKSUM@
+    if [ "$mode" = select ]; then
+        before_key=$state_key
+        check_recovery "$prior"
+        check_copy @NEW_DISK@ @NEW_INODE@ @NEW_LENGTH@ @NEW_CHECKSUM@
+        cmp -s "$before_key" "$state_key"
+    fi
+    # Restoring checks the destination only. The failed copy may be gone or
+    # modified by APFS. It is never merged, overwritten or deleted here.
+    test ! -d /sys/module/xnu
+}

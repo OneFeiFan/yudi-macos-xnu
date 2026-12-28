@@ -78,14 +78,17 @@ def extents(row, trace):
     return stamp, t
 
 
-def analyze(launch, kernel, profile, session=None):
+def analyze(launch, kernel, profile, session=None, *, read_fill=None):
     log, probe = END['split_session'](launch, kernel, session)
     require('YUDI_FKI_TAIL' not in launch + log, 'legacy tail in extent session')
     start, trace = END['read_end'](log)
     rows = [s for s in log.splitlines() if 'YUDI_FKI_EXTENTS' in s]
     copied = [s for s in launch.splitlines() if 'YUDI_FKI_EXTENTS' in s]
     require(not copied or copied == rows, 'mixed EXTENTS1 copies')
-    if trace['rc'] or not trace['bins'][64]['oom']:
+    can_fill = not trace['rc'] and trace['bins'][64]['oom']
+    if read_fill is None or not can_fill:
+        require('YUDI_FKI_FI' not in launch+log, 'unexpected range allocator, check paired reader')
+    if not can_fill:
         require(not rows, 'unexpected EXTENTS1')
         result = END['analyze'](launch, kernel, profile, session)
         result['extents'] = None
@@ -99,7 +102,9 @@ def analyze(launch, kernel, profile, session=None):
             trace['min_free_kib'] <= int(REC['one'](r'^FKI_BUDGET total_kb=(\d+) ', probe)),
             'kit, target or guard mismatch')
     END['check_counts'](trace, boot)
-    stamp, t = extents(rows[0], trace)
+    stamp, original = extents(rows[0], trace)
+    fill = read_fill(log,launch,rows[0],original,trace) if read_fill else None
+    t = fill or original
     records = [END['FKI'].fullmatch(s) for s in log.splitlines() if 'xnu: FKI ' in s]
     require(all(records) and [m[2] for m in records] == ['runs','owned','span'],
             'missing or mixed FKI readback')
@@ -112,14 +117,18 @@ def analyze(launch, kernel, profile, session=None):
     guest = [m for line in log.splitlines() if (m := END['GUEST'].fullmatch(line))]
     positions = [log.index('YUDI_FKI_END1'), log.index(rows[0])] + [log.index(m[0]) for m in records+guest]
     times = [start, stamp] + [m[1] for m in records+guest]
+    if fill:
+        times.insert(2, fill['receipt_time'])
     interval = log[positions[0]:positions[-1]]
     require('fki: xnu: guest halted' not in interval and 'fki: xnu: image size ' not in interval
             and positions == sorted(positions) and times == sorted(times, key=float),
             'out of order or mixed guest')
-    result = dict(status='guest_unconfirmed', trace=trace, extents=t,
+    result = dict(status='guest_unconfirmed', trace=trace, extents=original,
                   bootstrap_bytes=boot, requested_cpus=cpus, owned_mib=owned//M, span_mib=span//M,
                   goal_minus_owned_mib=trace['goal_mib']-owned//M, guest_mib=None,
                   verified_gain_mib=None)
+    if fill:
+        result["fill"] = fill
     if guest:
         require(len(guest) == 2, 'partial or duplicated guest receipts')
         account['owned_mib'] = owned//M
@@ -128,7 +137,7 @@ def analyze(launch, kernel, profile, session=None):
     return result
 
 
-def main():
+def main(*, read_fill=None):
     cli = argparse.ArgumentParser(description=__doc__)
     for name in ('boot','kernel','kit'):
         cli.add_argument(name, type=Path)
@@ -141,7 +150,7 @@ def main():
             tag = name.removesuffix('.boot.log')
             require(args.session in (None, tag), 'session conflicts with filename')
         result = analyze(args.boot.read_text(), args.kernel.read_text(errors='replace'),
-                         REC['boot_profile'](args.kit), tag)
+                         REC['boot_profile'](args.kit), tag, read_fill=read_fill)
         print(json.dumps(result, indent=2))
         return int(result['status'] != 'paired')
     except (OSError, ValueError, struct.error, tarfile.TarError) as error:
