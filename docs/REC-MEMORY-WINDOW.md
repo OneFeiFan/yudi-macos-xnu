@@ -1,21 +1,24 @@
 # 橙狐启动前后的内存去向
 
-实机 16 GB，A 槽 `boot` 摘要 `4a478ef8`。无 `mem=8G`，固定预留与映射计数为零。Linux 读出 `MemTotal=15881200 KiB`，桌面确认 8 个 CPU 都在运行。最近两次分配以 8960 MiB 为目标，实际均交给 macOS 7936 MiB。当前差额为 1024 MiB。剩余物理内存还要供 Linux、驱动、显示和共享缓冲使用。8 GB、12 GB 机型未实测。
+实机 16 GB，A 槽 `boot` 摘要 `4a478ef8`。无 `mem=8G`，固定预留与映射计数为零。Linux 读出 `MemTotal=15881200 KiB`，桌面确认 8 个 CPU 都在运行。前两次目标 8960 MiB，均交给 macOS 7936 MiB。[最近一次](REC-EXTENTS.md#实机结果)目标 10496 MiB，实收 7616 MiB，差额 2880 MiB。剩余物理内存还要供 Linux、驱动、显示和共享缓冲使用。8 GB、12 GB 机型未实测。
 
 ## 两条分配路径
 
 - 本机设备树的 14 个可复用区域合计 1096 MiB，和 `CmaTotal=1122304 KiB` 一致。只有 `linux,cma` 标记为默认，容量 32 MiB。显示、音频等专用区域各有归属，不能把全局 `CmaFree` 当作一个连续、全供访客使用的区域。
 - 配套 Linux 5.10.272 的 `drivers/fki/fki_main.c` 中，`fki_contig_alloc` 只在请求至少 64 MiB 时尝试 `dma_contiguous_default_area`。32 MiB 的默认池没有任何单次请求能满足这个入口。该判断只适用于这组启动配置。
 - 此后仍走 `alloc_contig_pages`。较小的申请直接走这条路径。`mm/page_alloc.c` 的 `pfn_range_valid_contig` 排除离线、跨区、保留、有引用及 Huge 页。总空闲量、可回收量、伙伴系统的高阶块之和都不能直接换算成一次可以分配的容量。未确定具体阻断页的所有者。
-- 同一 Linux 启动内三次启动访客，沿用[实机分配记录](REC-ALLOC-READBACK.md)。每次都有 launch、wifi、host、budget、prepared、owned 六个样本。表中均为 KiB。
+- 同一 Linux 启动内四次启动访客，前三次见[实机分配记录](REC-ALLOC-READBACK.md)，最后一次见[分组小块](REC-EXTENTS.md#实机结果)。每次都有 launch、wifi、host、budget、prepared、owned 六个样本。表中均为 KiB。
 
 | 运行包 | launch 空闲 | prepared 空闲 | launch 至 prepared 的其他可回收量 | prepared 的 CmaFree |
 | --- | ---: | ---: | ---: | ---: |
 | 648afaff | 12409216 | 12607268 | 1328920 → 1328920 | 456300 |
 | 4f7b4bfc | 11512464 | 11708556 | 1962184 → 1962184 | 312284 |
 | fd25f84d | 11503072 | 11699536 | 1919320 → 1919320 | 669028 |
+| 1b570cd7 | 13075436 | 13268452 | 685960 → 685960 | 665048 |
 
-`fs/proc/meminfo.c` 中 `KReclaimable - SReclaimable` 对应 `NR_KERNEL_MISC_RECLAIMABLE`。三次都在启动无线和宿主图形进程前已有这笔计数，经过它们时无净增量。还不能推断全由某个驱动占用，也不能保证立即回收。不要把它、CMA 或页缓存重复加到空闲量上。
+`fs/proc/meminfo.c` 中 `KReclaimable - SReclaimable` 对应 `NR_KERNEL_MISC_RECLAIMABLE`。四次都在启动无线和宿主图形进程前已有这笔计数，经过它们时无净增量。还不能推断全由某个驱动占用，也不能保证立即回收。不要把它、CMA 或页缓存重复加到空闲量上。
+
+相对上次，最后一次 prepared 空闲增加 1568916 KiB，其他可回收量减少 1233360 KiB，访客主分配却少拿了 320 MiB。期间有异常退出、保全故障盘和定向释放文件缓存。不能视为仅改一项变量的性能对照。
 
 ## 配套
 
@@ -46,8 +49,8 @@ prepare "$D" "$D/image" "$P/projection"
 
 | 用途 | recovery | 运行包 | 实机状态 |
 | --- | --- | --- | --- |
-| 当前桌面，8 MiB 下限 | 917d5ad6 | fd25f84d | 已启动 |
-| 仅换运行包，2 MiB 下限 | 917d5ad6 | 1b570cd7 | 离线配对 |
+| 前一版，8 MiB 下限 | 917d5ad6 | fd25f84d | 已启动 |
+| 仅换运行包，2 MiB 下限 | 917d5ad6 | 1b570cd7 | 桌面，实收 7616 MiB |
 | 含首取空间助手及早期记录 | eb453087 | f9fa9ed3 | 离线配对 |
 
 新采样采用现有 init 的 `copy`。解包核对 4422 条 newc 记录，相对空间助手的 `670b545b` 仅改 `system/etc/init/hw/init.rc`。通过 `host_init_verifier`，新 CPIO 摘要 `7a7be425`。镜像及运行包核对 18 个 ramdisk 条目和 80 个运行文件。尚未证明实机三个触发点都能读到数据。使用这套镜像前保留旧镜像与它的配套包，若启动或解密异常须成对恢复。日常不启用采样。

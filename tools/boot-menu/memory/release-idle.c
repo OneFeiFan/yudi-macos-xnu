@@ -38,10 +38,23 @@ static bool absent(const char *path) {
 }
 
 static bool safe_name(const char *path) {
+#ifdef YUDI_REC_INCIDENT
+    /* Separate operator binary for the verified, inactive fault copy only.
+     * Never broaden the regular work-image path accepted by release-idle. */
+    const char base[] = "/data/local/tmp/.fki-extents-";
+    if (strncmp(path, base, sizeof(base)-1)) return false;
+    const char *tag = path + sizeof(base)-1;
+    if (strspn(tag, "0123456789abcdef") != 8 || tag[8] != '-' ||
+        strspn(tag+9, "0123456789") != 4 || strncmp(tag+13, "/incident-", 10)) return false;
+    const char *owner = tag+23;
+    size_t n = strspn(owner, "0123456789");
+    return n > 0 && n <= 10 && owner[0] != '0' && !strcmp(owner+n, "/work.img");
+#else
     const char prefix[] = "/data/local/tmp/yudi-kit-";
     if (strncmp(path, prefix, sizeof(prefix)-1)) return false;
     const char *key = path + sizeof(prefix)-1;
     return strspn(key, "0123456789abcdef") == 20 && !strcmp(key+20, "/work.img");
+#endif
 }
 
 int main(int argc, char **argv) {

@@ -1,6 +1,6 @@
 # 独立模式时间检查
 
-适用于 OrangeFox 已交接桌面的 yudi。检查脚本只读，无需联网，不校时，不修改启动流程。**本轮只有源码、配套内核和历史日志核对及合成回放，尚无实机错时证据。**
+适用于 OrangeFox 已交接桌面的 yudi。检查脚本只读，无需联网，不校时，不修改启动流程。实机运行包 `1b570cd7` 的一组有效窗口为 290 ms，三次 Unix 秒值相同。访客使用 +0000，宿主使用 +0800。相对偏差在 ±1 秒内，缺少独立 UTC 参考。保留用户时区设置。
 
 ## 为什么要单独看 UTC
 
@@ -54,3 +54,15 @@ python3 -B tests/test_fox_clock.py -v
 ```
 
 七组用例用合成的 `date`、系统名、进程和 REC 回执驱动采样脚本，另覆盖八小时正常间隔、同源错误、访客停走、宿主跳时、时间倒退、跨会话及乱序。全部用例无需设备和网络。
+
+## 从独立桌面一次采集
+
+仅在已授权的独立桌面上使用。把本仓 `clock-sample.sh` 放在 REC 私有暂存目录，用本地文件计算 `SHA`，确认同一回执和工作盘。以下 `REMOTE_SAMPLE` 为设备端脚本的绝对路径，`TAG` 为未用过的 1 到 20 位字母数字串。不要同时操作串行控制台。
+
+```sh
+adb -s "$SERIAL" shell -T sh -s -- "$REMOTE_SAMPLE" "$SHA" "$TAG" \
+  < tools/boot-menu/clock-pair.sh > samples.txt
+python3 -IB tools/boot-menu/clock-check.py samples.txt
+```
+
+[配对脚本](../tools/boot-menu/clock-pair.sh)只发一条访客读时命令，取两次宿主时间之间的唯一回应。首次等待文件日志的 5.04 秒样本已拒绝。改读内核环后得到有效样本，无参考时返回 3（`relative-only`）。未验证睡眠唤醒、外部校时或联网。

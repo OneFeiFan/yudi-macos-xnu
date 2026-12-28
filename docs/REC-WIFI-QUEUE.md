@@ -168,3 +168,46 @@ nice -n 15 python3 -B tests/test_fox_wifi_queue_on_pair.py "$prior/installer" \
 | `overlay/projection/switch.json` | `a2628fd7ad7a8e515d96e2e02e4276923223f29eb91922d2d7358d5f16bcc47d` |
 
 `overlay.py` 只对已锁定的这组安装器输入生成可选增量。集成时在副本叠加 `overlay/updates/` 下的五个文件，更新 `power-wake/pair.py` 与 `wifi/switch/menu/release.py`，补入 `wifi/queue/assoc/` 下的 `check.py`、`on.lock.json`、`menu.lock.json`。前三套菜单配置、站点、桌面助手及交换包不变。新菜单 `two-open-on-v1` 需要新启动脚本，仍须重新封包、生成清单、重打带相应脚本的 recovery 并做成套校验。不要直接替换现役 KC。现阶段未部署，也未证实原生菜单能启动、搜索或联网。
+
+## 真实配套启动包
+
+上一节的五文件投影只负责选择，首轮生成的实际运行包 `8fff8c66` 仍遗漏了原生模式。安装器的 `device-launch/bind-candidate.py` 原先只接受 `desktop-family-v1` 并为它追加 `rec_wifi_native=1`。新回执 `desktop-on-v1` 能通过无线校验，却会走普通网络路径。
+
+[原生模式投影](../tools/boot-menu/wifi/queue/assoc/native.py)只修改新安装器副本的两个入口。绑定时要求指定 KC、配套桌面锁、启用无线的标志和回执全部一致。准备完成后，`rec-local.py --check-pair` 直接检查归档中 `boot-probe.sh` 的实际参数，漏参或重复都拒绝。老版回执仍按原有路径处理。开启原生模式仅选择驱动，不代替橙狐授权或桌面确认。
+
+[增量生成器](../tools/boot-menu/wifi/queue/assoc/kit.py)从 `917d5ad6` 镜像提取 LZ4，原位替换 CPIO 中唯一完整匹配的 `system/bin/yudi-recovery.sh`，只改其中等长的 KC 摘要。沿用固定版本的 `storage/first/image.sh`、OrangeFox 打包工具和公开实验测试键，核对原件和新件的 AVB 签名、分区配置及实际解包内容。没有改动启动内核、设备槽位、界面或首取包，未合入后续存储和内存试验件。
+
+### 本地复现
+
+在主仓根使用上节 `out/rec-wifi-assoc/{guest,overlay}`。首次重建还需 `out/rec-fki-end-1228/candidate/{installer,prepared}`、`out/rec-airfix-1228/native/image`、`../yudi-orangefox/orangefox_16` 的只读工具与公开测试键、`out/fox-image-1227/candidate/objects` 的已编工具。运行包使用同一台测试机已核对的 `private/independent-1227` 安装记录、`out/rec-join-1228/local-set` 私有输入与上节的 WLAN、电源、桌面产物。没有自己的配套安装状态时不要借用别人的运行包。本地状态、归档、固件和镜像不得上传。
+
+[一键入口](../tools/boot-menu/wifi/queue/assoc/package.sh)复现分段执行的命令。参数为一个未占用的新名字，输出在 `out/rec-wifi-on-kit/名字/`。已有本轮逐字节锁定的 `f9120ebd` 镜像时，可以用第二条命令省去重新压缩，二选一即可。
+
+```bash
+a=tools/boot-menu/wifi/queue/assoc
+bash "$a/package.sh" fresh
+# 或复用已核验的同一镜像
+bash "$a/package.sh" reuse out/rec-wifi-on-kit/final/image
+```
+
+[实物验收脚本](../tests/test_fox_wifi_assoc_kit.py)调用实际 `check_pair`，并与同台机器旧包的加载参数、文件表和回执逐项对比。它不解出或执行归档内容。既有的漏参反例在本机单独标为 `negative/REJECTED.txt`，仅用于负例，禁止部署。
+
+```bash
+o=out/rec-wifi-on-kit
+TMPDIR="$PWD/$o" nice -n 15 python3 -IB tests/test_fox_wifi_assoc_kit.py \
+  "$o/final" --missing-native "$o/negative/prepared"
+```
+
+### 本轮结果
+
+唯一用于后续评估的目录为 `out/rec-wifi-on-kit/final/`。本机启动包标识与设备配置绑定，以下摘要用于这次离线交接。
+
+| 实物 | SHA-256 |
+| --- | --- |
+| `image/recovery.img` | `f9120ebd69c263bb6a7513c31e48bf0b78dc6868477bab2d3b60a08cd6db2473` |
+| `installer/SHA256SUMS` | `c6ffeb47abc18b8336612612d35b85b6922d37b1a64d909adbb0f7afa81eb802` |
+| `prepared/kit-45359a8bc7cd9d8f.tar.gz` | `c1c6cfa3ac9fecf7f379e99f99f9e67c75d4c7efd713304162ba9f8c49bec681` |
+
+- `build.log` 为初次 AVB 构建和回读记录，`final.log` 记录复用同一镜像并生成最终安装器。`kit-final.log`、`pair.json` 为最终运行包和实物检查。上面的一键入口已做 shell 语法检查，实际生成与验收分段执行。
+- 实际拉起脚本含一次 `rec_wifi_native=1`，对旧 `fd25f84d` 的 `boot-probe.sh` 比较只变更 KC 摘要。80 项安装文件中 76 项不变，变化为 `firmware/kc.bin`、`boot-probe.sh`、`REC-INPUT.json`、`REC-INPUT.sha256`。仍为 8 核、原 `xnu.ko`、原 WPA 站点、桌面确认器和首取 ZIP。回读 18 项 ramdisk 只有拉起脚本不同。
+- 旧镜像配新包、新镜像配旧包、缺少原生模式的首轮实包均被实际校验器拒绝。未刷写、未启动，也没有连接热点。后续要确认实际加载标识、控制器和站点注册、原生扫描回报及用户主动确认后的联网和离网。不能以参数存在代替这些结果。

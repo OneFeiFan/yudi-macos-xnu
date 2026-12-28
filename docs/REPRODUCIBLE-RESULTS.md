@@ -26,11 +26,13 @@
 
 **配套候选**　[原生无线队列与报告器](REC-WIFI-QUEUE.md)已离线联编，控制器注册和联网未验。[首取低空间助手](REC-STORAGE-FIRST.md)已离线验证八件包。[访客余量](REC-GUEST-SPACE.md)单独核对。这两项都未加入实机包或八核包。
 
-**独立模式**　16 GB 设备已用[动态内存](REC-MEMORY.md)和[四核调度](REC-CPU.md)从橙狐启动到桌面，本次实收 7936 MiB。[八核与定向回收](REC-CAPACITY.md)已实机启动，8 核均有执行进展，内存实收不变。[分配终止诊断和小块补充](REC-ALLOC-READBACK.md#实机对照)均已实机启动。连续分配不足，小块新增 0 MiB，保留原容量。[中文环境](REC-LOCALE.md)、[键盘](REC-KEYBOARD.md)、[手写笔](REC-STYLUS.md)与[不依赖 ADB 的启动记录](REC-OFFLINE-RECOVERY.md)可按各自说明复现离线检查，实际使用待验。[会议音视频](REC-CONFERENCING.md)完成了合成 PCM 接收、上游写入回调和模拟 USB 播放，真实声音和相机仍待打通。
+**独立模式**　16 GB 设备已用[动态内存](REC-MEMORY.md)和[四核调度](REC-CPU.md)从橙狐启动到桌面，当时实收 7936 MiB。[八核与定向回收](REC-CAPACITY.md)已实机启动，8 核均有执行进展，内存实收不变。[分配终止诊断和小块补充](REC-ALLOC-READBACK.md#实机对照)均已实机启动。连续分配不足，小块新增 0 MiB，保留原容量。[中文环境](REC-LOCALE.md)、[键盘](REC-KEYBOARD.md)、[手写笔](REC-STYLUS.md)与[不依赖 ADB 的启动记录](REC-OFFLINE-RECOVERY.md)可按各自说明复现离线检查，实际使用待验。[会议音视频](REC-CONFERENCING.md)完成了合成 PCM 接收、上游写入回调和模拟 USB 播放，真实声音和相机仍待打通。
 
-**独立启动候选**　[橙狐早期采样](REC-MEMORY-WINDOW.md)区分默认 CMA 和设备专用池。[分组小块分配](REC-EXTENTS.md)已编出模块，两套搭配已离线配对。当前实机仍为 `fd25f84d`。[已开启无线的响应](REC-WIFI-QUEUE.md)单独联编，未装入这两套包。
+**独立启动候选**　[橙狐早期采样](REC-MEMORY-WINDOW.md)区分默认 CMA 和设备专用池。[分组小块分配](REC-EXTENTS.md#实机结果)已用 `1b570cd7` 进入八核桌面，实收 7616 MiB，小块补充 0 MiB。[布局](REC-LAYOUT.md)与[保留首段](REC-ANCHOR.md)仍在离线实验。[原生无线](REC-WIFI-QUEUE.md)单独配对，未装到实机。
 
-**离线办公与恢复**　[简体中文优先](REC-LOCALE.md)支持把已有简体选项移到首位和安全撤销。[时钟采样](REC-CLOCK.md)区分时区差异、唤醒停走和同源偏差。缺少独立时间参考时只能判断相对偏差。目前没有实机错时结论。手动运行 Build public components 还会用固定上游提交单独回放音频写入，常规安装不启用音频。
+**离线办公与恢复**　[简体中文优先](REC-LOCALE.md)支持把已有简体选项移到首位和安全撤销。[时钟采样](REC-CLOCK.md)区分时区差异、唤醒停走和同源偏差。缺少独立时间参考时只能判断相对偏差。实机访客与宿主时间戳吻合，时区相差八小时。手动运行 Build public components 还会用固定上游提交单独回放音频写入，常规安装不启用音频。
+
+**2026 年 12 月 28 日 · 退出与恢复**　旧运行包关机时触发[访客崩溃](REC-HALT.md)，已保留失败记录，[释放残留宿主资源](REC-HOST-RELEASE.md)后返回橙狐。关机修复未通过实机验证。桌面 Data 卷仅余约 2.50 GiB，[跨卷剩余空间提示](REC-STORAGE-SPACE.md)为离线候选。
 
 **2026 年 12 月 28 日 · 离线恢复**　[查看记录与恢复上一启动项](REC-OFFLINE-RECOVERY.md)和[低电量、空间与写入保护](REC-STORAGE.md)已进入增量构建的橙狐。独立装配与源码装配的归档内容一致。菜单、真实断电和远端构建待验。另有两套独立实验，分别验证[无线收发权交接](REC-WIFI-LIFECYCLE.md)和[音频共享页及访客驱动链接](REC-CONFERENCING.md)。两者均未进入默认包，不能据此认定原生 Wi-Fi 菜单或扬声器可用。
 

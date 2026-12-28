@@ -47,6 +47,11 @@ on:
       - 'tests/test_fki_extents.py'
       - 'tests/fki_extents.c'
       - 'tests/test_rec_memory_window.py'
+      - 'tests/test_rec_block_census.py'
+      - 'tests/test_rec_fault_release.py'
+      - 'tests/test_rec_layout.py'
+      - 'tests/test_rec_layout_exact.py'
+      - 'tests/test_rec_anchor.py'
       - 'tests/test_fox_wifi_queue_on.cpp'
       - 'tests/test_rec_storage_first_pair.py'
       - 'tests/test_fox_wifi_queue_logger.cpp'
@@ -219,6 +224,11 @@ jobs:
           python3 -IB tests/test_rec_fki_end.py -v
           python3 -IB tests/test_rec_fki_tail.py -v
           python3 -IB tests/test_rec_memory_window.py -v
+          python3 -IB tests/test_rec_block_census.py -v
+          python3 -IB tests/test_rec_fault_release.py -v
+          python3 -IB tests/test_rec_layout.py -v
+          python3 -IB tests/test_rec_layout_exact.py -v
+          python3 -IB tests/test_rec_anchor.py -v
           python3 -IB tests/test_rec_extents.py -v
           python3 -IB tests/test_rec_extents_read.py -v
           c++ -std=c++17 -O1 -Wall -Wextra -Werror -Itools/boot-menu/wifi \

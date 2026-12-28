@@ -1,0 +1,25 @@
+From: yudi hosted XNU
+Subject: [PATCH] linux64: recheck ASTs after handlers before returning to EL0
+
+The first pass still propagates thread ASTs. ast_taken_user() can block,
+change processors and return with virtual interrupts enabled. Match
+locore's check_user_asts loop before accounting or restoring user state.
+A thread hold can set AST_APC before its IPI has propagated to this CPU.
+
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -3781,7 +3781,13 @@
+ 	static int reported;
+ 
+ 	(void)ml_set_interrupts_enabled(FALSE);
+-	ast_taken_user();
++	do {
++		ast_taken_user();
++		/* Like check_user_asts, resample the current CPU after migration.
++		 * A remote thread_hold may still be waiting for its IPI. */
++		(void)ml_set_interrupts_enabled(FALSE);
++	} while (__improbable(*ast_pending() != AST_NONE ||
++	    thread_ast_peek(thread, AST_APC)));
+ 	if (linux64_svc_thread == thread && linux64_tracing()) {	/* what the system call returned (C set: x0 is errno) */
+ 		linux64_svc_thread = NULL;
+ 		extern int proc_selfpid(void);
