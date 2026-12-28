@@ -1,10 +1,10 @@
 # 独立启动时补充分配内存
 
-**离线工程候选，尚未刷机。** 本页适用于 REC 独立启动。常规安装见[内核说明](KERNEL.md)。保留原来的 8 核绑定、宿主保护线、访客 KC、图形与无线配套。
+本页记录最初的离线构建和配对。随后在 16 GB 测试机上使用了 Boot `691f9d17`，见[独立桌面实测](REC-JOINT-DAY.md)。[实机源码和原构建工具](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/tree/fc0dfd53e5c2d0d140e3d3d88a7885e84686f4d1)已经归档。此处的合成内存用例不代表实机可达到同一分配量。常规安装见[内核说明](KERNEL.md)。
 
 ## 实机为什么只见到约 8 GB
 
-16 GB 机型最近的 A 槽 Boot 为 `4a478ef8`，内核 `958a83d6`。它已去掉旧 Boot `0b868ade` 的 `mem=8G` 和固定预留，运行时三个预留值为零。8 个 vCPU 都在运行。运行包 `1b570cd7` 的目标为 10496 MiB，主分配拿到 7616 MiB，分 17 段，有 1 个空洞。原有小块补充分配未拿到内存。macOS 读回 `hw.memsize=7985954816`，与 7616 MiB 相符。
+更换前，16 GB 机型的 A 槽 Boot 为 `4a478ef8`，内核 `958a83d6`。它已去掉旧 Boot `0b868ade` 的 `mem=8G` 和固定预留，运行时三个预留值为零。8 个 vCPU 都在运行。运行包 `1b570cd7` 的目标为 10496 MiB，主分配拿到 7616 MiB，分 17 段，有 1 个空洞。原有小块补充分配未拿到内存。macOS 读回 `hw.memsize=7985954816`，与 7616 MiB 相符。
 
 原路径中的 `pfn_range_valid_contig` 在有引用的页上提前返回。空闲总量即使很大，也未必存在足够长的全空闲区间。旧样本没有记录每一页的所有者。见[启动时序](REC-MEMORY-WINDOW.md)及[小块尝试](REC-EXTENTS.md)。
 
@@ -39,6 +39,10 @@ python3 -IB tests/test_rec_fit_read.py -v
 set -euo pipefail
 umask 077
 GKI=../yudi-gki/kernel-dev
+# 使用上方实机分支，保留 Git 历史。准备工具随该提交提供，导出对象仍是下方指定的原始 FKI 基线。
+git -C "$GKI" cat-file -e 82bdfaa2874b02ff07b61e857a7db7f73cc58c2d^{commit}
+printf '%s  %s\n' 55b5882502cbcc3ab05581412193da4df2cd7b2e0b5a39f1e321a7ccea5cf2cd "$GKI/tools/prepare-build.sh" | sha256sum -c -
+unset YUDI_FROM_PATCHES YUDI_FIXES
 F=tools/boot-menu/memory/fit
 W=out/rec-memory-fit-local
 C=out/rec-fki-timing-1228

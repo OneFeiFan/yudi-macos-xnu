@@ -14,8 +14,11 @@
 
 ## 实装配套
 
+[橙狐设备树与独立启动补丁](https://github.com/OneFeiFan/device_xiaomi_yudi/tree/8128b3673b7e993a94ce106b0fc2599ecc3f7f77/macos) · [FKI 实机内核与构建工具](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/tree/fc0dfd53e5c2d0d140e3d3d88a7885e84686f4d1) · [版本选择](KERNEL.md#独立启动源码对照)。设备树清单记录的 `2fdb9dd0` 与 `fc0dfd53` 的 `source/` 完全一致，后一提交附带原版导出工具和说明。
+
 | 组件 | SHA-256 |
 | --- | --- |
+| A 槽 Boot | `691f9d1764982f967a3b10fdd22fb6bee003abcd0029d0c3cdd7d996227b74a2` |
 | A 槽 recovery | `47e839093de659b9e2403761fc5ac9b20f38c9493be103ea71863107d83fa98b` |
 | 启动器 | `4aa986db86fa422711417ebc6773cf9d731171efdeca30f05012843c96211be7` |
 | 运行归档 | `2f5071e7c859b9c6b03af8bc187fffe02c2464bb9a256c2b6e494152ed52ea3f` |

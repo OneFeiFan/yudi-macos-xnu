@@ -4,7 +4,17 @@
 
 开发中的[分段内存实验](FKI-EXTENTS.md)复用当前 FKI 接口，默认关闭。
 
-12 月 28 日独立启动实机使用 `4a478ef8`，沿用 `958a83d6` 内核并移除旧的 `mem=8G` 和固定预留。[补充分配候选](REC-FIT.md)仅完成离线配对，未包含在 `pre.2` 中。
+独立启动的 16 GB 测试机先用 `4a478ef8` 移除了 `mem=8G` 和固定预留，随后换用 **Boot `691f9d17`、Image `89829edd`**。后者已在[独立桌面](REC-JOINT-DAY.md)使用，包含 [FKI 补充分配](REC-FIT.md)。这项改动未包含在 `pre.2` 中。
+
+### 独立启动源码对照
+
+| 版本 | 源码和工具 | 使用范围 |
+| --- | --- | --- |
+| 12 月 28 日实机 | [FKI fc0dfd53](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/tree/fc0dfd53e5c2d0d140e3d3d88a7885e84686f4d1) · [橙狐 8128b367](https://github.com/OneFeiFan/device_xiaomi_yudi/tree/8128b3673b7e993a94ce106b0fc2599ecc3f7f77/macos) | [运行包 `4aa986db`](REC-WIFI-CONNECTION.md)。两份源码均有配套摘要，未发布新刷机镜像 |
+| Android 开发 | [普通内核 5db9ef9b](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/tree/5db9ef9b0e9bfd1eea8884a93f790285efebc8e4) | 应用 72 份通用修复，尚未实机验收 |
+| FKI 开发 | [访客宿主内核 b8c055f9](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/tree/b8c055f96406dcc19a5db379ada6056838791cb8) | 72 份通用修复及 1 份 FKI 专用修复，尚未实机验收 |
+
+复现实机时使用第一行。橙狐的 `macos/integration` 子模块固定到 `c41dace2`，需单独初始化。内核开发分支和实机分支各自保留源码，勿混合使用。
 
 ## 如何选择内核
 

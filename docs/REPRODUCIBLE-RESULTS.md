@@ -4,6 +4,8 @@
 
 安装桌面请从[安装指南](INSTALL.md)开始。下面的 OpenGL 代码供独立实验，普通安装仍选用 `legacy`。所有实机记录都来自已有配套开发环境和独立工作盘。glmark2 已连续完成 33 项，检测到软件回退。全新系统盘首次安装、新版 B13 连续压力验收和 glmark2 全程硬件跑分仍待完成。
 
+**2026 年 12 月 29 日 · [独立启动源码归档](KERNEL.md#独立启动源码对照)**　[橙狐](https://github.com/OneFeiFan/device_xiaomi_yudi/tree/8128b3673b7e993a94ce106b0fc2599ecc3f7f77/macos)中 19 个文件的改动可从固定基线重放。装机镜像的 8 个模块和 18 项配套摘要分别与设备树及构建清单一致。[实机 FKI](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/tree/fc0dfd53e5c2d0d140e3d3d88a7885e84686f4d1) 的原始导出脚本与 `host.py` 生成的四项改动匹配 [fit.json](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/tree/fc0dfd53e5c2d0d140e3d3d88a7885e84686f4d1/patches/rec-fit)。开发分支另存，未重编整套镜像或重新刷机。
+
 **2026 年 12 月 28 日 · [独立桌面 4aa986db 与无线联网](REC-WIFI-CONNECTION.md)**　实机从橙狐进入桌面。macOS 自带 Wi-Fi 可以扫描，原生关联和切换未通过。单独实验中宿主连上开放热点，macOS 通过默认接口 `en0` 访问 HTTPS 返回 200。租约修正在运行时临时加载。Preboot 修正已启动，关机未验收。该组合尚未作为默认安装或升级包发布。
 
 **2026 年 12 月 28 日 · [独立桌面 6e4ab088](REC-JOINT-HOME.md)**　已更新 A 槽橙狐和运行包。重启后六个组件匹配，启动预检通过。已从菜单进入 macOS 桌面。宿主能扫描，访客 Wi-Fi 接口未就绪。[首次注册修复](REC-WIFI-BSD.md)已在实机恢复 en2。[无线介质修正](REC-WIFI-MEDIA.md)已让 `airportd` 识别 `en2`。[控制器能力查询](REC-WIFI-CARD.md)已在实机恢复默认接口和开启状态。[信道与工作模式修正](REC-WIFI-CHANNELS.md)已上机，系统识别 22 个信道，原生设置页显示附近网络。[第五版](REC-WIFI-PRIVATE.md)在实机通过私有地址设置，关联仍返回未就绪。[第六版](REC-WIFI-SEGMENTS.md)实机已观察到跨段命中，仍有入网请求被系统取消。
