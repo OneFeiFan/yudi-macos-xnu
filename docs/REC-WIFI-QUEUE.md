@@ -95,3 +95,40 @@ nice -n 15 python3 -B tests/test_fox_wifi_queue_station.py "$kit/kernel" "$prior
 | `guest/publish.json` | `c54d8704b77df7973180135fa52763edfeef05b73d7d262f3ca705c6dd6ae86c` |
 
 `rec-queue-publish-v1` 仍为单独候选，未修改默认镜像或安装器。实机需按控制器、站点、BSD 以及原生菜单的顺序分别确认。若控制器对象仍为零，优先检查父类启动的工作队列、IOReport、日志和报告器阶段。若控制器和站点都存在而无 BSD，记录 `initial publication retry result` 及 `deferred registration result` 和同一站点身份，检查包池和注册返回值。接口可见也不表示已关联或取得 DHCP 地址。
+
+## 控制器启动前的真实日志流
+
+**此前的接口发布候选仍有一个更早的启动阻塞。** `8799c6dc` 处理的是站点首次注册，它继承了第 430 槽 `getLogger() const` 返回空的实现。固定 26B123 的 `IO80211Controller::start` 先取这个值填入族内全局槽，再创建 IOReport 监视器。监视器又调用同一槽，空值会让初始化返回假。随后 `createIOReporters` 返回 `0xe00002bc`，父级启动返回假。由此可知，若执行到此处，旧组合件不会进入后续站点发布。之前实机日志没有这个细分位置，不能断定每次实机失败都到过这里。
+
+### 修复与保留项
+
+- 族内的 `setupControlPathLogging` 位于监视器成功之后，事先调用 `getEventCCStream` 无法解决这个顺序。本候选在父级启动前从本机 CoreCapture 工厂申请一个独立的 `CCPipe` 和 `CCLogStream`，启动成功才把实际流提供给第 430 槽。保留原来的工作循环、数值报告器、站点和首次注册修复。此前明确不支持的 CoreCapture 故障回调依旧不支持。
+- `queue/logger/audit.py` 根据同一 KC 的 `setupLQMLogging` 检查 848 字节与 856 字节的调用参数、管道属性、流类型、虚方法目标和工厂调用。未设置调试级别，采用本项目的名称，容量字段沿用 4 MiB。这个数值不代表实测常驻内存。仅用工厂分配内核对象，不读写对象内部偏移。类型零的通用流工厂本身调用 `CCLogStream::withPipeAndName`，此处直接调用该类型工厂。两个输入描述符只在创建阶段分配，最后统一释放。
+- 日志创建前和管道启动后都检查族内全局槽，已被占用时拒绝本次启动。退出只清理仍指向本实例的借用指针。该槽只有分开的 getter 和 setter，不能保证多卡并发抢占安全。当前只面向已有单无线设备方案。
+- 若父级已经发布本实例日志，却在取得报告器前失败，控制器也需要执行一次父级 `stop`。已有报告器回滚若执行过 `stop`，不会再执行第二次。创建站点失败、正常停机或最终兜底退出均会清理所持日志。管道可能持有控制器，不能只靠最终 `free` 打破引用关系。成功绑定前没有伪造监视器或关闭其他检查。
+- 实际托管 KC 的 IOTimerEventSource 对应根内核实现与库存 KC 的指令位置不同，故额外检查直接使用新托管 KC。断链去抖计时器需要非空队列、回调和成功的系统初始化，其中还要分配内核 `thread_call`。当前第 403 槽给出真实队列，回调来自系统族。系统 `IO80211TimerSource::init` 调用 `addEventSource` 后直接返回真，没有检查调度器返回值。因此只凭成功分配不能确认计时器会触发。没有改写 Apple 族、关闭去抖或新增一套计时器。
+
+### 验收与重放
+
+沿用上面的 `x`、`kit` 与 `args`。默认配对目录为 `out/rec-wifi-next/guest`。必须是前一节的原始 `8799c6dc` 与 `publish.json`。仅替换 `controller-probe.o`，无线站点、其他驱动和输入身份保持不变。
+
+```bash
+logdir=$(mktemp -d out/rec-wifi-logger.XXXXXX)
+pub=out/rec-wifi-next/guest
+nice -n 15 c++ -std=c++17 -Wall -Wextra -Werror -O1 -I"$x" \
+  -fno-sanitize-recover=all -fsanitize=address,undefined -no-pie \
+  tests/test_fox_wifi_queue_logger.cpp -o "$logdir/replay"
+"$logdir/replay"
+nice -n 12 python3 -B "$x/logger/link.py" "${args[@]}" "$logdir/guest" --publish "$pub"
+nice -n 15 python3 -B tests/test_fox_wifi_queue_logger.py \
+  "$kit/kernel" "$pub" "$logdir/guest"
+```
+
+`out/rec-wifi-logger/` 中的 `old.log`、`link.log`、`replay.log`、`timer.json` 和 `SHA256SUMS` 保存本地证据。原件无上述六项日志导入，新件六项均可解析。ASan/UBSan 回放在模拟引用、IOService 工厂及全局槽上运行生产所有权代码，覆盖 12 种成功、冲突、创建失败和退出情形，未残留管道或流。模拟不代表 CoreCapture 在实机已接受本项目的工厂参数。
+
+| 组合件 | SHA-256 |
+| --- | --- |
+| `guest/kc.bin` | `eca56d92574eb9f7aebb8cbe73d47133f043bbdfad8484d9b5ef8635b2845a29` |
+| `guest/logger.json` | `9ec1eeeaec7f28472a97c249d3ba6e8d96e566c99b754f2f554afe6bd5cb6d9c` |
+
+此件为独立的 `rec-queue-logger-v1`，没有更改默认包和设备。后续实机核对加载身份后，使用 `YudiWifi: CoreCapture log unavailable before parent start`、`controller start failed logger=… stopped=…` 和 `parent started, station setup failed` 区分创建失败、父级失败和站点失败。日志位只能证明是否已观测本实例的全局流，无法替代成功注册。继续核对真实控制器、站点、BSD 和菜单，不主动联网。

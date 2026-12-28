@@ -42,7 +42,9 @@ on:
       - 'tests/test_rec_capacity.py'
       - 'tests/test_rec_mem_account.py'
       - 'tests/test_rec_idle_memory.py'
-      - 'tests/test_rec_fki_trace.py'
+      - 'tests/test_rec_fki_*.py'
+      - 'tests/test_rec_storage_first_pair.py'
+      - 'tests/test_fox_wifi_queue_logger.cpp'
       - 'tests/test_rec_guest_space.py'
       - 'tests/test_fox_cpu*.py'
       - 'tests/fox_storage_host.cpp'
@@ -209,6 +211,13 @@ jobs:
           python3 -IB tests/test_rec_capacity.py -v
           python3 -IB tests/test_rec_idle_memory.py -v
           python3 -IB tests/test_rec_fki_trace.py -v
+          python3 -IB tests/test_rec_fki_end.py -v
+          python3 -IB tests/test_rec_fki_tail.py -v
+          python3 -IB tests/test_rec_storage_first_pair.py -v
+          c++ -std=c++17 -O1 -Wall -Wextra -Werror -Itools/boot-menu/wifi/queue \
+            -fno-sanitize-recover=all -fsanitize=address,undefined -no-pie \
+            tests/test_fox_wifi_queue_logger.cpp -o "$RUNNER_TEMP/rec-wifi-owners"
+          "$RUNNER_TEMP/rec-wifi-owners"
           python3 -IB tests/test_rec_guest_space.py -v
           python3 -IB tests/test_fox_cpu_core_exit.py -v
           python3 -IB tests/test_fox_cpu.py -v

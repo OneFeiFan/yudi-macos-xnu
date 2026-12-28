@@ -364,7 +364,7 @@ exec /bin/sh "$@"''')
                 print('changed ramdisk entries', *sorted(changed))
             else:
                 if same_image:
-                    self.assertIn(os.environ.get('YUDI_REC_CHANGE'),(None,'power','desktop','capacity'))
+                    self.assertIn(os.environ.get('YUDI_REC_CHANGE'),(None,'power','desktop','capacity','fki-end','fki-tail'))
                 else:
                     self.assertNotIn('YUDI_REC_CHANGE', os.environ)
             mount_snapshot(prior or image)
@@ -426,6 +426,18 @@ exec /bin/sh "$@"''')
                     self.assertEqual(receipt,prev)
                     self.assertEqual(changed,extra | {'start-main.sh','boot-probe.sh'})
                     self.assertEqual((release/'bin/yudi-rec-mem').stat().st_mode & 0o777,0o700)
+                elif os.environ.get('YUDI_REC_CHANGE') in ('fki-end','fki-tail'):
+                    self.assertEqual(changed, {'modules/xnu.ko','REC-INPUT.json','boot-probe.sh'})
+                    expected = json.loads((previous/'REC-INPUT.json').read_text())
+                    self.assertEqual(expected['wifi']['files']['xnu.ko'], hashes['modules/xnu.ko'])
+                    expected['wifi']['files']['xnu.ko'] = now['modules/xnu.ko']
+                    self.assertEqual(receipt, expected)
+                    self.assertIn(b'YUDI_FKI_END1 stop=', (release/'modules/xnu.ko').read_bytes())
+                    fallback = os.environ.get('YUDI_REC_CHANGE') == 'fki-tail'
+                    self.assertEqual(b'YUDI_FKI_END1 stop=' in (previous/'modules/xnu.ko').read_bytes(), fallback)
+                    self.assertNotIn(b'YUDI_FKI_TAIL1 stop=', (previous/'modules/xnu.ko').read_bytes())
+                    self.assertEqual(b'YUDI_FKI_TAIL1 stop=' in (release/'modules/xnu.ko').read_bytes(), fallback)
+                    self.assertEqual(count, len(hashes)-3)
                 elif os.environ.get('YUDI_REC_CHANGE')=='desktop':
                     lock=json.loads((TOOLS/'boot-menu/wifi/desktop/paired.lock.json').read_text())
                     self.assertNotIn('desktop',prev)
@@ -452,6 +464,9 @@ exec /bin/sh "$@"''')
                     self.assertEqual(changed,{'rec-wifi/wpa_supplicant','rec-wifi/auto.sh','rec-wifi/link.sh',
                                               'rec-wifi/lease.sh','firmware/kc.bin','REC-INPUT.json','boot-probe.sh'})
                 expected_probe=(previous/'boot-probe.sh').read_text().replace(prev['kc_sha256'],receipt['kc_sha256'])
+                if os.environ.get('YUDI_REC_CHANGE') in ('fki-end','fki-tail'):
+                    self.assertEqual(expected_probe.count(hashes['modules/xnu.ko']), 1)
+                    expected_probe = expected_probe.replace(hashes['modules/xnu.ko'], now['modules/xnu.ko'])
                 if capacity:
                     mem=runpy.run_path(str(TOOLS/'boot-menu/rec-memory.py'))
                     expected_probe=mem['normalize_budget'](expected_probe).replace(mem['FOUR'],mem['ALL']).replace(
