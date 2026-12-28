@@ -36,4 +36,4 @@ python3 -IB tests/test_rec_wifi_bsd_segments_transition.py "$P/candidate" "$B/ca
 
 ## 验证范围
 
-离线分段扫描、拒绝错配、写入中断恢复和配套回退均通过。第六版随后已在实机启动。驱动记录过 `source=split` 和 `source=current`，两类结果都能进入关联请求。原生菜单尝试中出现约 10.24 秒后撤销的情况。未取得原生入网成功证据。
+离线分段扫描、拒绝错配、写入中断恢复和配套回退均通过。第六版随后已在实机启动。驱动记录过 `source=split` 和 `source=current`，两类结果都能进入关联请求。原生菜单尝试中出现约 10.24 秒后撤销的情况。未取得原生入网成功证据。后续配套、桌面确认器的限制和宿主代连结果见[联网实测](REC-WIFI-CONNECTION.md)。

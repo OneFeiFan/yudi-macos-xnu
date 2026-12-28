@@ -4,6 +4,8 @@
 
 [安装指南](docs/INSTALL.md) · [下载 Actions 安装包](https://github.com/OneFeiFan/yudi-macos-xnu/actions/workflows/install-kit.yml) · [日常启动](docs/MAGISK.md) · [原地升级](docs/UPGRADE.md) · [实测与复现](docs/REPRODUCIBLE-RESULTS.md) · [报告问题](CONTRIBUTING.md)
 
+**橙狐独立启动实验**　[方案与构建](docs/DUAL-BOOT-STUDY.md) · [复现记录](docs/REPRODUCIBLE-RESULTS.md) · [当前配套与已知问题](docs/REC-WIFI-CONNECTION.md)。已实机进入桌面。macOS 自带 Wi-Fi 能扫描，连接和换网尚未通过。下方日常安装指南仍面向 Android 桌面启动方式。
+
 > [!WARNING]
 > **开发预览，仅适用于 yudi。** 需要 root 和专用 Android 内核。解锁引导加载程序会清除用户数据，请先备份。实机已从冷备份进入桌面，全新系统盘的首次启动仍待验证。
 
