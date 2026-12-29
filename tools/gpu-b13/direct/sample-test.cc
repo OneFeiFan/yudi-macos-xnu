@@ -51,6 +51,48 @@ int main(int argc, char **argv) {
     Xm2vRenderPassDesc pass{};
     pass.color_attachment_count=1;
     pass.color_attachments[0]={out.texture,0,0,2,1,1,0,1,1};
+    // The plugin transmits eight slots even when only the first is active.
+    // Reject real MRT and preserve the original transaction on a rejected
+    // continuation, without dropping grants or leaking encoder state.
+    {
+        auto *cb=xm2v_command_buffer_new(queue);
+        auto test=pass;
+        test.color_attachment_count=0;
+        assert(!xm2v_render_encoder_new(cb,&test));
+        test.color_attachment_count=9;
+        assert(!xm2v_render_encoder_new(cb,&test));
+        test.color_attachment_count=8;
+        test.color_attachments[7]=test.color_attachments[0];
+        assert(!xm2v_render_encoder_new(cb,&test));
+        test.color_attachments[0]={};
+        assert(!xm2v_render_encoder_new(cb,&test));
+        test=pass;
+        test.color_attachments[0].load_action=1;
+        assert(!xm2v_render_encoder_new(cb,&test));
+        auto *e=xm2v_render_encoder_new(cb,&pass);
+        assert(e && !xm2v_render_encoder_new(cb,&test));
+        assert(xm2v_render_encoder_set_pipeline(e,p));
+        assert(xm2v_render_encoder_set_fragment_texture(e,a.texture,3));
+        assert(xm2v_render_encoder_set_fragment_sampler(e,nearest,5));
+        assert(xm2v_render_encoder_set_scissor(e,1,1,2,2));
+        assert(xm2v_render_encoder_set_blend_color(e,1,1,1,1));
+        assert(xm2v_render_encoder_draw_primitives(e,3,3,3,1,7));
+        assert(xm2v_render_encoder_end(e) && !cb->bound && !cb->textures[3] && !cb->samplers[5]);
+        assert(!xm2v_render_encoder_new(cb,&pass)); // another Clear is not a continuation
+        Xm2vTextureDesc desc_alias{2,80,8,4,1,1,1,1,0,4};
+        auto *other=xm2v_buffer_new_iosurface_plane(out.texture->buf,
+            &desc_alias,0,48,false);
+        assert(other);
+        test.color_attachments[0].texture=other;
+        assert(!xm2v_render_encoder_new(cb,&test));
+        xm2v_texture_release(other);
+        test.color_attachments[0].texture=out.texture;
+        e=xm2v_render_encoder_new(cb,&test);
+        assert(e && cb->count==1 && cb->blend[3]==0 && cb->scissor.extent.width==8);
+        assert(xm2v_render_encoder_end(e));
+        xm2v_command_buffer_release(cb);
+        assert(!dev->uploads && out.texture->refs==1 && p->refs==1 && nearest->refs==1);
+    }
     for (unsigned n=0;n<3;++n) {
         for (unsigned y=0;y<2;++y) for (unsigned x=0;x<4;++x) {
             auto *src=a.ptr+32*y+4*x;

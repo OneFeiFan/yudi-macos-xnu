@@ -6,7 +6,9 @@ from pathlib import Path
 import re
 import sys
 
-source, out = map(Path, sys.argv[1:])
+source, out = map(Path, sys.argv[1:3])
+if sys.argv[3:] not in ([], ["--paired-worker"]):
+    sys.exit("expected [--paired-worker]")
 manual = set("""device_open last_error device_name device_max_threads_per_threadgroup
 buffer_release library_new_with_data render_pipeline_new command_buffer_new
 command_buffer_release command_buffer_commit command_buffer_status
@@ -70,6 +72,20 @@ h = change(h, '    int ring = xr_maps_ring_fd(s->maps);', """    int ring = xr_m
         epoch = (uint64_t)now.tv_sec * 1000000000 + now.tv_nsec;
     }
     atomic_store_explicit(&xr_maps_ring(s->maps)->facts.generation, epoch, memory_order_release);""")
+if sys.argv[3:]:
+    # Keep the paired B13 server, client, maps and version unmodified.
+    # Peek only in the already forked child, before closing its ring fd.
+    h = change(h, 'static int renderer_main(char **args) {',
+               '#include "tu-worker.h"\nstatic int renderer_main(char **args) {')
+    h = change(h, '    close(3);\n    if (r == MAP_FAILED || r->magic != XR_RING_MAGIC || !r->token) return 2;',
+               """    if (r == MAP_FAILED || r->magic != XR_RING_MAGIC || !r->token) return 2;
+    if (tu_select(r, args) < 0) {
+        xr_ring_stop(r);
+        return 2;
+    }
+    close(3);""")
+    (out / 'hostcall.c').write_text(h)
+    sys.exit(0)
 (out / 'hostcall.c').write_text(h)
 
 s = (source / 'server.c').read_text()

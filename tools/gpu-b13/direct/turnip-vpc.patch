@@ -1,0 +1,18 @@
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -916,7 +916,12 @@
+    for (uint32_t i = 0; i < linkage.cnt; i++) {
+-      reinterpret_cast<uint16_t *>(sp_out)[i] =
++      /* The output register is a pair of 16-bit fields. Writing through
++       * uint16_t * aliases a uint32_t object and can make GCC fold the
++       * first register to zero. Pack both arrays directly in dwords.
++       */
++      const uint32_t output =
+          A6XX_SP_VS_OUTPUT_REG_A_REGID(linkage.var[i].regid) |
+          A6XX_SP_VS_OUTPUT_REG_A_COMPMASK(linkage.var[i].compmask);
+-      reinterpret_cast<uint8_t *>(sp_vpc_dst)[i] =
+-         A6XX_SP_VS_VPC_DEST_REG_OUTLOC0(linkage.var[i].loc);
++      sp_out[i / 2] |= output << (16 * (i % 2));
++      const uint32_t dst = A6XX_SP_VS_VPC_DEST_REG_OUTLOC0(linkage.var[i].loc);
++      sp_vpc_dst[i / 4] |= dst << (8 * (i % 4));
+    }

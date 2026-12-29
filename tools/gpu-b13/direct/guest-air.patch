@@ -1,7 +1,7 @@
 SPDX-License-Identifier: GPL-2.0-or-later
 --- a/metal-surface.m
 +++ b/metal-surface.m
-@@ -16,6 +16,15 @@
+@@ -16,6 +16,19 @@
  #include <unistd.h>
  
  extern char **environ;
@@ -14,10 +14,34 @@ SPDX-License-Identifier: GPL-2.0-or-later
 +    const char *mode = getenv("YUDI_SURFACE_CLAIM");
 +    return mode && !strcmp(mode, "1");
 +}
++static bool splitMode(void) {
++    const char *path = getenv("YUDI_SURFACE_METALLIB");
++    return claimMode() && path && *path;
++}
  
  @interface XcmBundleDeviceStub : NSObject
  - (id)initWithAcceleratorPort:(unsigned)port;
-@@ -107,6 +116,7 @@
+@@ -61,10 +74,17 @@
+ static void inspect(const uint8_t *base, size_t pitch, unsigned frame, const char *mode) {
+     CHECK(base);
+-    const uint8_t pixel[4] = {frame ? 255 : 0, 0, frame ? 0 : 255, 255};
++#ifdef YUDI_RED_AIR
++    const uint8_t pixels[2][4] = {{0, 0, 255, 255}, {0, 0, 0, 255}};
++#else
++    const uint8_t pixels[2][4] = {{0, 0, 255, 255}, {255, 0, 0, 255}};
++#endif
++    const bool split = splitMode();
++    CHECK(frame < 2);
+     for (size_t y = 0; y < H; ++y) {
+         const uint8_t *row = base + y * pitch;
+         for (size_t x = 0; x < pitch; ++x) {
+-            uint8_t want = x < W * 4 ? pixel[x % 4] : CANARY;
++            const unsigned color = frame ^ (split && x >= 24 * 4);
++            uint8_t want = x < W * 4 ? pixels[color][x % 4] : CANARY;
+             if (row[x] != want) {
+                 fprintf(stderr, "metal-surface %s frame=%u row=%zu byte=%zu got=%02x want=%02x\n",
+                         mode, frame, y, x, row[x], want);
+@@ -107,6 +127,7 @@
      uint32_t previous = IOSurfaceGetSeed(surface);
      printf("metal-surface reader pid=%d sid=%u seed=%u gpu=%d\n",
             getpid(), IOSurfaceGetID(surface), previous, gpu);
@@ -25,7 +49,7 @@ SPDX-License-Identifier: GPL-2.0-or-later
      sendWord(fd, IOSurfaceGetID(surface));
      sendWord(fd, previous);
      id<MTLCommandQueue> queue = nil;
-@@ -125,7 +135,10 @@
+@@ -125,7 +146,10 @@
          CHECK(IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, &unlocked) == KERN_SUCCESS);
          CHECK(unlocked == observed);
          printf("metal-surface cpu frame=%u pixels=%u pitch=%zu padding=ok\n", frame, W * H, pitch);
@@ -37,7 +61,7 @@ SPDX-License-Identifier: GPL-2.0-or-later
              // Keep this texture across generations. Recreating it on frame 1
              // would hide a stale import in the second session.
              if (!queue) {
-@@ -155,6 +168,7 @@
+@@ -155,6 +179,7 @@
          previous = observed;
          sendWord(fd, observed);
      }
@@ -45,7 +69,7 @@ SPDX-License-Identifier: GPL-2.0-or-later
  }
  
  static void run(const char *exe, const char *path, BOOL gpu) {
-@@ -197,27 +211,56 @@
+@@ -197,27 +222,77 @@
          id<MTLDevice> dev = openDevice(path);
          id<MTLCommandQueue> queue = [dev newCommandQueue];
          CHECK(queue);
@@ -53,6 +77,9 @@ SPDX-License-Identifier: GPL-2.0-or-later
 +        id<MTLTexture> tex = claimMode() ? nil : texture(dev, surface);
          CHECK(IOSurfaceGetSeed(surface) == seed);
 +        NSString *pathAIR = NSProcessInfo.processInfo.environment[@"YUDI_SURFACE_METALLIB"];
++#ifdef YUDI_RED_AIR
++        CHECK(gpu && splitMode() && [dev.name isEqualToString:@"direct B13 Turnip KGSL test"]);
++#endif
 +        id<MTLRenderPipelineState> pipelines[2] = {nil, nil};
 +        if (pathAIR.length) {
 +            NSError *error = nil;
@@ -63,7 +90,17 @@ SPDX-License-Identifier: GPL-2.0-or-later
 +                MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
 +                pd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
 +                pd.vertexFunction = [library newFunctionWithName:@"cfb_dn_full"];
++#ifdef YUDI_RED_AIR
++                pd.fragmentFunction = [library newFunctionWithName:@"cfb_dn_red_early"];
++                if (i) {
++                    pd.colorAttachments[0].blendingEnabled = YES;
++                    pd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorZero;
++                    pd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorZero;
++                    pd.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
++                }
++#else
 +                pd.fragmentFunction = [library newFunctionWithName:i ? @"yudi_blue" : @"cfb_dn_red_early"];
++#endif
 +                CHECK(pd.vertexFunction && pd.fragmentFunction);
 +                pipelines[i] = [dev newRenderPipelineStateWithDescriptor:pd error:&error];
 +                if (!pipelines[i]) NSLog(@"Metal pipeline failed %@", error);
@@ -99,13 +136,21 @@ SPDX-License-Identifier: GPL-2.0-or-later
 +                // A skipped draw must fail, even when the previous frame was valid.
 +                pass.colorAttachments[0].clearColor = pipelines[frame] ? MTLClearColorMake(0, 1, 0, 1)
 +                                                                     : MTLClearColorMake(!frame, 0, frame, 1);
-+                id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
-+                CHECK(enc);
-+                if (pipelines[frame]) {
-+                    [enc setRenderPipelineState:pipelines[frame]];
-+                    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
++                const bool split = splitMode();
++                for (unsigned i = 0; i < (split ? 2u : 1u); ++i) {
++                    if (i) pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
++                    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
++                    CHECK(enc);
++                    if (pipelines[frame]) {
++                        [enc setRenderPipelineState:pipelines[frame ^ i]];
++                        if (split) {
++                            MTLScissorRect clip = {i ? 24u : 0u, 0, i ? W-24u : 24u, H};
++                            [enc setScissorRect:clip];
++                        }
++                        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
++                    }
++                    [enc endEncoding];
 +                }
-+                [enc endEncoding];
 +                dispatch_semaphore_t done = dispatch_semaphore_create(0);
 +                [cb addCompletedHandler:^(id<MTLCommandBuffer> __unused completed) {
 +                    uint32_t ready = IOSurfaceGetSeed(surface);

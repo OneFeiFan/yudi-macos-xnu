@@ -10,10 +10,15 @@
 #include <unistd.h>
 #include "xnu_m2v.h"
 #include "iosurface-freshness.h"
-#include "xr-window-handoff.h"
 
 extern "C" Xm2vTexture *xr_new_shared_plane(Xm2vDevice *, uint64_t, const Xm2vTextureDesc *,
                                             uint64_t, Xm2vBuffer **);
+// The reader opens its own device without initializing the Metal plugin.
+// Its record methods consult the reader's recovery generation. Keep them
+// local so the linker cannot coalesce them with the writer's plugin methods.
+namespace {
+#include "xr-window-handoff.h"
+
 static Xm2vDevice *reader;
 static Xm2vQueue *queue;
 
@@ -21,9 +26,16 @@ static uint64_t xcmIOSurfaceRecoveryGeneration() {
     return reader ? xm2v_device_recovery_generation(reader) : XcmInvalidIOSurfaceGeneration;
 }
 
+} // namespace
+
 extern "C" bool yudi_claim_open() {
     reader = xm2v_device_open("-", "-", "-");
     if (xcmIOSurfaceRecoveryGeneration() == XcmInvalidIOSurfaceGeneration) return false;
+#ifdef YUDI_RED_AIR
+    char name[128]{};
+    if (!xm2v_device_name(reader, name, sizeof name) ||
+        strcmp(name, "direct B13 Turnip KGSL test")) return false;
+#endif
     queue = xm2v_queue_new(reader);
     return queue != nullptr;
 }

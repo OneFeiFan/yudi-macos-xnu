@@ -22,6 +22,7 @@ bash "$src/air.sh" "$out/air" "${AIR_CACHE:-${2:-$out/download}}" --arm64
 cp "$out/air/libyudi_tu_air.a" "$out/wire/"
 cd "$out"
 V=mesa/src/freedreno/vulkan
+patch --batch --forward --fuzz=0 -d mesa -p1 <"$src/turnip-vpc.patch"
 python3 -B - "$V/meson.build" <<'PY'
 from pathlib import Path
 import sys
@@ -62,6 +63,7 @@ elf=build/src/freedreno/vulkan/yudi-tu-pass
 if [[ ${YUDI_TU_SERVER:-0} == 1 ]]; then
     python3 -B "$src/check-elf.py" "$elf" --server
     cp "$elf" yudi-tu-server
+    python3 -B "$src/check-air-link.py" --kgsl .
 else
     python3 -B "$src/check-elf.py" "$elf"
 fi

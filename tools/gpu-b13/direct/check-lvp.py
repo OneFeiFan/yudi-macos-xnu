@@ -70,6 +70,15 @@ def generate(dest):
     src = re.sub(r'\b(?:tu_|vk_common_|d->)([A-Z]\w*)(?:<A7XX>)?\(', r'vk\1(', src)
     if 'tu_Cmd' in src or 'vk_common_' in src or 'd->' in src:
         raise ValueError("unhandled Mesa entry point")
+    # Count retired work at the actual queue boundary, independently of
+    # the number of client encoders or command-buffer completion messages.
+    fence = "        CHECK(vkResetFences(device, 1, &retired));"
+    if src.count(fence) != 1 or src.count("vkQueueSubmit2(") != 1:
+        raise ValueError("review the model queue counters")
+    src = src.replace(fence, fence + r"""
+#if defined(YUDI_TU_SERVER) && defined(XR_CPU_AIR)
+        fprintf(stderr, "model queue retired uploads=%u\n", uploads);
+#endif""")
     dest.write_text(src)
 
 

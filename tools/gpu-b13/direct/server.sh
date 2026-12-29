@@ -21,8 +21,21 @@ b="$out/paired/source/xnulinux/gpu/xnu-m2v-remote"
 inc="$b/../xnu-cpu-metal/src/xnu-m2v-bridge/include"
 cp "$inc/xnu_m2v.h" "$out/"
 python3 -B "$b/gen.py" "$out/xnu_m2v.h" "$out" > "$out/gen.log"
-python3 -B "$here/server-profile.py" "$b" "$out"
 flags=(-I"$out" -I"$b" -DXR_XNU_MAP -DXR_RING -O2 -ffunction-sections -Wall -Werror -Wno-unused-function -pthread)
+# Compile the selector with exactly the normal B13 version first. It
+# must not consume OPEN or attach the normal decoder to a direct client.
+if [[ $2 == --sample-pair ]]; then
+    mkdir "$out/session"
+    python3 -B "$here/server-profile.py" "$b" "$out/session" --paired-worker
+    cc -std=gnu11 "${flags[@]}" -I"$here" -DXR_MAP_TEST -DXR_TEST_HOST -no-pie \
+       -fsanitize=address,undefined -fno-sanitize-recover=all -Wl,--gc-sections \
+       "$out/session/hostcall.c" "$here/check-session.c" "$b/test-xnu.c" "$b/xnu-map.c" \
+       -o "$out/paired-model"
+    cc -std=gnu11 "${flags[@]}" -I"$here" -DTEST_SELECTION "$here/check-session.c" -o "$out/check-session"
+    "$out/check-session"
+fi
+bash "$here/mark-session.sh" "$b"
+python3 -B "$here/server-profile.py" "$b" "$out"
 host=("$out/hostcall.c" "$out/server.c" "$out/xnu-map.c")
 cd "$out"
 if [[ $2 == --arm64 ]]; then

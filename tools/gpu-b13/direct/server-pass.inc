@@ -34,6 +34,19 @@ struct Xm2vCommandBuffer {
     std::atomic<uint32_t> status{0};
 };
 
+// XnuCpuMetal transmits a fixed slot span. Only slot zero may be live.
+// Reject real MRT and sparse nonzero targets without renumbering outputs.
+template<class Descriptor, class Active>
+static bool only_color_zero(const Descriptor *s, Active active) {
+    if (!s || !s->color_attachment_count ||
+        s->color_attachment_count > sizeof(s->color_attachments)/sizeof(s->color_attachments[0]))
+        return false;
+    if (!active(s->color_attachments[0])) return false;
+    for (uint32_t i = 1; i < s->color_attachment_count; ++i)
+        if (active(s->color_attachments[i])) return false;
+    return true;
+}
+
 extern "C" {
 bool yudi_air_link(const Xm2vFunction *, const Xm2vFunction *, void *, air_pair);
 bool yudi_probe_placement(const Xm2vDevice *, bool);
@@ -213,7 +226,8 @@ Xm2vRenderPipeline *xm2v_render_pipeline_new(Xm2vDevice *d, const Xm2vRenderPipe
         Xm2vDevice *dev;
         VkPipelineColorBlendAttachmentState blend;
     } request{d, {}};
-    if (!d || !s || s->color_attachment_count != 1 || !map_color(s->color_attachments[0], request.blend) ||
+    if (!d || !only_color_zero(s, [](const auto &a) { return a.pixel_format != 0; }) ||
+        !map_color(s->color_attachments[0], request.blend) ||
         s->depth_attachment_pixel_format || s->stencil_attachment_pixel_format ||
         s->sample_count != 1 || s->vertex_attribute_count || s->vertex_layout_count ||
         s->vertex_linked_function_count || s->vertex_private_linked_function_count ||
@@ -238,14 +252,19 @@ void xm2v_queue_release(Xm2vQueue *q) { delete q; }
 Xm2vCommandBuffer *xm2v_command_buffer_new(Xm2vQueue *q) {
     return q ? new (std::nothrow) Xm2vCommandBuffer{q->dev} : nullptr;
 }
+// Draw records have independent references. No binding may leak into
+// the next Metal encoder, even when its attachment can stay on the GPU.
+static void end_bindings(Xm2vCommandBuffer *c) {
+    xm2v_render_pipeline_release(c->bound);
+    c->bound = nullptr;
+    for (auto &t : c->textures) { xm2v_texture_release(t); t=nullptr; }
+    for (auto &s : c->samplers) { xm2v_sampler_release(s); s=nullptr; }
+}
 static void drop_pass(Xm2vCommandBuffer *c) {
     xm2v_buffer_release(c->copy.src);
     xm2v_buffer_release(c->copy.dst);
     c->copy = {};
     xm2v_texture_release(c->target);
-    xm2v_render_pipeline_release(c->bound);
-    for (auto &t : c->textures) { xm2v_texture_release(t); t=nullptr; }
-    for (auto &s : c->samplers) { xm2v_sampler_release(s); s=nullptr; }
     for (uint32_t i=0; i<c->count; ++i) {
         xm2v_texture_release(c->draws[i].texture);
         xm2v_sampler_release(c->draws[i].sampler);
@@ -256,7 +275,6 @@ static void drop_pass(Xm2vCommandBuffer *c) {
     c->count = 0;
     c->capacity = 4;
     c->target = nullptr;
-    c->bound = nullptr;
 }
 void xm2v_command_buffer_release(Xm2vCommandBuffer *c) {
     if (!c) return;
@@ -266,23 +284,31 @@ void xm2v_command_buffer_release(Xm2vCommandBuffer *c) {
 }
 Xm2vRenderEncoder *xm2v_render_encoder_new_with_target(Xm2vCommandBuffer *c,
         const Xm2vRenderPassDesc *s, uint64_t w, uint64_t h, uint64_t layers, uint64_t samples) {
-    if (!c || !s || c->status || c->target || c->blitter || c->copy.src || s->color_attachment_count != 1 ||
+    if (!c || c->status || c->open || c->blitter || c->copy.src ||
+        !only_color_zero(s, [](const auto &a) { return a.texture != nullptr; }) ||
         s->depth_texture || s->stencil_texture || s->visibility_result_buffer) return nullptr;
     const auto &a = s->color_attachments[0];
     auto *t = a.texture;
-    if (!t || t->format != 80 || !(t->usage & 4) || t->buf->dev != c->dev || a.level || a.slice || a.load_action != 2 ||
+    // A Store -> Load of the identical attachment within this command
+    // buffer needs no intermediate copy or queue submission. A first Load
+    // would require importing the prior pixels and must still be refused.
+    if ((c->target ? (c->target != t || a.load_action != 1) : a.load_action != 2) ||
+        t->format != 80 || !(t->usage & 4) || t->buf->dev != c->dev || a.level || a.slice ||
         a.store_action != 1 || (w && t->width != w) || (h && t->height != h) ||
         layers > 1 || samples > 1) return nullptr;
     c->open = new (std::nothrow) Xm2vRenderEncoder{c};
     if (!c->open) return nullptr;
-    c->target = t;
     c->vp = {0, float(t->height), float(t->width), -float(t->height), 0, 1};
     c->scissor = {{0, 0}, {t->width, t->height}};
-    ++t->refs;
-    c->clear[0] = float(a.clear_r);
-    c->clear[1] = float(a.clear_g);
-    c->clear[2] = float(a.clear_b);
-    c->clear[3] = float(a.clear_a);
+    memset(c->blend, 0, sizeof(c->blend));
+    if (!c->target) {
+        c->target = t;
+        ++t->refs;
+        c->clear[0] = float(a.clear_r);
+        c->clear[1] = float(a.clear_g);
+        c->clear[2] = float(a.clear_b);
+        c->clear[3] = float(a.clear_a);
+    }
     return c->open;
 }
 Xm2vRenderEncoder *xm2v_render_encoder_new(Xm2vCommandBuffer *c, const Xm2vRenderPassDesc *s) {
@@ -351,6 +377,7 @@ bool xm2v_render_encoder_draw_primitives(Xm2vRenderEncoder *enc, uint64_t prim,
 }
 bool xm2v_render_encoder_end(Xm2vRenderEncoder *enc) {
     if (!enc) std::_Exit(2);
+    end_bindings(enc->cb);
     enc->cb->open = nullptr;
     delete enc;
     return true;
@@ -425,7 +452,7 @@ bool xm2v_command_buffer_commit(Xm2vCommandBuffer *c) {
         c->status = 4;
         return true;
     }
-    if (!c->target || (c->count && !c->bound)) std::_Exit(2);
+    if (!c->target) std::_Exit(2);
     auto *d = c->dev;
     auto *t = c->target;
     if (!d->fit(t->width, t->height, t->pitch)) std::_Exit(4);

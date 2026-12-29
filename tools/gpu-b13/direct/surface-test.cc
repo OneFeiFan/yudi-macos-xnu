@@ -123,7 +123,9 @@ static Xm2vRenderPipeline *compile(Xm2vDevice *d, const char *file, bool texture
     p.fragment_function = xm2v_library_new_function(lib, textured ? "alv_implicit" : "cfb_dn_red_early");
     xm2v_library_release(lib);
     assert(p.vertex_function && p.fragment_function);
-    p.color_attachment_count = p.sample_count = 1;
+    // XnuCpuMetalPlugin.mm transmits all eight MTL slots, including holes.
+    p.color_attachment_count = 8;
+    p.sample_count = 1;
     p.color_attachments[0].pixel_format = 80;
     p.color_attachments[0].write_mask = 15;
     auto *pipeline = xm2v_render_pipeline_new(d, &p);
@@ -149,7 +151,7 @@ static void writer(Xm2vDevice *d, Xm2vQueue *q, Surface *s, int sync, const char
         memset(base, 0xa5, SPAN);
         xm2v_buffer_did_modify_range(b, 0, SPAN);
         Xm2vRenderPassDesc pass{};
-        pass.color_attachment_count = 1;
+        pass.color_attachment_count = 8;
         pass.color_attachments[0] = {t,0,0,2,1,0,1,0,1};
         auto *c = xm2v_command_buffer_new(q);
         auto *e = xm2v_render_encoder_new_with_target(c, &pass, W, H, 1, 1);
@@ -193,18 +195,19 @@ static void writer(Xm2vDevice *d, Xm2vQueue *q, Surface *s, int sync, const char
 static void sample_draw(Xm2vCommandBuffer *cb, Xm2vRenderPipeline *p, Xm2vSampler *sampler,
                         Xm2vTexture *src, Xm2vTexture *target) {
     Xm2vRenderPassDesc pass{};
-    pass.color_attachment_count=1;
+    pass.color_attachment_count=8;
     pass.color_attachments[0]={target,0,0,2,1,0,0,1,1};
-    auto *e=xm2v_render_encoder_new_with_target(cb,&pass,W,H,1,1);
-    assert(e && xm2v_render_encoder_set_pipeline(e,p));
-    assert(xm2v_render_encoder_set_fragment_texture(e,src,0));
-    assert(xm2v_render_encoder_set_fragment_sampler(e,sampler,0));
-    // Two draws consume the same grant, with just one upload per serial.
-    assert(xm2v_render_encoder_set_scissor(e,0,0,24,H));
-    assert(xm2v_render_encoder_draw_primitives(e,3,0,6,1,0));
-    assert(xm2v_render_encoder_set_scissor(e,24,0,W-24,H));
-    assert(xm2v_render_encoder_draw_primitives(e,3,0,6,1,0));
-    assert(xm2v_render_encoder_end(e));
+    // Clear/Store then Load/Store. Both halves must survive one commit.
+    for (unsigned part=0; part<2; ++part) {
+        pass.color_attachments[0].load_action = part ? 1 : 2;
+        auto *e=xm2v_render_encoder_new_with_target(cb,&pass,W,H,1,1);
+        assert(e && xm2v_render_encoder_set_pipeline(e,p));
+        assert(xm2v_render_encoder_set_fragment_texture(e,src,0));
+        assert(xm2v_render_encoder_set_fragment_sampler(e,sampler,0));
+        assert(xm2v_render_encoder_set_scissor(e,part?24:0,0,part?W-24:24,H));
+        assert(xm2v_render_encoder_draw_primitives(e,3,0,6,1,0));
+        assert(xm2v_render_encoder_end(e));
+    }
 }
 static void reader(Xm2vDevice *d, Xm2vQueue *q, Surface *s, int sync, const char *sample_file) {
     Xm2vRenderPipeline *p=nullptr;
@@ -299,7 +302,7 @@ static void reader(Xm2vDevice *d, Xm2vQueue *q, Surface *s, int sync, const char
         }
         xm2v_buffer_release(out);
         assert(IOSurfaceGetSeed(s)==frame);
-        if (sampling) printf("B13 model sampled AIR seed=%u draws=2 pixels=%u pitch=%u->%llu padding=ok\n",
+        if (sampling) printf("B13 model sampled AIR seed=%u slots=8 encoders=2 draws=2 pixels=%u pitch=%u->%llu padding=ok\n",
                              frame,W*H,PITCH,(unsigned long long)stride);
         else printf("B13 model surface seed=%u held=miss stale=miss duplicate=miss blit=%u padding=ok\n",
                frame,frame);

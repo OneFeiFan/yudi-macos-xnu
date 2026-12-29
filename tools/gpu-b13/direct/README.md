@@ -1,19 +1,19 @@
 # 用 B13 命令环直接录制 Turnip 绘制
 
-独立实验。默认安装、升级、桌面均未启用。以下三种入口分别构建。
+独立实验。默认安装、升级、桌面均未启用。测试程序用静态 AIR 编译器和内置 Turnip 直接提交到 KGSL，仍使用 SPIR-V 与 Mesa 内部 Vulkan 接口。桌面继续使用 B13 的 M2V 运行时。
 
-| 入口 | 输入和使用范围 | 离线证据 |
+| 入口 | 输入和使用范围 | 当前证据 |
 | --- | --- | --- |
-| 无参数 | 固定 GLSL 位置和颜色，允许合并相邻绘制 | 上一轮已验证 B13 编码，未在设备上画图 |
-| `--air FILE` | Metal AIR 或同入口的 metallib，BGRA 单目标，保留原始顶点编号 | 实际 AIR 已编译并在 CPU Vulkan 驱动上绘制，ARM64 已链接，未进行 KGSL 验收 |
-| `YUDI_TU_SERVER=1` | 从配套 B13 生成受限服务端，解码真实共享环和对象表 | 双会话五次交接、提前释放和取消已在软件模型验证，实机待验 |
+| 无参数 | 固定 GLSL 位置和颜色，允许合并相邻绘制 | 仅验证固定绘制和命令编码 |
+| `--air FILE` | Metal AIR 或同入口的 metallib，BGRA 单目标，保留原始顶点编号 | 实际 AIR 已编译并在 CPU Vulkan 驱动上绘制，独立 ARM64 命令未单独验收，受限服务端的实机记录另列 |
+| `YUDI_TU_SERVER=1` | 从配套 B13 生成受限服务端，解码真实共享环和对象表 | 双会话五次交接、提前释放和取消已在软件模型验证。[独立硬件用例](#独立-kgsl-用例)通过，尚未接管桌面 |
 
 ## 受限 B13 服务端
 
 [构建脚本](server.sh)取配套的 B13 文件，用[生成脚本](server-profile.py)裁剪 `server.c` 和 `gen_server.inc` 支持的操作。使用原有 hostcall、命令环、授权和回收路径。没有单独的命令转发进程。实验版在宿主端点返回后释放单个请求区，原 B13 源文件保持不变。
 
 * [编译器入口](server-air.rs)接受客户端上传的库和函数名。函数持有库，管线在编译后持有可执行代码。服务端不预置用例的函数名或对象编号。
-* [绘制入口](server-pass.inc)支持单层 BGRA8、清屏、同一通道多次三角形列表绘制、视口、裁剪和独立颜色与透明度混合，以及一个片元纹理和采样器。共享纹理之间可按矩形复制，也能在纹理与缓冲区之间双向复制。按实际行距处理边缘，一次提交包含一个渲染通道或一次复制。读写两端的授权都持有到围栏完成，未提交即取消则直接释放。sRGB 仅允许原始字节复制。双源混合、一般纹理采样、深度、索引绘制和多通道提交尚未接入。
+* [绘制入口](server-pass.inc)支持单层 BGRA8、清屏、同一通道多次三角形列表绘制、视口、裁剪和独立颜色与透明度混合，以及一个片元纹理和采样器。共享纹理之间可按矩形复制，也能在纹理与缓冲区之间双向复制。按实际行距处理边缘，一次提交包含一个渲染通道或一次复制。同一命令缓冲区的连续编码器可按下述条件共用这个通道。读写两端的授权都持有到围栏完成，未提交即取消则直接释放。sRGB 仅允许原始字节复制。双源混合、一般纹理采样、深度、索引绘制和多通道提交尚未接入。
 * ARM64 复用同一 Turnip 设备、命令池和围栏，直接调用 `tu_CmdCopyBuffer2<A7XX>`，不为复制额外创建颜色附件。源和目标分别按读取、写入权限交还外部队列。状态不明时退出工作进程，不发布完成。测试中的显式读回独立于桌面上屏。
 * [单进程客户端](server-test.c)加载配套 `libxnu_m2v_remote.so`。测试取消后内容不变、提前释放纹理和管线、67×41 与 73×47 两次输出以及行尾哨兵。
 * [双会话测试](surface-pair.py)沿用配套 XnuDrm 描述符转交测试。两个客户端各有独立渲染进程。原插件的 `XcmWindowPublication` 在最后一个写方引用释放时发布属性，`xcmConsumeWindow` 在读锁下核对 seed、恢复代次、布局和像素。所有渲染进程通过共享环的 `facts.generation` 读取同一宿主端点的启动代次。端点重启不沿用旧代次，出错不原地重放命令。
@@ -28,7 +28,32 @@ YUDI_TU_SERVER=1 bash "$s/air.sh" out/tu-server-native "$PWD/out/mesa-cache" --l
 bash "$s/server.sh" out/tu-server-test --model out/tu-server-native out/tu-server-arm/mesa
 ```
 
-ARM64 实验输出为 `out/tu-server-arm/yudi-tu-server`，检查的是 A7XX 绘制、复制、屏障、提交、授权、回收和依赖。只需检查配套 C 对象时可单独运行 `bash tools/gpu-b13/direct/server.sh out/tu-server-objects --arm64`。上述输出不替换默认桌面。设备上线后还需验证硬件、跨应用可见性、实际内存归还与恢复。
+ARM64 实验输出为 `out/tu-server-arm/yudi-tu-server`，检查的是 A7XX 绘制、复制、屏障、提交、授权、回收和依赖。只需检查配套 C 对象时可单独运行 `bash tools/gpu-b13/direct/server.sh out/tu-server-objects --arm64`。上述输出不替换默认桌面。跨应用可见性、实际内存归还与恢复仍须在设备上验收。
+
+## 独立 KGSL 用例
+
+带 `YUDI_TU_SERVER=1` 的 ARM64 构建还会生成 `kgsl-check`。[链接脚本](check-air-link.py)复用服务端的绘制对象、AIR 静态库和 Mesa，只用[测试入口](kgsl-test.c)换下宿主通信库。测试单独打开 KGSL 和系统 DMA heap，不接管桌面命令环。两个进程仍共享物理 GPU，设备重置可能影响桌面。
+
+将 `kgsl-check`、`air/red.air`、`air/alv.air` 放在兼容的隔离测试目录。使用配套的 ARM64 glibc 加载器与库，先启动首故障采集，记录重置计数。只在可恢复的测试环境运行一次。
+
+```sh
+"$LD" --library-path "$LIB" ./kgsl-check red.air alv.air
+```
+
+要求两帧各自完成写入、采样两步，四次提交均完成，六次绘制，检查变更区域、行尾和缓冲释放。退出码须为 0，同时核对 KGSL 故障计数、系统日志和画面恢复。单独记录重置计数，它在空闲时也可能变化。遇到提交或等待失败，立即停载并保留记录，不自动重试。即使通过，也只证明单进程硬件绘制，尚未覆盖真实访客、共享环、跨进程 IOSurface 和桌面。
+
+### 2026 年 12 月 29 日的 yudi 结果
+
+首次提交在等待 GPU 完成时失败。固定版本的 Turnip 通过 16 位指针写入 32 位数组。GCC 优化后的代码将第一组顶点输出值错误地写成零。[修正补丁](turnip-vpc.patch)直接按 32 位打包两个 16 位字段，保留原编译选项，构建时只应用到实验版 Mesa。单独改变着色器对齐仍然失败，最终版本未包含该尝试。
+
+Adreno 730 上核对了两帧，每帧的源图和采样结果各检查 2,747 个像素，行距 320 → 384 字节，行尾和页尾均正确。4 次提交、6 次绘制，两个 DMA-BUF 引用各归还一次，退出无残留。KGSL 全设备 `snapshot/faultcount` 保持 2，未见新增挂起。`reset_count` 从 2831 变成 2832，空闲时也观察到增长。桌面仍运行原 B13，共享显示继续出帧。这里只核对实验程序的两份缓冲引用，没有测量 FKI 系统总回收量或桌面帧率。
+
+| ARM64 产物 | SHA-256 | 运行范围 |
+| --- | --- | --- |
+| `kgsl-check` | `49c4d453990cd4fa1ac781abacb2f370b88da1de1eb7308575054f06090ede5d` | 橙狐下单独运行 |
+| `yudi-tu-server` | `33508f5f409e5b1c7618524709d785a7d592a5496e8a3f3eab3d7eabb98c81f3` | 仅完成构建与链接检查 |
+
+在同一台 Linux 主机用 GCC 11.4.0，从独立导出的源码在新目录构建。两个可执行文件和两份 AIR 输入逐字节相同。中间静态库的 418 个成员中有 91 个名称变化，按顺序比较时 418 个成员的内容均相同。复现时请比较表中的最终产物，详见[不同输出路径](#核对不同输出路径)。
 
 ## 同一通道内的多次绘制
 
@@ -68,9 +93,13 @@ nice -n 19 bash "$s/air.sh" out/tu-pair-air "$PWD/out/mesa-cache" --model-minima
 LP_NUM_THREADS=1 nice -n 19 bash "$s/server.sh" out/tu-pair-test --sample-pair out/tu-pair-air out/tu-server-arm/mesa
 ```
 
+配套 XnuCpuMetal 的管线和通道描述符都声明 8 个颜色槽。模型从配套源码核对这个约定，模拟只有第 0 槽有效的单目标绘制。多目标、仅高位槽有效、初次 `Load`、重复清屏和切换目标仍会被拒绝。
+
+两个编码器使用同一个命令缓冲区和同一张纹理。先 `Clear/Store`，再 `Load/Store`，中间没有可见的读写。服务端保留前一段的绘制引用和目标，重置管线、采样器、视口、裁剪及混合常量。第二段重新绑定资源，无需将中间图像写回再读入。两段仍有各自的命令，无法据此声称减少了跨系统请求。
+
 读方通过配套 B13 命令环上传 [alv_levels](https://github.com/steelbrain/metal2vulkan/blob/d9236a8a11d3b90a1aa27b54e2d74d3891c4d2e5/crates/metal2vulkan-validation/fixtures/public/engine/alv_levels.metal) 的 AIR。使用 `alv_rect` 和 `alv_implicit` 在两个相邻裁剪区采样，输入行距 320 字节，输出行距 384 字节。检查四个版本的内容和行尾，包含偏心矩形以识别上下翻转。第五个版本故意改动一个像素，领取必须被拒绝。
 
-验证结果覆盖 4 次成功采样，共 8 次绘制、4 次纹理上传、10,988 个像素。5 次交接均为原文件标识，第 5 帧拒领，双端没有残留授权。测试用三角形参考头在新输出目录生成，不依赖先前的 ARM64 构建。
+在软件驱动实际完成队列围栏后计数。写方完成 5 次提交，读方 4 次成功采样共 8 次绘制、4 次提交、4 次纹理上传、10,988 个像素。5 次交接均为原文件标识，第 5 帧拒领，双端没有残留授权。测试用三角形参考头在新输出目录生成，不依赖先前的 ARM64 构建。
 
 普通采样也会声明运行时依赖。直连端核对片元纹理与采样器槽号，只在条件与默认着色器变体匹配时接受。归一化坐标、普通加权过滤、非三次过滤和单次各向异性对应四个采样器条件。二维线性 BGRA8 的浮点采样无需额外 sRGB 解码或跨数值类型重解释，对应另外两个纹理条件。其他依赖仍会拒绝。
 
@@ -130,7 +159,7 @@ python3 -B "$s/check-air-link.py" out/tu-server-arm \
 cmp out/tu-server-arm/yudi-tu-server out/tu-link-check/link-0
 ```
 
-## 设备上线后
+## 其他构建方式
 
 先在独立目录核对 glibc、可用 KGSL、DMA heap 和产物摘要。运行 `"$LD" --library-path "$LIB" "$EXE" --air red.air`。输入取 `out/tu-arm64/air/red.air`。需要 A730、围栏完成、像素和行尾正确、仅领取一次、最终 `0 pinned` 及零退出码。失败即停，不能将此程序安装为 `xm2v-hostcall`。
 
@@ -147,4 +176,74 @@ cmp out/tu-server-arm/yudi-tu-server out/tu-link-check/link-0
 YUDI_SURFACE_CLAIM=1 YUDI_SURFACE_METALLIB="$PWD/surface.metallib" ./guest/cli/metal-surface --linked
 ```
 
-该模式每帧释放写方纹理。读方先通过 Mach 端口取得 IOSurface，再由[仅链接进 CLI 的读回用例](guest-reader.mm)调用原插件的领取逻辑。逐行检查 GPU 复制的像素与行尾，核对 seed 未被读取改变。未收到授权、版本错位或像素错误均失败，不能靠重新分配本地镜像通过。应取得两次 `metal-surface claimed` 和匹配的宿主转交记录。该模式不更改已安装的插件或 WindowServer 身份判断，尚未用 Apple SDK 构建或在平板运行。
+同时指定领取和着色器库时，每帧用两个连续编码器分别绘制左侧 24 列和右侧 43 列。首帧左红右蓝，次帧互换，绿色清除底色不应残留。写方每帧只提交一次并释放纹理。读方先通过 Mach 端口取得 IOSurface，再由[仅链接进 CLI 的读回用例](guest-reader.mm)调用原插件的领取逻辑。逐行检查 GPU 复制的像素与行尾，核对 seed 未被读取改变。未收到授权、版本错位或像素错误均失败，不能靠重新分配本地镜像通过。应取得两次 `metal-surface claimed` 和匹配的宿主转交记录。该模式不更改已安装的插件或 WindowServer 身份判断。补丁已在配套源码重放，在 Linux 上独立编译读回比对函数，通过 12 个正确输入，拒绝 72 个单字节损坏输入。独立 arm64 CLI 的实机结果见下节。原生 arm64e 系统插件未切换。
+
+## 橙狐下的双进程实机用例
+
+只有实验程序的 OPEN 带 `0x59540004`。普通 B13 的 `0x59440004` 保持原样。[选择逻辑](tu-worker.h)在原来的渲染子进程读取第一条命令，不移动环的读指针。遇到实验版本，再用宿主配置中的固定路径执行 Turnip，沿用进程号、命令环和授权套接字。未识别的 OPEN 版本直接报错。桌面仍由 B13 和 M2V 渲染。
+
+### 构建和安装
+
+先按上文生成 ARM64 服务端。下面的 `PREPARED` 是已核对的本机橙狐完整运行包目录，包含 `candidate.conf`、整包归档和三份配套脚本。不能用增量包代替它。`SDK` 指向本地 MacOSX26.1.sdk。还需要 Linux ARM64 交叉 GCC、Clang 和 LLD 21。当前实验只接受 [脚本中列出的 B13 配套版本](session-kit.py)。
+
+```sh
+set -eu
+s=tools/gpu-b13/direct
+arm=out/tu-server-arm
+dst=out/tu-session
+mkdir -m 700 "$dst"
+revision=$(sed -n 's/^revision=//p' "$PREPARED/candidate.conf")
+mkdir "$dst/base"
+tar -xzf "$PREPARED/$revision.tar.gz" -C "$dst/base" ./lib/libxnu_m2v.so
+bash "$s/paired-host.sh" "$dst/host" "$dst/base/lib"
+bash "$s/ring-check.sh" "$arm" "$dst/host" "$dst/hw"
+bash "$s/guest-cross.sh" "$dst/guest" "$SDK" "$arm/air/red.air"
+(cd "$dst/guest/cli" && tar --format=ustar --owner=0 --group=0 --mtime=@0 \
+  -cf - metal-surface red.air SHA256SUMS | gzip -n -6 > ../../probe.tgz)
+python3 -B "$s/session-kit.py" "$PREPARED" "$dst/host/xm2v-hostcall" \
+  "$arm/yudi-tu-server" "$dst/session"
+sh "$dst/session/recovery.sh" check
+sha256sum "$dst/probe.tgz" "$s/rec-probe.sh"
+```
+
+* 先在平板的独立临时目录验证 `hw/SHA256SUMS`。令 `LIB` 指向原配套运行包的 `lib`，进入 `hw`，在有 KGSL 和系统 DMA heap 的环境运行以下命令。它使用独立环，不能证明 macOS 已接通。
+
+```sh
+export YUDI_M2V_LD="$LIB/ld-linux-aarch64.so.1" YUDI_M2V_LIB="$LIB"
+export YUDI_TEST_HOST="$PWD/xm2v-hostcall" YUDI_TU_WORKER="$PWD/yudi-tu-server"
+export MESA_SHADER_CACHE_DISABLE=true XDG_RUNTIME_DIR="$PWD" HOME="$PWD" YUDI_M2V_TRACE=1
+"$YUDI_M2V_LD" --library-path "$LIB" ./check red.air
+```
+
+* 仅在已正常停机并释放工作盘后，将 `session` 传入橙狐私有临时目录。核对原选项和整包摘要，依次运行 `sh recovery.sh check`、`sh recovery.sh stage`、`sh recovery.sh select`、`sh /system/bin/yudi-recovery.sh check`。预检失败就停止。原运行包原地保留。若要恢复，在停机后从本次增量包目录执行 `sh recovery.sh restore`，核对恢复的原启动项。
+* 从橙狐菜单普通启动，核对 `.recovery-result` 内的 `launcher_sha256`、`session`、`status=presented` 及宿主进程实际加载路径。把 `rec-probe.sh` 和 `probe.tgz` 放入同一私有临时目录，核对摘要后运行 `sh rec-probe.sh LAUNCHER_SHA SESSION PROBE_TGZ_SHA`。三个位置分别填本次预期的启动器摘要、会话标识和压缩包摘要。脚本通过现有控制台传输，用回执限速，核对压缩包和两个文件的 SHA-256，并执行 `codesign --verify --strict`。检查失败不会运行程序。
+* `guest-cross.sh` 把真实 XnuCpuMetal 实现链接到独立 arm64 命令行程序，不安装 arm64e 系统插件。红色 AIR 配合混合生成黑色，两帧左右互换。写方通过 Metal 命令缓冲写入 67 × 41 的 BGRA 窗口。读方持有同一 IOSurface 的 Mach 端口。需分别证明 CPU 像素可见、版本正确、GPU 确实领取原缓冲并读回两帧，最后对照宿主释放记录。拒绝用新镜像替代领取。
+* 仅在该路径支持桌面需要的命令并由 WindowServer 实际加载后，才能进入[完整组合验收](../../../docs/DEVICE-20261212.md)。独立程序的结果不代表桌面帧率或共享单拷贝已通过。
+
+### 2026 年 12 月 29 日实机记录
+
+* Linux 双进程模型通过。普通 OPEN 不被消费，两条实验环分别进入对应子进程。四帧 10,988 像素通过，第五次刻意修改内容后被拒绝。
+* 平板独立环通过。真实 KGSL 绘制两帧，行距 320 和 384 字节，共 6,178 像素及行尾正确。取消的命令没有改写输出。三份 DMA-BUF 均归还，KGSL 故障计数保持 2。该测试没有经过访客内核。
+* 橙狐运行包 `4aa986db` → `1c1a813d`。复用了 78 个原文件，增量含两个程序、宿主启动脚本、校验清单和入口脚本。正常关机后，原工作盘的干净文件页由 [release-idle](../../boot-menu/memory/release-idle.c) 归还。新进程首次出帧，普通桌面仍使用原 B13 路径。
+* 真实访客初次运行时，首帧的 CPU 像素已正确，GPU 领取失败。读端与写端插件各自包含交接头文件。链接器合并了同名的 `XcmWindowRecord::matches`，读端查询了写端的设备代次，触发受限服务端拒绝。把读端类型限制在本翻译单元，并检查读端目标文件不再导出可合并符号。只重编独立客户端，未更换系统库或重启。
+* 修正后的独立程序 `06d62c74`、宿主 `bf224214`、Turnip 工作进程 `535a934d` 经实机验证。两个进程观察到同一 IOSurface，seed 从 1 到 2 再到 3。两帧各 2,747 像素，CPU、GPU 读回与行尾检查全部通过。六笔数据映射均匹配解除，两个工作进程没有报告渲染错误，KGSL 故障计数保持 2。读端排空后保留数为 0。写端依靠进程退出清理，缺少长期存活时的最终保留数。原桌面仍通过共享路径出帧，宿主上传为 0。桌面直连、性能及组合压力均未验收。
+
+### 干净导出复现
+
+使用同一版 GCC、LLVM 21、SDK 和已锁定的 Mesa、AIR 输入，在不同路径从主仓导出重建。实测的宿主、Turnip、修复版客户端与红色 AIR 的 SHA-256 分别以 `bf224214`、`535a934d`、`06d62c74` 和 `d280555b` 开头，逐字节一致。运行包标识来自启动脚本摘要，重建版固定了外层 gzip 时间戳，解包内容与已装版本一致。原独立环测试工具 `f4f83a78` 的断言带有绝对路径，现使用 `-fmacro-prefix-map`。这个工具未装入桌面包。
+
+### 桌面命令缺口
+
+[命令摘要](desktop-ops-1229.tsv)来自本次普通桌面的 25 个 B13 会话，排除 4 个实验客户端。对每个 PID 的每种操作取已观察到的最大累计值，再按名称相加。仅包含名称、分类和次数。以下命令用同一版本生成的操作表和解码分支比对，无需再启动设备。
+
+```sh
+python3 -B "$s/profile-gap.py" "$dst/host" "$arm" "$s/desktop-ops-1229.tsv"
+```
+
+| 类型 | 结果 | 限制 |
+| --- | --- | --- |
+| 本地查询 | 5 种，28,970 次 | 未发往宿主，不计入传输 |
+| 绘制 | 12 种中 5 种缺少显式分支，共 67,402 次 | 含顶点缓冲绑定 26,122、片元缓冲绑定 21,527、索引绘制 14,015、深度模板状态 3,549 和模板参考值 2,189 |
+| 请求 | 18 种中 8 种缺少显式分支，共 598 次 | 包括带描述符的函数创建 336 和计算管线创建 185 |
+
+同一操作表中，原服务端有 165 个显式分支，受限服务端有 48 个。`case` 仅表示存在显式处理分支，`missing` 表示未找到相应分支，`review` 需人工核对映射。次数不能折算成帧耗时或跨系统往返次数。桌面覆盖还要检查紧凑命令、资源生命周期、着色器参数和支持的格式。

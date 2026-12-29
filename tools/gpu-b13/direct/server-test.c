@@ -5,6 +5,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef YUDI_RING_CHECK
+extern void ring_sync(void *, bool);
+#define SOURCE "B13 KGSL"
+#else
+#define ring_sync(addr, begin) ((void)0)
+#define SOURCE "B13 software model"
+#endif
 
 extern Xm2vTexture *xr_new_shared_plane(Xm2vDevice *, uint64_t, const Xm2vTextureDesc *,
                                         uint64_t, Xm2vBuffer **);
@@ -20,6 +27,10 @@ int main(int argc, char **argv) {
     assert(bytes && fread(bytes, 1, len, fp) == (size_t)len && !fclose(fp));
     Xm2vDevice *d = xm2v_device_open("-", "-", "-");
     assert(d);
+#ifdef YUDI_RING_CHECK
+    char name[128]={0};
+    assert(xm2v_device_name(d,name,sizeof name) && !strcmp(name,"direct B13 Turnip KGSL test"));
+#endif
     Xm2vQueue *q = xm2v_queue_new(d);
     Xm2vLibrary *lib = xm2v_library_new_with_data(d, bytes, len);
     free(bytes);
@@ -45,7 +56,9 @@ int main(int argc, char **argv) {
         assert(t && b && xm2v_buffer_length(b) == span);
         unsigned char *base = xm2v_buffer_contents(b);
         assert(base);
+        ring_sync(base,true);
         memset(base, 0xa5, span);
+        ring_sync(base,false);
         xm2v_buffer_did_modify_range(b, 0, span);
         Xm2vCommandBuffer *c = xm2v_command_buffer_new(q);
         assert(c);
@@ -58,26 +71,31 @@ int main(int argc, char **argv) {
         xm2v_texture_release(t);
         if (i == 2) xm2v_render_pipeline_release(pso);
         assert(xm2v_command_buffer_status(c) == 0);
+        ring_sync(base,true);
         for (unsigned j=0; j<span; ++j) assert(base[j] == 0xa5);
         if (!i) {
             xm2v_command_buffer_release(c);
             // The query flushes deferred release before reading the plane.
             assert(xm2v_last_error());
             for (unsigned j=0; j<span; ++j) assert(base[j] == 0xa5);
+            ring_sync(base,false);
             xm2v_buffer_release(b);
-            puts("B13 software model cancelled=1 unchanged=1");
+            puts(SOURCE " cancelled=1 unchanged=1");
             continue;
         }
+        ring_sync(base,false);
         assert(xm2v_command_buffer_commit(c));
         assert(xm2v_command_buffer_wait_until_scheduled(c));
         assert(xm2v_command_buffer_wait_until_completed(c, 5000));
         assert(xm2v_command_buffer_status(c) == 4);
+        ring_sync(base,true);
         for (unsigned y=0; y<h; ++y) {
             const unsigned char *row = base + pitch*y;
             for (unsigned x=0; x<w; ++x) assert(!memcmp(row+4*x, "\0\0\377\377", 4));
             for (unsigned k=4*w; k<pitch; ++k) assert(row[k] == 0xa5);
         }
-        printf("B13 software model frame=%u pixels=%u pitch=%u padding=ok status=4\n", i, w*h, pitch);
+        ring_sync(base,false);
+        printf(SOURCE " frame=%u pixels=%u pitch=%u padding=ok status=4\n", i, w*h, pitch);
         xm2v_command_buffer_release(c);
         xm2v_buffer_release(b);
     }
