@@ -266,6 +266,7 @@ static void drop_pass(Xm2vCommandBuffer *c) {
     c->copy = {};
     xm2v_texture_release(c->target);
     for (uint32_t i=0; i<c->count; ++i) {
+        xm2v_buffer_release(c->draws[i].indices);
         xm2v_texture_release(c->draws[i].texture);
         xm2v_sampler_release(c->draws[i].sampler);
         xm2v_render_pipeline_release(c->draws[i].state);
@@ -342,8 +343,9 @@ bool xm2v_render_encoder_set_blend_color(Xm2vRenderEncoder *e, float r, float g,
     memcpy(e->cb->blend, color, sizeof(color));
     return true;
 }
-bool xm2v_render_encoder_draw_primitives(Xm2vRenderEncoder *enc, uint64_t prim,
-        uint64_t start, uint64_t count, uint64_t instances, uint64_t base) {
+static bool encode_draw(Xm2vRenderEncoder *enc, uint64_t prim,
+        uint64_t start, uint64_t count, uint64_t instances, uint64_t base,
+        Xm2vBuffer *indices, VkIndexType index_type, int32_t vertex_offset) {
     if (!enc || !enc->cb->bound || prim != 3 || start > UINT32_MAX || count > UINT32_MAX ||
         instances > UINT32_MAX || base > UINT32_MAX || start+count > (1ull<<32) ||
         base+instances > (1ull<<32)) std::_Exit(2);
@@ -362,6 +364,10 @@ bool xm2v_render_encoder_draw_primitives(Xm2vRenderEncoder *enc, uint64_t prim,
     ++c->bound->refs;
     Draw &d = c->draws[c->count++];
     d = {c->bound, c->vp, c->scissor, {}, uint32_t(start), uint32_t(count), uint32_t(instances), uint32_t(base)};
+    d.indices = indices;
+    d.type = index_type;
+    d.vertex_offset = vertex_offset;
+    if (indices) ++indices->refs;
     memcpy(d.color, c->blend, sizeof(d.color));
     if (c->bound->sampled) {
         d.texture=c->textures[c->bound->texture_slot];
@@ -374,6 +380,23 @@ bool xm2v_render_encoder_draw_primitives(Xm2vRenderEncoder *enc, uint64_t prim,
         ++d.sampler->refs;
     }
     return true;
+}
+bool xm2v_render_encoder_draw_primitives(Xm2vRenderEncoder *enc, uint64_t prim,
+        uint64_t start, uint64_t count, uint64_t instances, uint64_t base) {
+    return encode_draw(enc, prim, start, count, instances, base, nullptr, VK_INDEX_TYPE_UINT16, 0);
+}
+bool xm2v_render_encoder_draw_indexed_primitives(Xm2vRenderEncoder *enc, uint64_t prim,
+        uint64_t count, uint64_t type, Xm2vBuffer *indices, uint64_t offset,
+        uint64_t instances, int64_t vertex_offset, uint64_t base) {
+    if (!enc || !indices || indices->dev != enc->cb->dev || indices == enc->cb->target->buf ||
+        type > 1 || vertex_offset < INT32_MIN || vertex_offset > INT32_MAX) std::_Exit(2);
+    const unsigned stride = type ? 4 : 2;
+    // Check the logical grant, never its page-rounded backing or offset+count*stride.
+    if (offset % stride || offset > indices->len ||
+        count > (indices->len - offset) / stride) std::_Exit(2);
+    return encode_draw(enc, prim, offset / stride, count, instances, base, indices,
+                       type ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16,
+                       static_cast<int32_t>(vertex_offset));
 }
 bool xm2v_render_encoder_end(Xm2vRenderEncoder *enc) {
     if (!enc) std::_Exit(2);
@@ -459,7 +482,7 @@ bool xm2v_command_buffer_commit(Xm2vCommandBuffer *c) {
     memcpy(d->clear, c->clear, sizeof(d->clear));
     d->external = t->buf->fd;
     if (!d->import_output() || !d->draw(0, c->count, false, c->draws)) std::_Exit(4);
-    d->retire_samples(c->draws,c->count);
+    d->retire_inputs(c->draws,c->count);
     d->release_output();
     d->rendered = true;
     drop_pass(c);

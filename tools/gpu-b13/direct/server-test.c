@@ -66,7 +66,28 @@ int main(int argc, char **argv) {
             .texture=t, .load_action=2, .store_action=1, .clear_g=1, .clear_a=1}}};
         Xm2vRenderEncoder *e = xm2v_render_encoder_new(c, &pass);
         assert(e && xm2v_render_encoder_set_pipeline(e, pso));
-        assert(xm2v_render_encoder_draw_primitives(e, 3, 0, 3, 1, 0));
+        // Three disjoint regions and one index grant. A non-indexed fallback
+        // would paint the green strip red. The final 32-bit range ends exactly
+        // at the grant limit. Release the client reference before submit.
+        Xm2vBuffer *index = xm2v_buffer_new(d, 32, 0, NULL);
+        assert(index && xm2v_buffer_length(index) == 32);
+        unsigned char *mem = xm2v_buffer_contents(index);
+        assert(mem);
+        ring_sync(mem,true);
+        const uint16_t triangle[3] = {0,1,2};
+        const uint32_t reverse[3] = {3,2,1};
+        memset(mem,0,32);
+        memcpy(mem+2,triangle,sizeof(triangle));
+        memcpy(mem+20,reverse,sizeof(reverse));
+        ring_sync(mem,false);
+        xm2v_buffer_did_modify_range(index,0,32);
+        assert(xm2v_render_encoder_set_scissor(e,0,0,19,h));
+        assert(xm2v_render_encoder_draw_indexed_primitives(e,3,3,0,index,2,1,0,0));
+        assert(xm2v_render_encoder_set_scissor(e,19,0,11,h));
+        assert(xm2v_render_encoder_draw_indexed_primitives(e,3,3,0,index,8,1,0,0));
+        assert(xm2v_render_encoder_set_scissor(e,30,0,w-30,h));
+        assert(xm2v_render_encoder_draw_indexed_primitives(e,3,3,1,index,20,1,-1,2));
+        xm2v_buffer_release(index);
         assert(xm2v_render_encoder_end(e));
         xm2v_texture_release(t);
         if (i == 2) xm2v_render_pipeline_release(pso);
@@ -91,11 +112,14 @@ int main(int argc, char **argv) {
         ring_sync(base,true);
         for (unsigned y=0; y<h; ++y) {
             const unsigned char *row = base + pitch*y;
-            for (unsigned x=0; x<w; ++x) assert(!memcmp(row+4*x, "\0\0\377\377", 4));
+            for (unsigned x=0; x<w; ++x) {
+                const char *want = x>=19 && x<30 ? "\0\377\0\377" : "\0\0\377\377";
+                assert(!memcmp(row+4*x,want,4));
+            }
             for (unsigned k=4*w; k<pitch; ++k) assert(row[k] == 0xa5);
         }
         ring_sync(base,false);
-        printf(SOURCE " frame=%u pixels=%u pitch=%u padding=ok status=4\n", i, w*h, pitch);
+        printf(SOURCE " frame=%u pixels=%u pitch=%u padding=ok status=4 indexed=16+32 base=-1 degenerate=green\n", i, w*h, pitch);
         xm2v_command_buffer_release(c);
         xm2v_buffer_release(b);
     }

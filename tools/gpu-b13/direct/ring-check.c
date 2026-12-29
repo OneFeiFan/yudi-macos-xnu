@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Linux test executable only. Provide three real DMA-BUFs in a private
+// Linux test executable only. Provide six real DMA-BUFs in a private
 // session, not an XNU mapping. Never opens the live hostcall endpoint.
 #define _GNU_SOURCE
 #include "ring.h"
@@ -22,7 +22,7 @@ static struct grant {
     size_t bytes;
     int fd;
     bool bound, dropped;
-} pool[3];
+} pool[6];
 static _Atomic unsigned assigned;
 static void *serve(void *unused) {
     for (;;) {
@@ -51,7 +51,7 @@ static int allocate(size_t n, void **addr) {
 uint32_t xr_guest_connection(void) { return 1; }
 bool xr_view_map(uint32_t owner,uint64_t bytes,struct xr_view *v) {
     unsigned i=atomic_load(&assigned);
-    if (owner!=1 || i>=3 || !xr_map_size(bytes)) return false;
+    if (owner!=1 || i>=6 || !xr_map_size(bytes)) return false;
     struct grant *p=&pool[i];
     p->bytes=bytes;
     p->fd=allocate(xr_map_size(bytes),&p->view.base);
@@ -112,12 +112,12 @@ void xr_guest_close(struct xr_view *v) {
     int status;
     assert(waitpid(child,&status,0)==child && WIFEXITED(status) && !WEXITSTATUS(status));
     assert(!pthread_join(server,NULL) && !close(grants));
-    assert(atomic_load(&assigned)==3);
-    for (unsigned i=0;i<3;i++) {
+    assert(atomic_load(&assigned)==6);
+    for (unsigned i=0;i<6;i++) {
         assert(pool[i].bound && pool[i].dropped);
         assert(!munmap(pool[i].view.base,xr_map_size(pool[i].bytes)) && !close(pool[i].fd));
     }
     assert(!munmap(v->base,XR_RING_BYTES));
     *v=(struct xr_view){0};
-    puts("isolated ring: worker exited, 3 DMA-BUFs bound and released");
+    puts("isolated ring: worker exited, 6 DMA-BUFs bound and released");
 }

@@ -14,9 +14,14 @@
 
 extern "C" int yudi_run_triangles(uint64_t offset, uint32_t count);
 
+struct Allocation {
+    VkDeviceMemory memory{};
+    void *mapped{};
+};
+
 #ifdef YUDI_TU_SERVER
 #include "xnu_m2v.h"
-namespace direct_b13 { struct SampleImage; }
+namespace direct_b13 { struct SampleImage; struct Draw; }
 struct Xm2vBuffer {
     Xm2vDevice *dev;
     unsigned refs;
@@ -25,6 +30,7 @@ struct Xm2vBuffer {
     int fd; // borrowed until drop
     Xm2vDeallocatorFn drop;
     void *ctx;
+    direct_b13::Draw *index_owner{}; // valid only between recording and retirement
 };
 struct Xm2vTexture { Xm2vBuffer *buf; unsigned refs; uint32_t width, height, pitch; uint64_t usage, format; direct_b13::SampleImage *active{}; };
 struct Xm2vSampler { Xm2vDevice *dev; unsigned refs; VkSampler handle; };
@@ -46,6 +52,12 @@ struct Draw {
     Xm2vTexture *texture{};
     Xm2vSampler *sampler{};
     VkDescriptorSet set{};
+    Xm2vBuffer *indices{};
+    VkIndexType type{};
+    int32_t vertex_offset{};
+    VkBuffer index_buffer{};
+    Allocation index_memory{};
+    Draw *next_import{};
 };
 #else
 namespace {
@@ -63,11 +75,6 @@ constexpr Vertex vertices[] = {
 #define CHECK(call) do { VkResult result_ = (call); if (result_ != VK_SUCCESS) { \
     fprintf(stderr, "Turnip failure %d at %s\n", int(result_), #call); return false; \
 } } while (0)
-
-struct Allocation {
-    VkDeviceMemory memory{};
-    void *mapped{};
-};
 
 #ifdef YUDI_TU_SERVER
 struct SampleImage {
@@ -101,6 +108,7 @@ struct Run {
     float clear[4]{};
     VkDescriptorSetLayout sample_layout{};
     VkDescriptorPool sample_pool{};
+    Draw *index_imports{};
     bool sampled{};
     uint32_t texture_slot{}, sampler_slot{};
 #ifdef XR_CPU_AIR
@@ -220,14 +228,15 @@ struct Run {
         return import_plane(external, uint64_t(pitch) * height, false, readback, pixels);
     }
 
-    bool import_plane(int fd, uint64_t size, bool source, VkBuffer &plane, Allocation &backing) {
+    bool import_plane(int fd, uint64_t size, bool source, VkBuffer &plane, Allocation &backing, bool index = false) {
         constexpr auto type = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
         VkExternalMemoryBufferCreateInfo ext{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
         ext.handleTypes = type;
         VkBufferCreateInfo buf{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         buf.pNext = &ext;
         buf.size = size;
-        buf.usage = source ? VK_BUFFER_USAGE_TRANSFER_SRC_BIT : VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        buf.usage = index ? VK_BUFFER_USAGE_INDEX_BUFFER_BIT :
+                    source ? VK_BUFFER_USAGE_TRANSFER_SRC_BIT : VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         CHECK(d->CreateBuffer(device, &buf, nullptr, &plane));
         VkMemoryRequirements req{};
         d->GetBufferMemoryRequirements(device, plane, &req);
@@ -409,14 +418,17 @@ struct Run {
         tu_CmdPipelineBarrier2(cmd, &dep);
     }
 
-    void transfer_ownership(VkCommandBuffer cmd, bool acquire, VkBuffer buffer, bool source) {
-        auto access = source ? VK_ACCESS_2_TRANSFER_READ_BIT : VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    void transfer_ownership(VkCommandBuffer cmd, bool acquire, VkBuffer buffer, bool source,
+                            bool index = false) {
+        auto stage = index ? VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT : VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        auto access = index ? VK_ACCESS_2_INDEX_READ_BIT :
+                      source ? VK_ACCESS_2_TRANSFER_READ_BIT : VK_ACCESS_2_TRANSFER_WRITE_BIT;
         VkBufferMemoryBarrier2 b{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
         b.srcQueueFamilyIndex = acquire ? VK_QUEUE_FAMILY_EXTERNAL : 0;
         b.dstQueueFamilyIndex = acquire ? 0 : VK_QUEUE_FAMILY_EXTERNAL;
-        b.srcStageMask = acquire ? VK_PIPELINE_STAGE_2_NONE : VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        b.srcStageMask = acquire ? VK_PIPELINE_STAGE_2_NONE : stage;
         b.srcAccessMask = acquire ? 0 : access;
-        b.dstStageMask = acquire ? VK_PIPELINE_STAGE_2_TRANSFER_BIT : VK_PIPELINE_STAGE_2_NONE;
+        b.dstStageMask = acquire ? stage : VK_PIPELINE_STAGE_2_NONE;
         b.dstAccessMask = acquire ? access : 0;
         b.buffer = buffer;
         b.size = VK_WHOLE_SIZE;
@@ -447,6 +459,19 @@ struct Run {
         if (!begin_commands(cmd)) return false;
 #ifdef YUDI_TU_SERVER
         if (draws && !prepare_samples(cmd, draws, count)) return false;
+        // Do not keep pointers into a growable draw array while encoding.
+        // It is stable only here, when all encoders have already closed.
+        for (uint32_t i=0; draws && i<count; ++i) {
+            Draw &x=draws[i];
+            auto *buf=x.indices;
+            if (!buf || buf->index_owner) continue;
+            if (!import_plane(buf->fd, buf->len, true, x.index_buffer, x.index_memory, true))
+                return false;
+            transfer_ownership(cmd, true, x.index_buffer, true, true);
+            buf->index_owner=&x;
+            x.next_import=index_imports;
+            index_imports=&x;
+        }
 #endif
         transition(cmd, true, merged || rendered);
         VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -482,7 +507,20 @@ struct Run {
                 if (next.set && (!prev || prev->set != next.set || prev->state != next.state))
                     d->CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, next.state->layout,
                                              0, 1, &next.set, 0, nullptr);
-                tu_CmdDraw<A7XX>(cmd, next.vertices, next.instances, next.first, next.base);
+                if (next.indices) {
+                    if (!prev || prev->indices != next.indices || prev->type != next.type) {
+                        auto ib = next.indices->index_owner->index_buffer;
+#ifdef XR_CPU_AIR
+                        vkCmdBindIndexBuffer(cmd, ib, 0, next.type);
+#else
+                        tu_CmdBindIndexBuffer2KHR<A7XX>(cmd, ib, 0, VK_WHOLE_SIZE, next.type);
+#endif
+                    }
+                    tu_CmdDrawIndexed<A7XX>(cmd, next.vertices, next.instances, next.first,
+                                             next.vertex_offset, next.base);
+                } else {
+                    tu_CmdDraw<A7XX>(cmd, next.vertices, next.instances, next.first, next.base);
+                }
                 prev = &next;
             }
 #else
@@ -500,6 +538,11 @@ struct Run {
             }
         }
         d->CmdEndRendering(cmd);
+#ifdef YUDI_TU_SERVER
+        for (Draw *x=index_imports; x; x=x->next_import) {
+            transfer_ownership(cmd, false, x->index_buffer, true, true);
+        }
+#endif
         transition(cmd, false, merged);
         VkBufferImageCopy2 copy{VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2};
         copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -659,7 +702,14 @@ struct Run {
         return true;
     }
 
-    void retire_samples(Draw *draws, uint32_t count) {
+    void retire_inputs(Draw *draws, uint32_t count) {
+        while (index_imports) {
+            Draw *x=index_imports;
+            index_imports=x->next_import;
+            x->indices->index_owner=nullptr;
+            d->DestroyBuffer(device,x->index_buffer,nullptr);
+            release(x->index_memory);
+        }
         if (!sample_pool) return;
         d->DestroyDescriptorPool(device,sample_pool,nullptr);
         sample_pool={};

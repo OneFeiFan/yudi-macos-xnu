@@ -99,9 +99,9 @@ with a, b, (out/"test.log").open("w+") as log:
         sys.exit(f"client={rc}, host={rh}\n{text[-1900:]}")
     need=("cancelled=1 unchanged=1", "pixels=2747 pitch=320 padding=ok status=4",
           "pixels=3431 pitch=384 padding=ok status=4", "direct B13 retained=0",
-          "pending=0 dead=0 deferred=0", "ring session bindings=3 renderer_error=0",
+          "pending=0 dead=0 deferred=0", "ring session bindings=6 renderer_error=0",
           "failures=0")
-    if any(item not in text for item in need) or text.count("shared map token=") != 3 or text.count("shared unmap token=") != 3:
+    if any(item not in text for item in need) or text.count("shared map token=") != 6 or text.count("shared unmap token=") != 6:
         sys.exit(f"missing pass or drain evidence, inspect {out / 'test.log'}")
     for line in text.replace("\\n", "\n").splitlines():
         if any(key in line for key in ("B13 software", "direct B13 retained=0", "ring drain ", "wire grants=", "ring session ")):

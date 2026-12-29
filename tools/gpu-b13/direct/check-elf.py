@@ -58,7 +58,8 @@ def verify(exe, server=False):
             air.append(line)
         if active and re.search(r"\bbl\s+", line):
             record.append(line)
-    bind = (("tu_CmdCopyBuffer2<(chip)7>", "tu_CmdCopyBufferToImage2<(chip)7>")
+    bind = (("tu_CmdCopyBuffer2<(chip)7>", "tu_CmdCopyBufferToImage2<(chip)7>",
+             "tu_CmdDrawIndexed<(chip)7>", "tu_CmdBindIndexBuffer2KHR<(chip)7>")
             if server else ("tu_CmdBindVertexBuffers2(",))
     for symbol in (*bind, "tu_CmdDraw<(chip)7>",
                    "tu_CmdCopyImageToBuffer2<(chip)7>", "tu_CmdPipelineBarrier2(",
