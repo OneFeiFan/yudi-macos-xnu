@@ -11,7 +11,32 @@ check=runpy.run_path(str(HERE/'input-pair.py'))['joint_actions']
 
 class JointPair(unittest.TestCase):
     def test_joint(self):
-        review=(HERE/'wifi/approve/combined/page.xml').read_text()
+        review='''<page name="yudi_combined_review">
+  <text>
+    <text>YUDI_PRIVATE_OPERATION</text>
+  </text>
+  <text>
+    <text>YUDI_PRIVATE_NAME</text>
+  </text>
+  <text>
+    <text>YUDI_PRIVATE_CODE</text>
+  </text>
+  <text>
+    <text>YUDI_WIFI_LABEL</text>
+  </text>
+  <text>
+    <text>YUDI_WIFI_DETAIL</text>
+  </text>
+  <button>
+    <action function="yudiHost">combined_previous</action>
+  </button>
+  <button>
+    <action function="yudiHost">combined_next</action>
+  </button>
+  <slider>
+    <action function="yudiHost">combined_accept</action>
+  </slider>
+</page>'''
         xml="""<pages><page name="yudi_pick_review"><button>
             <action function="yudiHost">combined_scan</action></button></page>"""+review+"</pages>"
         markers=b'yudi_combined_review combined_scan combined_previous combined_next combined_accept'

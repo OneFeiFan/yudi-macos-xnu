@@ -3,6 +3,11 @@
 # Rebuild OrangeFox's recovery executable from a completed yudi build.
 # The two passes have independent copy-on-write object and source trees.
 set -euo pipefail
+if [[ ${YUDI_REC_APPROVE:-0} != 0 || ${YUDI_REC_JOINT_MENU:-0} != 0 ||
+      ${YUDI_REC_ONBOARD:-0} != 0 || -n ${YUDI_REC_SWITCH_DIR:-} ]]; then
+    echo 'Retired REC menu options. For the original image see tools/reproduce/fox/README.md.' >&2
+    exit 2
+fi
 [[ $UID != 0 && ( $# == 3 || ( $# == 5 && $4 == --history ) ) ]] || {
     echo "usage: bash relink-mtp.sh FOX16 ORIGINAL_BUILD out/NEW_DIR [--history KIT]" >&2; exit 2;
 }
@@ -23,17 +28,6 @@ mkdir "$out"
 passes=(control idle)
 files=${YUDI_REC_FILES:-0}
 [[ $files == 0 || ( $files == 1 && $# == 5 ) ]]
-approve=${YUDI_REC_APPROVE:-0}
-[[ $approve == 0 || ( $approve == 1 && $files == 1 ) ]]
-combined=${YUDI_REC_JOINT_MENU:-0}
-[[ $combined == 0 || ( $combined == 1 && $approve == 1 ) ]]
-onboard=${YUDI_REC_ONBOARD:-0}
-[[ $onboard == 0 || ( $onboard == 1 && $combined == 1 ) ]]
-dual=${YUDI_REC_SWITCH_DIR:-}
-if [[ -n $dual ]]; then
-    [[ $onboard == 1 ]]
-    dual=$(realpath -e "$dual")
-fi
 if [[ $# == 5 ]]; then
     # Original object tree and stock executable are pinned above. Recompute
     # the new menu and every affected compilation unit from the pinned inputs.
@@ -61,12 +55,6 @@ for name in ['twrp.cpp', 'startupArgs.cpp', 'gui/pages.cpp', 'partition.cpp',
 PY
     if [[ $files == 1 ]]; then
         python3 -IB "$here/files/menu-overlay.py" "$orig/inputs/bootable/recovery" "$out/menu"
-        if [[ $approve == 1 ]]; then
-            python3 -IB "$here/wifi/approve/overlay.py" "$out/menu"
-            if [[ -n $dual ]]; then
-                python3 -IB "$here/wifi/switch/menu/release.py" overlay "$dual" "$out/menu"
-            fi
-        fi
     fi
     cp "$kit/SHA256SUMS" "$out/kit.sha256"
     passes=(history)
@@ -83,9 +71,6 @@ for pass in "${passes[@]}"; do
     done
     if [[ $pass == history ]]; then
         if [[ $files == 1 ]]; then
-            if [[ $approve == 1 ]]; then
-                cp "$out/menu/gui/yudi-approve.hpp" "$d/patched/gui/"
-            fi
             # A read-only per-file mount cannot supply an additional header.
             # Give only the GUI its own copy; inputs and existing objects stay read-only.
             cp -a "$orig/inputs/bootable/recovery/gui/." "$d/patched/gui/"
@@ -158,29 +143,6 @@ MOUNT
             grep -aFq 'yudi_pick_review' "$d/recovery"
             grep -aFq '/system/bin/yudi-files' "$d/recovery"
             extra+=(menu/file-menu.patch)
-            if [[ $approve == 1 ]]; then
-                grep -aFq 'yudi_wifi_review' "$d/recovery"
-                grep -aFq 'allow-once' "$d/recovery"
-                extra+=(menu/wifi-menu.patch menu/gui/yudi-approve.hpp)
-                if [[ $combined == 1 ]]; then
-                    for symbol in yudi_combined_review combined_scan combined_previous combined_next combined_accept; do
-                        grep -aFq "$symbol" "$d/recovery"
-                    done
-                    extra+=(menu/combined-menu.patch)
-                    if [[ $onboard == 1 ]]; then
-                        for symbol in yudi_onboard_review onboard_accept Yudi-Exchange.zip yudi-file-first; do
-                            grep -aFq "$symbol" "$d/recovery"
-                        done
-                        extra+=(menu/onboard-menu.patch)
-                        if [[ -n $dual ]]; then
-                            for token in yudi_switch_review switch_scan switch_confirm switch-check switch-run; do
-                                grep -aFq "$token" "$d/recovery"
-                            done
-                            extra+=(menu/switch-menu.patch)
-                        fi
-                    fi
-                fi
-            fi
         fi
         (cd "$out" && sha256sum history/recovery kit.sha256 "${extra[@]}" > history.sha256)
     fi

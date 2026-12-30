@@ -7,9 +7,8 @@ import unittest
 ROOT=Path(__file__).resolve().parents[1]
 F=runpy.run_path(str(ROOT/'tests/test_rec_fit_read.py'))
 R=runpy.run_path(str(ROOT/'tools/boot-menu/memory/fit/start/read.py'))
-K=R['K']
 S=F['BOOT']['SESSION']
-PROOF=f"YUDI_FIT_PAIR_OK slot=_a kernel={K['BUILD_ID']} boot={K['BOOT'][:16]} module={K['MODULE'][:16]}"
+PROOF=f"YUDI_FIT_PAIR_OK slot=_a kernel={R['BUILD_ID']} boot={R['BOOT'][:16]} module={R['MODULE'][:16]}"
 LOG=F['LAUNCH'].replace('FKI_BUDGET',PROOF+'\nFKI_BUDGET')
 PROFILE=(94846976,8)
 
@@ -28,8 +27,8 @@ class Receipt(unittest.TestCase):
     def test_unmatched(self):
         kernel=F['fixture'](64)
         for launch in (F['LAUNCH'],PROOF+'\n'+F['LAUNCH'],LOG+PROOF+'\n',
-                       LOG.replace('_a kernel','_c kernel'),LOG.replace(K['BUILD_ID'],'1'*40),
-                       LOG.replace(K['BOOT'][:16],'0'*16),LOG.replace(K['MODULE'][:16],'1'*16),
+                       LOG.replace('_a kernel','_c kernel'),LOG.replace(R['BUILD_ID'],'1'*40),
+                       LOG.replace(R['BOOT'][:16],'0'*16),LOG.replace(R['MODULE'][:16],'1'*16),
                        LOG+'BOOT_PRECONDITION_FAILED\n',F['LAUNCH']+PROOF+'\n'):
             with self.assertRaises(ValueError):
                 R['read'](launch,kernel,PROFILE,S)

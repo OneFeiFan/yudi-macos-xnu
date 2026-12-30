@@ -7,6 +7,7 @@ from pathlib import Path
 import runpy
 import subprocess
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -121,6 +122,142 @@ class Lifecycle(unittest.TestCase):
                 self.assertFalse(delta or extra)
                 self.assertNotIn("tools/new.sh", files)
                 self.assertEqual(read("tools/demo.sh"), "initial")
+
+
+
+class MacWorktrees(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.main = self.base / "main"
+        self.kernel = self.base / "kernel"
+        self.fox = self.base / "fox"
+        self.main.mkdir()
+        (self.main / "manifests").mkdir()
+        (self.main / V["CATALOG"]).write_text(json.dumps(CONFIG))
+        self.run_check = V["run"]
+        ctx = patch.dict(self.run_check.__globals__, ROOT=self.main)
+        ctx.start()
+        self.addCleanup(ctx.stop)
+
+    @staticmethod
+    def git(root, *args):
+        return subprocess.check_output(
+            ["git", "-C", str(root), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+             "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *args]).decode().strip()
+
+    def init(self, repo):
+        path = getattr(self, repo)
+        path.mkdir(exist_ok=True)
+        self.git(path, "init", "-q", "-b", V["BRANCHES"][repo])
+        nodes, _ = V["repo_catalog"](CONFIG, repo, NODES)
+        for node in nodes.values():
+            for filename in node.get("required", []):
+                f = path / filename
+                if f.exists() or filename == "macos/integration":
+                    continue
+                f.parent.mkdir(exist_ok=True, parents=True)
+                f.write_text("fixture\n")
+        if repo == "kernel":
+            (path / "patches/fixes/series.json").write_text('{"common": [], "fki": []}')
+        if repo == "fox":
+            (path / "macos/versions.json").write_text(json.dumps(dict(integration="a"*40, fki="b"*40)))
+            self.git(path, "update-index", "--add", "--cacheinfo", "160000," + "a"*40 + ",macos/integration")
+            (path / "macos/integration").mkdir()
+        self.git(path, "add", ".")
+        self.git(path, "commit", "-qm", "fixture")
+
+    def check(self, repo, mode="plan", base=None, rev=None):
+        return self.run_check(SimpleNamespace(mode=mode, repo=repo, kernel=self.kernel, fox=self.fox,
+                                              base=base, rev=rev))
+
+    def test_independent_worktrees_and_optional_fixes(self):
+        self.init("kernel")
+        series = self.kernel / "patches/fixes/series.json"
+        diff = series.with_name("demo.diff")
+        diff.write_text("new")
+        self.assertTrue(self.check("kernel")["issues"])
+        series.write_text('{"common":[{"file":"demo.diff"}],"fki":[]}')
+        result = self.check("kernel")
+        self.assertFalse(result["issues"] or result["checks"] or result["main_consumers"])
+        self.assertEqual(result["direct"], ["fki-fixes"])
+        (self.kernel / "source/test.c").write_text("new")
+        self.assertIn("gpu", self.check("kernel")["main_consumers"])
+        (self.kernel / "patches/series").write_text("old")
+        self.assertTrue(self.check("kernel")["issues"])
+        self.assertFalse(self.fox.exists())
+
+    def test_android_and_wrong_upstream_refused_without_switch(self):
+        self.init("kernel")
+        self.git(self.kernel, "branch", "pad6max")
+        with self.assertRaises(ValueError):
+            self.check("kernel", base="pad6max", rev="HEAD")
+        self.git(self.kernel, "switch", "-q", "pad6max")
+        dirty = self.kernel / "source/Makefile"
+        dirty.write_text("Android only")
+        with self.assertRaises(ValueError):
+            self.check("kernel")
+        self.assertEqual(self.git(self.kernel, "branch", "--show-current"), "pad6max")
+        self.assertEqual(dirty.read_text(), "Android only")
+        self.init("main")
+        self.assertFalse(self.check("main")["issues"])
+        result = self.check("all")
+        self.assertTrue(result["issues"])
+        self.assertFalse(result["repositories"]["main"]["issues"])
+
+    def test_fox_pair_is_scoped_to_selected_snapshot(self):
+        self.init("fox")
+        (self.fox / "macos/versions.json").write_text(json.dumps(dict(integration="c"*40, fki="b"*40)))
+        result = self.check("fox")
+        self.assertTrue(result["issues"])
+        self.assertEqual(result["main_consumers"], ["pair"])
+        self.assertFalse(self.check("fox", "sync", "HEAD", "HEAD")["issues"])
+        (self.fox / "macos/ramdisk/system/bin/yudi-launch.sh").unlink()
+        self.assertTrue(any("fox-stock" in s for s in self.check("fox")["issues"]))
+
+    def test_deleted_references_are_not_waived_by_cache(self):
+        self.init("kernel")
+        old = self.kernel / "tools/old.sh"
+        old.write_text("true")
+        caller = old.with_name("caller.sh")
+        caller.write_text("sh tools/old.sh\n")
+        self.git(self.kernel, "add", "tools")
+        self.git(self.kernel, "commit", "-qm", "add")
+        self.git(self.kernel, "rm", "-q", "tools/old.sh")
+        self.git(self.kernel, "commit", "-qm", "remove")
+        first = self.check("kernel", "sync", "HEAD~1", "HEAD")
+        self.assertEqual(len(first["references"]), 1)
+        again = self.check("kernel", "sync", "HEAD~1", "HEAD")
+        self.assertTrue(again["references_reused"] and again["issues"])
+        caller.write_text("true")
+        self.git(self.kernel, "commit", "-qam", "migrate")
+        fixed = self.check("kernel", "sync", "HEAD~2", "HEAD")
+        self.assertFalse(fixed.get("references_reused") or fixed["issues"])
+
+    def test_moving_heads_are_not_a_release_check(self):
+        for repo in V["BRANCHES"]:
+            self.init(repo)
+        tree = self.git(self.kernel, "rev-parse", "HEAD:source")
+        lock = self.main / "manifests/native-rec.json"
+        lock.write_text(json.dumps(dict(fki="b"*40, fki_source=tree, launcher_sha256="c"*64)))
+        with patch.dict(self.run_check.__globals__, cached=lambda _: "待验证"):
+            result = self.check("all", "status")
+        self.assertFalse(result["issues"])
+        self.assertFalse(result["comparison"]["kernel_head_matches_lock"])
+        self.assertTrue(result["comparison"]["kernel_source_at_head_matches_lock"])
+        self.assertTrue(result["comparison"]["kernel_pins_agree"])
+        self.git(self.fox, "branch", "-m", "main")
+        with self.assertRaises(ValueError):
+            self.check("fox")
+        self.assertFalse(self.check("kernel")["issues"])
+
+    def test_bad_consumer_rejected(self):
+        for key, target in [("fki-source", "missing"), ("fki-fixes", "fki")]:
+            raw = deepcopy(CONFIG)
+            raw["repositories"]["kernel"]["components"][key]["affects"] = [target]
+            with self.assertRaises(ValueError):
+                V["repo_catalog"](raw, "kernel", NODES)
 
 
 if __name__ == "__main__":

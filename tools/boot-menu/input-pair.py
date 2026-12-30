@@ -191,7 +191,7 @@ def joint_actions(theme, binary, approval):
 
 
 def switch_api():
-    return runpy.run_path(str(HERE/'wifi/switch/menu/release.py'))
+    return runpy.run_path(str(HERE/'wifi/switch/receipt.py'))
 
 
 def check_image(folder):

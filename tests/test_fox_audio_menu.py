@@ -13,7 +13,7 @@ ROOT=Path(__file__).resolve().parents[1]
 MENU=os.environ.get('YUDI_AUDIO_MENU')
 OUT=os.environ.get('YUDI_FLOW_OUT')
 GEN=runpy.run_path(str(ROOT/'tools/boot-menu/audio-work/menu/stage.py'))
-BASE=runpy.run_path(str(ROOT/'tests/test_fox_combined_menu.py'))['PRE']
+BASE=runpy.run_path(str(Path(__file__).with_name('fox_menu_fixture.py')))['PRE']
 
 
 @unittest.skipUnless(MENU and OUT,'set YUDI_AUDIO_MENU and YUDI_FLOW_OUT to replay against a staged menu')

@@ -24,7 +24,8 @@
       "state": "active",
       "label": "固定的 FKI 内核与宿主模块接口",
       "required": [
-        "tools/boot-menu/memory/fit/host.py"
+        "tools/boot-menu/memory/fit/host.py",
+        "tools/boot-menu/memory/fit/start/read.py"
       ],
       "watch": [
         "source/xnulinux/fki-*",
@@ -40,7 +41,12 @@
         "tools/boot-menu/recovery-kit.py",
         "tools/reproduce/fox/build.sh",
         "tools/reproduce/fox/recipe.sha256",
-        "tools/boot-menu/fox16.refs"
+        "tools/boot-menu/fox16.refs",
+        "tools/boot-menu/pack-recovery.sh",
+        "tools/boot-menu/relink-mtp.sh",
+        "tools/boot-menu/repack-panel.sh",
+        "tools/boot-menu/wifi/switch/receipt.json",
+        "tools/boot-menu/wifi/switch/receipt.py"
       ],
       "watch": [
         "tools/reproduce/fox/*",
@@ -50,7 +56,9 @@
         "tools/boot-menu/fox-inputs.py",
         "tools/boot-menu/check-ramdisk.py",
         "tools/boot-menu/rec-radio.py",
-        "tools/boot-menu/rec-wlan.py"
+        "tools/boot-menu/rec-wlan.py",
+        "tools/boot-menu/device-tree/yudi-device-all.patch",
+        "tools/boot-menu/storage/first/image.sh"
       ]
     },
     "anland": {
@@ -104,7 +112,8 @@
         "tools/boot-menu/share/*",
         "tools/reproduce/wifi/*",
         "tools/installer/network/*",
-        "source/xnulinux/kexts/XnuEthernet/*"
+        "source/xnulinux/kexts/XnuEthernet/*",
+        "tools/boot-menu/rebuild/layout.json"
       ]
     },
     "input": {
@@ -124,7 +133,8 @@
         "tools/boot-menu/input-*",
         "tools/boot-menu/build-input-bridge.py",
         "tools/boot-menu/power-wake/*",
-        "tools/boot-menu/clock-*"
+        "tools/boot-menu/clock-*",
+        "tools/boot-menu/check-runtime.py"
       ]
     },
     "host": {
@@ -170,7 +180,9 @@
         "tools/boot-menu/cpu-core/*",
         "tools/reproduce/check-drivers.sh",
         "tools/boot-menu/read-cpu.sh",
-        "tools/boot-menu/memory/*"
+        "tools/boot-menu/memory/*",
+        "source/xnulinux/scripts/vm-xnu-rebuild.sh",
+        "tools/prepare-kit.py"
       ]
     },
     "payload": {
@@ -311,7 +323,10 @@
         "tools/gpu-b13",
         "tools/guest-tests/context33.py",
         "tools/guest-tests/verify-host-receipt.py",
-        "tools/guest-tests/vk-map-check.c"
+        "tools/guest-tests/vk-map-check.c",
+        "tools/glmark-native",
+        "source/graphics/host/kgsl_renderer.c",
+        "source/graphics/host/vgpu_daemon.c"
       ]
     },
     "legacy-menu": {
@@ -330,19 +345,60 @@
         "tools/boot-menu/storage/resize/pair.py",
         "tools/boot-menu/wifi/native/ledger-exit.sh",
         "tools/boot-menu/wifi/native/rx-exit.sh",
-        "tools/boot-menu/wifi/switch/menu"
+        "tools/boot-menu/wifi/switch/menu",
+        "tools/boot-menu/complete",
+        "tools/boot-menu/joint-day",
+        "tools/boot-menu/ram-profile",
+        "tests/fox_combined_flow.c",
+        "tests/run_fox_combined_flow.sh",
+        "tests/test_fox_combined_flow.py",
+        "tests/test_fox_combined_menu.py",
+        "tests/test_fox_wifi_switch_menu.py",
+        "tests/test_rec_fit_live.py",
+        "tools/boot-menu/memory/fit/start/guard.sh.in",
+        "tools/boot-menu/memory/fit/start/kit.py",
+        "tools/boot-menu/wifi/approve/overlay.py"
       ]
     },
     "audit-tests": {
       "state": "active",
       "label": "REC 专项回放与离线用例",
       "required": [
-        "tests/test_fox_status.py"
+        "tests/test_fox_status.py",
+        "tests/fox_menu_fixture.py"
       ],
       "watch": [
         "tests/test_fox_*",
         "tests/test_rec_*",
-        "tests/test_gpu_*"
+        "tests/test_gpu_*",
+        "tests/fki_submit.c",
+        "tests/gpu_native_vm/*",
+        "tests/rec_bt_vm/*",
+        "tests/rec_pointer_vm/*",
+        "tests/rec_share_vm/*",
+        "tests/rec_tools_vm/*",
+        "tests/rec_wifi_vm/*",
+        "tests/test_scanout_delta.py",
+        "tests/test_guest_accept_stage.py",
+        "tools/gpu-native/tests/*"
+      ]
+    },
+    "legacy-notes": {
+      "state": "retired",
+      "label": "旧版开源计划与已退出的安装说明",
+      "replacement": "management",
+      "absent": [
+        "docs/REC-DESKTOP-WIFI.md",
+        "docs/REC-REBUILD.md",
+        "docs/REC-HEADROOM.md",
+        "docs/REPRODUCIBILITY.md",
+        "source/yudi-integration/task_plan.md",
+        "source/yudi-integration/docs/ANLAND.md",
+        "source/yudi-integration/docs/ARCHITECTURE.md",
+        "source/yudi-integration/docs/BENCHMARKS.md",
+        "source/yudi-integration/docs/GPU-PLAN.md",
+        "source/yudi-integration/docs/SETUP.md",
+        "docs/REC-DERIVED.md"
       ]
     }
   },
@@ -364,43 +420,183 @@
     "source/README.md",
     "source/yudi-integration/README.md",
     "tools/device-launch/README.md",
-    "tools/guest-tests/README.md"
+    "tools/guest-tests/README.md",
+    "docs/REPRODUCIBLE-RESULTS.md",
+    "docs/VALIDATION.md",
+    "source/yudi-integration/docs/ASSETS.md",
+    "docs/REC-BLUETOOTH.md",
+    "docs/REC-FIT.md",
+    "docs/REC-LOCATION.md",
+    "docs/REC-SHARE.md",
+    "docs/REC-TOOLS.md",
+    "docs/REC-TRACKPAD.md",
+    "docs/REC-WIFI-NATIVE.md",
+    "tools/boot-native/README.md",
+    "tools/gpu-native/README.md",
+    "docs/REC-COMBINED.md",
+    "docs/REC-TRANSFER-CONTINUITY.md",
+    "docs/REC-FIT-START.md",
+    "docs/REC-DESKTOP-FETCH.md",
+    "docs/REC-ONBOARD.md",
+    "docs/REC-INPUT-RESUME.md"
   ],
-  "review_groups": [
-    {
-      "reason": "旧组合菜单及音频、文件回放。先核对仍需的行为，迁移用例后再撤旧入口。",
-      "callers": [
-        "tests/run_fox_combined_flow.sh",
-        "tests/test_fox_audio_menu.py",
-        "tests/test_fox_onboard.py",
-        "tests/test_fox_switch_delivery.py"
-      ],
-      "removed": [
-        "tests/test_fox_combined_flow.py",
-        "tests/test_fox_combined_menu.py",
-        "tests/test_fox_wifi_switch_menu.py"
+  "repositories": {
+    "kernel": {
+      "components": {
+        "fki-source": {
+          "state": "active",
+          "label": "REC 宿主实际编译的内核与 FIT 回执",
+          "required": [
+            "source/Makefile",
+            "source/Kconfig",
+            "tools/prepare-build.sh",
+            "patches/rec-fit/fit.json",
+            "patches/rec-fit/kernel.sha256"
+          ],
+          "watch": [
+            "source/*",
+            "patches/rec-fit/0001-fki-contig-fill.patch"
+          ],
+          "affects": [
+            "fki"
+          ]
+        },
+        "fki-build": {
+          "state": "active",
+          "label": "ACK 独立重建与工具链",
+          "required": [
+            "tools/reproduce-fki.sh",
+            "patches/rec-fit/toolchain.sha256"
+          ],
+          "needs": [
+            "fki-source"
+          ]
+        },
+        "fki-fixes": {
+          "state": "experiment",
+          "label": "可选开发修复，默认构建不应用",
+          "required": [
+            "patches/fixes/series.json"
+          ],
+          "watch": [
+            "patches/fixes/*.diff"
+          ],
+          "until": "按需挑选，核对适用性、单独构建和验证。只有合入 source/ 后才计入实装候选。"
+        },
+        "fki-origin": {
+          "state": "dependency",
+          "label": "通用补丁来源与历史归属",
+          "required": [
+            "patches/README.md"
+          ],
+          "watch": [
+            "patches/[0-9][0-9]-*/*",
+            "patches/xiaomi/*"
+          ],
+          "until": "保留来源、署名和许可。替代来源可追溯且无再生成或恢复依赖后复核。"
+        },
+        "fki-old-series": {
+          "state": "retired",
+          "label": "旧系列选择器和整套 FKI 补丁",
+          "replacement": "fki-source",
+          "absent": [
+            "patches/series",
+            "patches/series.xiaomi",
+            "patches/yudi-fki-gki-5.10.272.patch"
+          ]
+        }
+      },
+      "documents": [
+        "README.md",
+        "CHANGELOG.md",
+        "docs/building.md",
+        "docs/writing-guide.md",
+        "docs/verification.md",
+        "patches/fixes/README.md",
+        "patches/RENUMBER-r17.md"
       ]
     },
-    {
-      "reason": "旧 FIT 启动记录读取器。先查依赖该读取器的回放是否已迁移。",
-      "callers": [
-        "tools/boot-menu/memory/fit/start/read.py"
-      ],
-      "removed": [
-        "tools/boot-menu/memory/fit/start/kit.py"
-      ]
-    },
-    {
-      "reason": "旧 Wi-Fi 菜单分支。配对和重打包脚本仍有其他调用方，先拆分旧分支并复核固定摘要与脚本行号依赖。",
-      "callers": [
-        "tools/boot-menu/input-pair.py",
-        "tools/boot-menu/relink-mtp.sh",
-        "tools/boot-menu/repack-panel.sh"
-      ],
-      "removed": [
-        "tools/boot-menu/wifi/approve/overlay.py",
-        "tools/boot-menu/wifi/switch/menu/release.py"
+    "fox": {
+      "components": {
+        "fox-device": {
+          "state": "active",
+          "label": "设备树、板级配置和原恢复环境",
+          "required": [
+            "BoardConfig.mk",
+            "device.mk",
+            "twrp_yudi.mk",
+            "macos/REVISIONS",
+            "macos/fox16.refs",
+            "macos/modules.sha256",
+            "patches/0002-fix-data-wipe-immutable-metadata.patch",
+            "patches/0004-wipe-stop-mtp-before-format.patch",
+            "patches/0005-gui-listbox-language.patch",
+            "patches/0006-vold-clone-profile-decrypt.patch",
+            "patches/0007-skip-absent-removable-partitions.patch"
+          ],
+          "watch": [
+            "AndroidProducts.mk",
+            "vendorsetup.sh",
+            "proprietary-files.txt",
+            "prebuilt/*",
+            "recovery/*",
+            "patches/*.patch"
+          ],
+          "affects": [
+            "recovery"
+          ]
+        },
+        "fox-stock": {
+          "state": "dependency",
+          "label": "原菜单与 ramdisk，仅供恢复镜像重建和恢复",
+          "required": [
+            "macos/ramdisk.sha256",
+            "macos/patches/0008-standalone-recovery.patch",
+            "macos/ramdisk/system/bin/yudi-frames.sh",
+            "macos/ramdisk/system/bin/yudi-launch.sh",
+            "macos/ramdisk/system/bin/yudi-recovery.sh",
+            "macos/ramdisk/system/bin/yudi-select.sh",
+            "macos/ramdisk/system/bin/yudi-stop.sh",
+            "macos/ramdisk/system/bin/yudi-storage.sh",
+            "macos/ramdisk/twres/languages/zh_CN.xml"
+          ],
+          "watch": [
+            "macos/patches/*",
+            "macos/ramdisk/*"
+          ],
+          "needs": [
+            "fox-device"
+          ],
+          "affects": [
+            "recovery"
+          ],
+          "until": "原镜像构建、回退与摘要核对均已解除依赖后复核。当前桌面入口由主仓提供。"
+        },
+        "fox-pair": {
+          "state": "active",
+          "label": "原生配套版本和集成提交",
+          "required": [
+            ".gitmodules",
+            "macos/integration",
+            "macos/versions.json",
+            "macos/verify.sh"
+          ],
+          "needs": [
+            "fox-stock"
+          ],
+          "affects": [
+            "pair"
+          ]
+        }
+      },
+      "documents": [
+        "README.md",
+        "CHANGELOG.md",
+        "macos/README.md",
+        "patches/README.md",
+        "docs/building.md",
+        "docs/verification.md"
       ]
     }
-  ]
+  }
 }

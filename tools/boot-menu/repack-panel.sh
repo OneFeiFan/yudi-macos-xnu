@@ -4,6 +4,11 @@
 # The old MTP pair and history-capable recovery have distinct provenance.
 # Never use the two-pass MTP executable to serve the new menu.
 set -euo pipefail
+if [[ ${YUDI_REC_APPROVE:-0} != 0 || ${YUDI_REC_JOINT_MENU:-0} != 0 ||
+      ${YUDI_REC_ONBOARD:-0} != 0 || -n ${YUDI_REC_SWITCH_DIR:-} ]]; then
+    echo 'Retired REC menu options. For the original image see tools/reproduce/fox/README.md.' >&2
+    exit 2
+fi
 # Nested panel builds parse the English readelf Machine field. Keep UTF-8
 # for the Chinese menu sources, independent of the workstation locale.
 export LC_ALL=C.UTF-8
@@ -27,24 +32,12 @@ check 3f882128c37db0c71c81e8a9cca92387c012cab722507bce441460ea1e5279b2 "$orig/ki
 extra=()
 history=0
 files=${YUDI_REC_FILES:-0}
-approve=${YUDI_REC_APPROVE:-0}
-[[ $approve == 0 || ( $approve == 1 && $files == 1 ) ]]
-combined=${YUDI_REC_JOINT_MENU:-0}
-[[ $combined == 0 || ( $combined == 1 && $approve == 1 ) ]]
-onboard=${YUDI_REC_ONBOARD:-0}
-[[ $onboard == 0 || ( $onboard == 1 && $combined == 1 ) ]]
 [[ $files == 0 || ( $files == 1 && ${4:-} == --history && -n ${YUDI_REC_KIT:-} ) ]]
 if [[ $files == 1 ]]; then
     files_kit=$(realpath -e "$YUDI_REC_KIT")
     (cd "$files_kit" && sha256sum -c --quiet --strict SHA256SUMS)
 fi
 if [[ ${4:-} == --history ]]; then history=1; fi
-dual=${YUDI_REC_SWITCH_DIR:-}
-if [[ -n $dual ]]; then
-    [[ $history == 1 && $onboard == 1 ]]
-    YUDI_REC_SWITCH_DIR=$(realpath -e "$dual")
-    export YUDI_REC_SWITCH_DIR
-fi
 wake_input=${YUDI_REC_WAKE_INPUT:-0}
 [[ $wake_input == 0 || ( $wake_input == 1 && $history == 1 &&
     ${YUDI_REC_ACCESSIBILITY:-0} == 1 && ${YUDI_REC_PEN:-0} == 1 &&
@@ -107,34 +100,13 @@ if patch != (kit/'yudi-device-menu.patch').read_bytes():
     raise ValueError('Unexpected device theme')
 import os
 extra=()
+if any((link/'menu'/name).exists() for name in
+       ('wifi-menu.patch','combined-menu.patch','onboard-menu.patch','switch-menu.patch')):
+    raise ValueError('Retired menu overlay in relink inputs')
 if os.environ.get('YUDI_REC_FILES','0')=='1':
     picker = runpy.run_path(str(here/'files/menu-overlay.py'))
     picker['overlay'](fox,new)
     extra=tuple('gui/'+n for n in picker['EXTRA'])
-    if os.environ.get('YUDI_REC_APPROVE','0')=='1':
-        page=runpy.run_path(str(here/'wifi/approve/overlay.py'))
-        both=os.environ.get('YUDI_REC_JOINT_MENU','0')=='1'
-        first=os.environ.get('YUDI_REC_ONBOARD','0')=='1'
-        page['apply'](new,both,first)
-        entry=link/'menu'/page['ONBOARD']
-        if first != entry.exists() or (first and entry.read_bytes()!=(new/page['ONBOARD']).read_bytes()):
-            raise ValueError('Wrong first fetch build')
-        patch_file=link/'menu'/page['COMBINED']
-        if both != patch_file.exists() or (both and patch_file.read_bytes()!=(new/page['COMBINED']).read_bytes()):
-            raise ValueError('Wrong combined menu build')
-        extra+=(page['HEADER'],)
-        if (new/page['MENU']).read_bytes()!=(link/'menu'/page['MENU']).read_bytes():
-            raise ValueError('Wrong wireless menu build')
-    elif (link/'menu/wifi-menu.patch').exists():
-        raise ValueError('Wireless menu needs explicit approval option')
-    duo=os.environ.get('YUDI_REC_SWITCH_DIR')
-    switch_patch=link/'menu/switch-menu.patch'
-    if bool(duo)!=switch_patch.exists():
-        raise ValueError('Use the same wireless switch option as the menu build')
-    if duo:
-        runpy.run_path(str(here/'wifi/switch/menu/release.py'))['overlay'](Path(duo),new)
-        if switch_patch.read_bytes()!=(new/'switch-menu.patch').read_bytes():
-            raise ValueError('Wrong dual hotspot menu')
     if (new/'file-menu.patch').read_bytes()!=(link/'menu/file-menu.patch').read_bytes():
         raise ValueError('Wrong file menu build')
 elif (link/'menu/file-menu.patch').exists() or (link/'history/patched/gui/pick.hpp').exists():
@@ -192,11 +164,6 @@ fi
 if [[ $wake_input == 1 ]]; then
     python3 -IB "$here/input-resume/guided.py" "$out/kit"
 fi
-if [[ -n $dual ]]; then
-    python3 -IB "$here/wifi/switch/menu/release.py" launcher "$YUDI_REC_SWITCH_DIR" "$out/kit"
-    install -m 0755 "$out/kit/$bin_dir/yudi-recovery.sh" "$tmp/root/system/bin/yudi-recovery.sh"
-    cmp "$files_kit/rec-files/Yudi-Exchange.zip" "$YUDI_REC_SWITCH_DIR/system/bin/yudi-files/Yudi-Exchange.zip"
-fi
 panel=system/bin/yudi-native-display
 install -m 0755 "$out/kit/device/xiaomi/yudi/recovery/root/$panel" "$tmp/root/$panel"
 if [[ $# == 5 && $history == 0 ]]; then
@@ -228,52 +195,12 @@ if [[ $# == 5 && $history == 0 ]]; then
 fi
 if [[ $files == 1 ]]; then
     python3 -IB "$here/rec-files.py" "$files_kit" --ramdisk "$tmp/root"
-    if [[ $onboard == 1 ]]; then
-        python3 -IB "$here/files/onboard/kit.py" "$files_kit" --ramdisk "$tmp/root"
-    fi
-    if [[ $approve == 1 ]]; then
-        install -m 0755 "$files_kit/rec-wlan/yudi-wifi-offers" "$tmp/root/system/bin/yudi-wifi-offers"
-    fi
 fi
 python3 -B "$here/check-ramdisk.py" "$out/kit" "$tmp/root"
-bootfs=("$bin/mkbootfs")
-if [[ $onboard == 1 ]]; then
-    # mkbootfs applies system/bin/* after chmod. Supply one fs_config_files
-    # record, keeping its built-in ownership and mode policy for all other paths.
-    python3 -IB - "$tmp/config/system/etc/fs_config_files" <<'CONFIG'
-from pathlib import Path
-import struct,sys
-path=Path(sys.argv[1])
-path.parent.mkdir(parents=True)
-name=b'system/bin/yudi-files/Yudi-Exchange.zip'
-length=(16+len(name)+1+7)&~7
-with path.open('xb') as f:
-    f.write(struct.pack('<HHHHQ',length,0o644,0,0,0)+name.ljust(length-16,b'\0'))
-CONFIG
-    bootfs+=(-d "$tmp/config")
-fi
-"${bootfs[@]}" "$tmp/root" | nice -n 12 "$bin/lz4" -l -12 --favor-decSpeed > "$tmp/ramdisk"
-python3 -B "$mk/mkbootimg.py" --ramdisk "$tmp/ramdisk" --pagesize 4096 \
-    --header_version 4 --os_version 12.0.0 --os_patch_level 2025-09 --output "$tmp/recovery.img"
-# Replay the experiment's AVB settings, including its public test-key salt.
-python3 -B "$avb/avbtool.py" add_hash_footer --image "$tmp/recovery.img" \
-    --partition_size 104857600 --partition_name recovery --algorithm SHA256_RSA4096 \
-    --key "$key" --salt e9c94d79da8a313f027d5862163a7645929c04dbd2b6d7d91c9147aed15e6be8 \
-    --prop "com.android.build.recovery.fingerprint:$(cat "$prod/build_fingerprint.txt")" \
-    --prop com.android.build.boot.os_version:16 --prop com.android.build.boot.security_patch:2026-08-01 \
-    --rollback_index 1
-info() {
-    python3 -B "$avb/avbtool.py" info_image --image "$1" |
-        grep -vE 'Original image size|VBMeta offset|Image Size:|Salt:|Digest:'
-}
-info "$prod/recovery.img" > "$tmp/old.info"
-info "$tmp/recovery.img" > "$tmp/new.info"
-cmp "$tmp/old.info" "$tmp/new.info"
-python3 -B "$avb/avbtool.py" verify_image --image "$tmp/recovery.img" --key "$key"
-python3 -B -c 'import pathlib,runpy,sys; runpy.run_path(sys.argv[1])["check_image"](pathlib.Path(sys.argv[2]))' \
-    "$here/check-ramdisk.py" "$tmp/recovery.img"
-python3 -B "$mk/unpack_bootimg.py" --boot_img "$tmp/recovery.img" --out "$tmp/check"
-"${bootfs[@]}" "$tmp/root" | cmp - <(lz4 -dc "$tmp/check/ramdisk")
+"$bin/mkbootfs" "$tmp/root" | nice -n 12 "$bin/lz4" -l -12 --favor-decSpeed > "$tmp/ramdisk"
+source "$here/pack-recovery.sh"
+pack_yudi_recovery "$prod/recovery.img" allow-salt-change
+"$bin/mkbootfs" "$tmp/root" | cmp - <(lz4 -dc "$tmp/check/ramdisk")
 mv "$tmp/recovery.img" "$out/recovery.img"
 artifacts=(recovery.img kit/SHA256SUMS)
 if [[ $history == 1 ]]; then
@@ -281,12 +208,6 @@ if [[ $history == 1 ]]; then
         twres/pages/reboot.xml twres/languages/{en,zh_CN}.xml) > "$out/ramdisk.sha256"
     if [[ $files == 1 ]]; then
         (cd "$tmp/root" && sha256sum system/bin/yudi-files/{ld-linux-aarch64.so.1,libc.so.6,libcrypto.so.3,yudi-file-picked}) >>"$out/ramdisk.sha256"
-    fi
-    if [[ $approve == 1 ]]; then
-        (cd "$tmp/root" && sha256sum system/bin/yudi-wifi-offers) >>"$out/ramdisk.sha256"
-    fi
-    if [[ $onboard == 1 ]]; then
-        (cd "$tmp/root" && sha256sum system/bin/yudi-files/{yudi-file-first,Yudi-Exchange.zip}) >>"$out/ramdisk.sha256"
     fi
     artifacts+=(ramdisk.sha256)
 fi

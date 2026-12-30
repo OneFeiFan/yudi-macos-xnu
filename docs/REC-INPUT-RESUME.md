@@ -1,8 +1,8 @@
 # 独立模式的输入恢复候选
 
-本页保留单项开发记录。后续进展见[独立桌面 6e4ab088](REC-JOINT-HOME.md)。新版输入程序已随橙狐装机，换笔后的第一划待实测。
+本页保留单项开发记录。后续进展见[独立桌面 6e4ab088](https://github.com/OneFeiFan/yudi-macos-xnu/blob/cffb2de923197b4550fc91c7fd302dddee3b17fc/docs/REC-JOINT-HOME.md)。新版输入程序已随橙狐装机，换笔后的第一划待实测。
 
-**仅通过离线回放和 ARM64 静态链接。** 这是[键盘与触控笔配套](REC-JOINT-INPUT.md)可选的宿主输入实现。默认启动、显示桥、访客驱动和已配对的原件保持不变。
+**仅通过离线回放和 ARM64 静态链接。** 这是[键盘与触控笔配套](https://github.com/OneFeiFan/yudi-macos-xnu/blob/cffb2de923197b4550fc91c7fd302dddee3b17fc/docs/REC-JOINT-INPUT.md)可选的宿主输入实现。默认启动、显示桥、访客驱动和已配对的原件保持不变。
 
 ## 故障与依据
 
@@ -41,13 +41,13 @@ python3 -B tools/boot-menu/input-resume/build.py out/rec-input-wake/candidate
 
 ## 带快捷键的镜像
 
-按[组合装配](REC-COMBINED.md#装配一个可恢复的组合)准备输入。保留原重链结果，设置新的 `IMAGE` 和 `PREPARED` 路径。重打包命令额外使用 `YUDI_REC_WAKE_INPUT=1`，保持 `YUDI_REC_ACCESSIBILITY=1 YUDI_REC_PEN=1 YUDI_REC_KEYBOARD=1`，不同时启用实验音频。[可选构建](../tools/boot-menu/input-resume/guided.py)核对原快捷键版摘要，只在本轮未封装的暂存目录装入新程序。已生成的镜像及其目录不能就地替换。保留上一版作为成对恢复点。
+旧组合菜单已退役。[唤醒输入构建](../tools/boot-menu/input-resume/guided.py)只更新独立输入程序，需匹配原快捷键版摘要和新暂存目录。原菜单镜像使用[恢复镜像配方](../tools/reproduce/fox/README.md)，保留已核对的成对恢复点。
 
 实际带快捷键的 ARM64 程序摘要以 `574de2f9` 开头。原程序为 `b7d2d732`。离线配套差分确认，只有 `system/bin/yudi-native-display` 与两项配套记录改变。按键、笔、触摸均待真实挂起后验收。电池上报实验未并入此镜像。
 
 ## 桌面工作中更换笔设备节点
 
-[独立桌面](REC-JOINT-DAY.md)的 `e7f4e3b6` 配套使用 `7e3a5d7c`。它已有[唤醒首笔保护](REC-INPUT-DAY.md)。这一轮覆盖桌面保持唤醒时的另一种情况。旧节点改名后仍有目录项、未报挂断，原名已经指向另一个输入设备。旧读端只检查链接数，仍可发送旧压力变化。若更换时原笔正落下，显示桥还会定期刷新旧状态。两种笔的离线对照都观察到访客 HID 连续四次刷新仍保持按下。
+[独立桌面](https://github.com/OneFeiFan/yudi-macos-xnu/blob/cffb2de923197b4550fc91c7fd302dddee3b17fc/docs/REC-JOINT-DAY.md)的 `e7f4e3b6` 配套使用 `7e3a5d7c`。它已有[唤醒首笔保护](REC-INPUT-DAY.md)。这一轮覆盖桌面保持唤醒时的另一种情况。旧节点改名后仍有目录项、未报挂断，原名已经指向另一个输入设备。旧读端只检查链接数，仍可发送旧压力变化。若更换时原笔正落下，显示桥还会定期刷新旧状态。两种笔的离线对照都观察到访客 HID 连续四次刷新仍保持按下。
 
 [可重放补丁](../tools/boot-menu/input-resume/pen-rebind.patch)把已有的同名节点身份检查复用到输入目录变动通知。即使内核未接受 BOOTTIME 时钟，也会记住打开时的节点名。目录变动后先比对旧读端和当前路径的设备号、inode，再决定是否读取积压事件。节点更换后使用原有取消、重新选择和抬笔确认机制，新笔仍落下时须先抬起。没有额外轮询、后台进程或协议。键盘、触摸、桥、访客 HID、显示时序和绘制代码保持原样。
 

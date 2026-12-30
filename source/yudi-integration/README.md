@@ -4,7 +4,7 @@
 
 - [diagnostics/](diagnostics/) 提供首故障采集、画面与日志关联、REC 控制台传输及访客 CPU 采样。各工具的运行环境以[实机验收记录](../../docs/DEVICE-20261212.md)和所选运行包为准。
 - [macos27/](macos27/) 保留磁盘镜像工具与来源清单。
-- [docs/](docs/) 记录上游项目及早期 Android、Venus 实验。旧路径仅用于读历史记录。现用的 Anland 协议放在 [vendor/anland/common](../../vendor/anland/common/)。
+- [来源清单](docs/ASSETS.md) 保留原始目录与许可映射。早期 Android、Venus 实验按[历史索引](../../docs/REPRODUCIBLE-RESULTS.md#查旧版本)查阅。现用的 Anland 协议放在 [vendor/anland/common](../../vendor/anland/common/)。
 
 ## 许可
 

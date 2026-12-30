@@ -1,6 +1,6 @@
 # 切换热点时，文档送到平板了吗
 
-本页保留单项开发记录。后续进展见[独立桌面 6e4ab088](REC-JOINT-HOME.md)。新版分发包已随橙狐装机，已下载的旧助手需另行更新。实机收发待验证。
+本页保留单项开发记录。后续进展见[独立桌面 6e4ab088](https://github.com/OneFeiFan/yudi-macos-xnu/blob/cffb2de923197b4550fc91c7fd302dddee3b17fc/docs/REC-JOINT-HOME.md)。新版分发包已随橙狐装机，已下载的旧助手需另行更新。实机收发待验证。
 
 发送后如果没有收到完整确认，请保留原件，先检查平板的收件目录。若已有同名副本，请核对内容。确认缺失后再授权发送。助手不会自动重发。
 
@@ -8,7 +8,7 @@
 
 这是一项离线候选。实装配套仍为源码树 `2b395354`、启动器 `e7f4e3b6`、恢复镜像 `2150dc81`。镜像清单与安装包中的 Finder ZIP `789ef796`、首取控制器 `2512ec1f` 和日常收件控制器 `5d54dd93` 一致。首取控制器只负责分发助手。传送个人文档时由日常控制器处理。
 
-[已有上下线测试](../tests/test_fox_combined_flow.py)包括外网通断时本地传输继续和拒绝旁路客户端。这里模拟已经建立的本地连接中途断开。未观察到真机从热点 A 切到 B 一定会断开本地通道。
+[历史上下线测试](REC-COMBINED.md#文件上传中途断网与恢复)包括外网通断时本地传输继续和拒绝旁路客户端。这里模拟已经建立的本地连接中途断开。未观察到真机从热点 A 切到 B 一定会断开本地通道。
 
 ## 可复现的缺口
 
@@ -61,16 +61,7 @@ python3 -IB tools/boot-menu/files/continuity/stage.py \
 
 ## 首取联合候选
 
-[联合构建器](../tools/boot-menu/joint-day/files.py)已支持显式启用。先按联合构建的原有方法调用 `rebuild/bundle.py` 的 `unpack` 并由 `KIT['materialize']` 从 `inputs/components` 生成一份全新、可丢弃的初始安装器。对未修改的安装器只调用一次以下入口。不要把原有实装目录作为输出，也不要先构建默认助手再运行这一步。
-
-```python
-from pathlib import Path
-import runpy
-files = runpy.run_path('tools/boot-menu/joint-day/files.py')
-changes = files['apply'](kit, inputs/'projection', inputs/'client', continuity=True)
-```
-
-`kit` 和 `inputs` 是当前构建私有目录中的 `Path`，均在主仓 `out/` 下。交叉编译沿用原 ARM64 工具链、站点运行库与固定的 `libssl-dev_3.0.13-0ubuntu3.18_arm64.deb`，用 `YUDI_FILES_SSL_DEV` 传入该包。返回值只含 `system/bin/yudi-files/Yudi-Exchange.zip` 与 `system/bin/yudi-files/yudi-file-first` 两个 CPIO 条目的字节。安装器的客户端、桌面锁、互传及首取配套同时更新，投影只换 ZIP。完整镜像还要沿用同一批的双热点投影、启动器核验、镜像与安装器封装。单独套用这两件不能生成可安装的恢复镜像。
+旧联合构建器已经退役。以下摘要与隔离回放只对应当时的装配，复查其构建步骤请从主仓历史提交 `cffb2de92319` 读取本页。
 
 | 联合候选 | SHA-256 |
 | --- | --- |

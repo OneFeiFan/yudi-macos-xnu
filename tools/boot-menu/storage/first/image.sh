@@ -19,7 +19,7 @@ obj=$(realpath -e "$2")
 bin=$obj/host/linux-x86/bin
 prod=$obj/target/product/yudi
 check() { printf '%s  %s\n' "$1" "$2" | sha256sum -c --strict --quiet; }
-check faa01f73468c27956d2994df5ead6428968447aa4fb87778f0f07f17b239266f "$here/repack-panel.sh"
+check 8d03b8cb2c7e45e6fd5358d44e494d6b69d38f05f963a1c1e04a7a606bc6203a "$here/pack-recovery.sh"
 check e5a664a38db623da00f080219bc0ee60a640a9dc4a872803616fae4938ac749b "$avb/avbtool.py"
 check 37d84b3d162e0bc62e36c1f4e1c63c85ea0caa9f29be023eb2f8efe006ad948c "$mk/mkbootimg.py"
 check a9d260978a63bd06a24b6347e7dee8a28ff96639793caea15dff6aa491316308 "$mk/unpack_bootimg.py"
@@ -48,9 +48,8 @@ fi
 nice -n 15 "$bin/lz4" -l -12 --favor-decSpeed < "$cpio" > "$tmp/ramdisk"
 # Replay the digest-pinned upstream build commands and public test-key policy.
 # Compare against the current 917d5ad6 recovery, including the original salt.
-sed -n '256,275p' "$here/repack-panel.sh" |
-  sed 's|"$prod/recovery.img"|"$orig/recovery.img"|; s/Size:\x7cSalt:\x7cDigest:/Size:\x7cDigest:/' > "$tmp/build.sh"
-source "$tmp/build.sh"
+source "$here/pack-recovery.sh"
+pack_yudi_recovery "$orig/recovery.img" match-salt
 lz4 -dc "$tmp/check/ramdisk" | cmp - "$cpio"
 mkdir "$tmp/image"
 cp -R "$orig/kit" "$tmp/image/"
