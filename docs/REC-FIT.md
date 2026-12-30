@@ -1,6 +1,6 @@
 # 独立启动时补充分配内存
 
-本页记录最初的离线构建和配对。随后在 16 GB 测试机上使用了 Boot `691f9d17`，见[独立桌面实测](REC-JOINT-DAY.md)。[实机源码和原构建工具](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/tree/fc0dfd53e5c2d0d140e3d3d88a7885e84686f4d1)已经归档。此处的合成内存用例不代表实机可达到同一分配量。常规安装见[内核说明](KERNEL.md)。
+当前宿主内核源码已经合入本页的四项改动。[原生三仓配套](KERNEL.md)列出当前版本和核对命令。下文的旧机数据用于说明补充分配的原因。
 
 ## 实机为什么只见到约 8 GB
 
@@ -33,49 +33,15 @@ python3 -IB tests/test_rec_fit.py -v
 python3 -IB tests/test_rec_fit_read.py -v
 ```
 
-完整配套依赖本地私有输入。先按[小块配套](REC-EXTENTS.md#配对构建及验收)和[内存时序配套](REC-MEMORY-WINDOW.md#配套)准备同一版对照。下面使用已验证的目录，复制后需按实际路径设置 `C`、`N`、`S`。需要原机两种启动镜像、匹配的 REC 与固件、模块构建树、ACK 工具链、bubblewrap、kmod 以及 LLVM。只使用[独立内核仓库](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max)导出的固定版本，准备脚本摘要 `55b5882502cbcc3ab05581412193da4df2cd7b2e0b5a39f1e321a7ccea5cf2cd`。所有改动投影到本项目的 `out/`，不修改该仓库。
+在集成仓库根目录运行。将 `GKI` 指向[配套内核提交](KERNEL.md#独立启动源码对照)所在工作区的绝对路径，并设置原配套工具目录 `ACK_ROOT`。准备阶段直接导出含 FIT 的提交，输出原始 `fit.json`。回执中的基线提交记录了改动的来源。不要再次运行 `host.py` 或给导出树叠加补丁。
 
-```bash
-set -euo pipefail
-umask 077
-GKI=../yudi-gki/kernel-dev
-# 使用上方实机分支，保留 Git 历史。准备工具随该提交提供，导出对象仍是下方指定的原始 FKI 基线。
-git -C "$GKI" cat-file -e 82bdfaa2874b02ff07b61e857a7db7f73cc58c2d^{commit}
-printf '%s  %s\n' 55b5882502cbcc3ab05581412193da4df2cd7b2e0b5a39f1e321a7ccea5cf2cd "$GKI/tools/prepare-build.sh" | sha256sum -c -
-unset YUDI_FROM_PATCHES YUDI_FIXES
-F=tools/boot-menu/memory/fit
-W=out/rec-memory-fit-local
-C=out/rec-fki-timing-1228
-D=out/dual-boot/device-20261212
-test ! -e "$W"
-mkdir -p "$W/ack" "$W/tmp"
-export TMPDIR="$PWD/$W/tmp"
-export ACK_ROOT=$(realpath "$GKI/../kernel-sources/ack-5.10")
-bash "$GKI/tools/prepare-build.sh" fki "$PWD/$W/ack/src" 82bdfaa2874b02ff07b61e857a7db7f73cc58c2d
-python3 -IB "$F/host.py" "$W/ack/src" >"$W/ack/fit.json"
-JOBS=8 bash "$F/kernel.sh" "$W/ack"
-python3 -IB "$F/module.py" out/rec-wifi-address/modules "$W/ack" \
-  "$C/paired/installer/modules/Module.symvers" "$C/driver/xnu-diagnostic.ko" "$W/driver"
-python3 -IB "$F/installer.py" "$C/paired/installer" "$W/ack" "$W/driver" "$W/installer"
-# 使用 REC-MEMORY-WINDOW.md 的 N、S 和 prepare 函数定义
-prepare "$W" "$N/image" "$N/projection"
-python3 -IB "$F/pair.py" "$D/android.img" "$C/paired" "$W"
-python3 -IB tests/test_rec_fit_pair.py "$D" "$C/paired" "$W"
-```
+~~~sh
+set -eu
+export ACK="$PWD/out/native-fki/ack"
+bash "$GKI/tools/prepare-build.sh" --check
+bash "$GKI/tools/prepare-build.sh" fki "$ACK/src"
+JOBS=8 bash tools/boot-menu/memory/fit/kernel.sh "$ACK"
+(cd "$ACK" && sha256sum -c "$GKI/patches/rec-fit/kernel.sha256")
+~~~
 
-输出为 `pair/boot.img` 和 `pair/pair.json`，运行包在 `prepared/`。配对器锁定原机 Boot v4 的确切哈希、空预留参数和 ramdisk，只接受签名预留区及尾部全零的已知原件。它只替换内核字节及长度，回读检查。不提供签名或刷机功能。生成路径、工具链或其他输入导致哈希不同时应核实差异。尚未验证跨机器逐字节复现。
-
-| 文件 | 此次 SHA-256 |
-| --- | --- |
-| Boot | `691f9d1764982f967a3b10fdd22fb6bee003abcd0029d0c3cdd7d996227b74a2` |
-| Image | `89829edda3db334ec2743d43a00a47129a832955cbc117dc5ae0b2606801f145` |
-| xnu.ko | `dcc64878e61efb98d398ac81e94c65677949c6c2fac6a1eb11fb54626d4c48b0` |
-| kit-e2210effed4d6906.tar.gz | `0f2a21002ea86528cd9c254291bfbe56fefee226add83541f4282976ef3d6fc3` |
-
-下一步请用[带启动检查的安装器](REC-FIT-START.md)从上述材料生成 `69a5f3e2` 运行包。不要直接选择未经此检查的 `e2210eff`。
-
-## 下次实机验证
-
-设备端常规预检尚不核实新 Boot。必须先核准当前槽镜像、运行内核和模块，确认可恢复，不能只凭版本号或 REC 的配套检查选用新模块。保持橙狐 `917d5ad6`、访客 KC `65cd6ba2` 不变，单独验证内存。保留对照 Boot `4a478ef8`、旧模块 `7a95182f` 和运行包 `1b570cd7`，恢复时成组切回。另行处理旧访客关机故障，不强行卸载。
-
-保存同一次启动日志。用 `python3 -IB tools/boot-menu/memory/fit/read.py BOOT_LOG KERNEL_LOG KIT_TAR_GZ` 将主分配、小块补充、`FIT1` 扫描、`FILL1` 最终布局和访客读回关联。记录可迁移候选、实际回收与迁移、耗时、宿主余量、8 核运行、桌面交互和退出后归还。分别判定安全和增益。8 GB 与 12 GB 真机仍待验证。
+使用新目录，保留已有的已核验结果。构建外部模块和原生运行包时使用同一个 `ACK` 和配套的符号表，见[构建指南](REC-AI-GUIDE.md)。实际分配量和停机回收需要另行查看同次启动的设备记录。

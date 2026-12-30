@@ -1034,6 +1034,7 @@
       "manifests/hosted-va48-20261212.json",
       "manifests/hosted-validation-20261212.json",
       "manifests/native-components.json",
+      "manifests/native-rec.json",
       "manifests/upstream-device-20261212.json",
       "manifests/upstream-ports-20261212.json"
     ],
@@ -1172,6 +1173,7 @@
       "tests/test_gpu_migration.py",
       "tests/test_gpu_native_air.py",
       "tests/test_gpu_native_launch.py",
+      "tests/test_gpu_native_rec.py",
       "tests/test_gpu_native_packets.py",
       "tests/test_gpu_rec_console.py",
       "tests/test_guest_inputs.py",
@@ -1205,6 +1207,7 @@
       "tools/gpu-native/launch/read-frame.c",
       "tools/gpu-native/launch/start-main.sh",
       "tools/gpu-native/launch/start.sh.in",
+      "tools/gpu-native/launch/verify-rec.py",
       "tools/gpu-native/launch/yudi-frames.sh",
       "tools/gpu-native/launch/yudi-recovery.sh",
       "tools/gpu-native/launch/yudi-stop.sh",

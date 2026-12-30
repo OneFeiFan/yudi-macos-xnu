@@ -20,6 +20,7 @@ jobs:
           python3 -IB tests/test_rec_native_receipt.py
           python3 -IB tests/test_gpu_native_kit.py
           python3 -IB tests/test_gpu_native_launch.py
+          python3 -IB tests/test_gpu_native_rec.py
           python3 -IB tests/test_gpu_native_air.py
           python3 -IB tests/test_gpu_native_packets.py
           python3 -IB tests/test_gpu_migration.py

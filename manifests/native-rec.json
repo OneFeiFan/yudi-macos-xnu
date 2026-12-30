@@ -1,0 +1,13 @@
+{
+  "schema": "yudi-native-rec-v1",
+  "fki": "aa7cf44891ad5b6dad1f3108becacc666515c194",
+  "fki_source": "509b5da331751eb8011e78de4034c5aadc310d9b",
+  "fit_sha256": "76a98318b2afe229e727c3bea253eea5aefc6b3a39fb5cec5f651a53a4f6a4ef",
+  "kernel_manifest_sha256": "14d993f2f53f2aca83c336ce99d3124a22b4122d84229fc7c21cb07d56bffddc",
+  "boot_sha256": "691f9d1764982f967a3b10fdd22fb6bee003abcd0029d0c3cdd7d996227b74a2",
+  "recovery_sha256": "47e839093de659b9e2403761fc5ac9b20f38c9493be103ea71863107d83fa98b",
+  "device_modules_sha256": "7a977ab4a1aed317bd79d615645d45764ce50d9aa926aaaeb7ea76e6ba427619",
+  "stock_sha256": "e8386036260524bf46fb51275825400d29fcac9b8ba879ed9526d7ad11bd2201",
+  "rec_sha256": "26cf0714cbbfe4e5ebcdf7d0b9dfa88f3e74b3e68d9a805ff1740ffd567ee251",
+  "launcher_sha256": "27517be01ebde929371f8ccbf2bfd7a28c2a38fd7ca9f34d4aea51cfa9f89c8b"
+}

@@ -2,9 +2,7 @@
 
 **2026 年 12 月 30 日 · [原生桌面与控制台同步](../tools/gpu-native/launch/README.md)**　开发分支的原生显示链已进入桌面。首次组合负载在宿主日志写入时中断。用 `python3 -IB tests/test_gpu_console.py` 核对投影后的真实写入函数，须覆盖跨 CPU 分段、行满边界、过滤、提示符及日志阻塞时的并发写入。用[验收工具](../tools/guest-tests/accept/README.md)核对屏幕、共享帧、窗口及完整组合负载。原生候选仍在本地验证，未发布。下方旧版本用于查阅历史记录。
 
-**2026 年 12 月 20 日 · 小米 Pad 6 Max 14 · Android 16 · macOS 27.2**
-
-安装桌面请从[安装指南](INSTALL.md)开始。下面的 OpenGL 代码供独立实验，普通安装仍选用 `legacy`。所有实机记录都来自已有配套开发环境和独立工作盘。glmark2 已连续完成 33 项，检测到软件回退。全新系统盘首次安装、新版 B13 连续压力验收和 glmark2 全程硬件跑分仍待完成。
+当前原生方案见[三仓配套](KERNEL.md)和[本轮实测范围](../tools/gpu-native/launch/README.md)。以下条目按实测时的版本保留，历史安装器和显卡选择只适用于对应提交。
 
 **2026 年 12 月 29 日 · [独立启动源码归档](KERNEL.md#独立启动源码对照)**　[橙狐](https://github.com/OneFeiFan/device_xiaomi_yudi/tree/8128b3673b7e993a94ce106b0fc2599ecc3f7f77/macos)中 19 个文件的改动可从固定基线重放。装机镜像的 8 个模块和 18 项配套摘要分别与设备树及构建清单一致。[实机 FKI](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/tree/fc0dfd53e5c2d0d140e3d3d88a7885e84686f4d1) 的原始导出脚本与 `host.py` 生成的四项改动匹配 [fit.json](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/tree/fc0dfd53e5c2d0d140e3d3d88a7885e84686f4d1/patches/rec-fit)。开发分支另存，未重编整套镜像或重新刷机。
 
