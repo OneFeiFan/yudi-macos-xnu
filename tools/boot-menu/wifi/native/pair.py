@@ -92,9 +92,9 @@ def recipe(previous, nfs, turnip=None):
                   ("{'vfs_syscalls.o'}", "{'vfs_syscalls.o','machine_routines_common.o'}"),
                   ("    os.utime(vfs['vfs_syscalls.o'],", "    for unit in vfs.values(): os.utime(unit,"),
                   ("        drivers=G['specs'](work/'network',meta)\n",
-                   f"        drivers=GPU['drivers'](G['specs'](work/'network',meta),{str(turnip)!r},work/'gpu',TREE,NET)\n"),
+                   f"        drivers,display=GPU['drivers'](G['specs'](work/'network',meta),{str(turnip)!r},work/'gpu',TREE,NET)\n"),
                   ("        G['VERIFY'](KIT,", "        GPU['expect'](G['VERIFY'])(KIT,"),
-                  ("installed=False)\n        k.rename", "gpu=True,installed=False)\n        k.rename")]
+                  ("installed=False)\n        k.rename", "gpu=True,display=display,installed=False)\n        k.rename")]
         expected = f"GPU['entries']({expected})"
     swaps.append((f'set(parsed.entries)=={kept}', f'set(parsed.entries)=={expected}'))
     for old, new in swaps:

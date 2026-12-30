@@ -55,7 +55,7 @@ private:
     uint32_t *done(unsigned ring) const {return static_cast<uint32_t *>(memory_.mapping())+ring*16;}
     uint8_t *byte(unsigned at) const {return static_cast<uint8_t *>(memory_.mapping())+at;}
     IOReturn put(unsigned ring,const yg_ib *,unsigned count,uint32_t *seq);
-    IOReturn run(const yg_ib &,uint64_t *ended);
+    IOReturn run(const yg_ib &,const char *phase,unsigned round,uint64_t *sample=nullptr);
     /* The GPU does not snoop this memory. A line of 64 bytes, to and from the memory itself. Only the GPU writes the numbers while it runs. */
 #ifdef __aarch64__
     static void push(const void *line) {__asm__ volatile("dc cvac, %0\n\tdsb sy" :: "r"(line) : "memory");}

@@ -93,6 +93,36 @@ static void depth()
     CHECK(rig.rings.completed(1)==YgMaxDepth+1);
 }
 
+// A scheduler which cannot run the KGSL dispatcher while the guest spins.
+// Wrap GpuSleepUs(unsigned) only in this test binary. The first sleep
+// completes the cold job, the timestamp pair must be taken without sleep.
+static thread_local Rig *blocked;
+static thread_local unsigned yielded;
+extern "C" void __real__Z10GpuSleepUsj(unsigned us);
+extern "C" void __wrap__Z10GpuSleepUsj(unsigned us)
+{
+    if(!blocked) {__real__Z10GpuSleepUsj(us);return;}
+    CHECK(us==1000 && blocked->rings.pending(0)==1);
+    CHECK(blocked->step());
+    if(++yielded==1)blocked->eager=true;
+}
+
+static void coldClock()
+{
+    Rig rig;
+    blocked=&rig;
+    yielded=0;
+    uint64_t gpu=0,cpu=0;
+    CHECK(!rig.rings.clocks(&gpu,&cpu));
+    CHECK(yielded==1 && rig.rings.completed(0)==2 && gpu && cpu);
+    CHECK(rig.counter(cpu)>=gpu && rig.counter(cpu)-gpu<20000);
+    rig.eager=false;
+    CHECK(!rig.rings.coherent());
+    CHECK(yielded==4 && rig.rings.completed(0)==5 && !rig.rings.pending(0));
+    blocked=nullptr;
+    if(!failures)std::puts("COLD_CLOCK_OK warmup=1 sample=0 coherent=3 completed=5");
+}
+
 /* The counter and the clock at one instant, on a ring that goes on counting. */
 static void clocks()
 {
@@ -246,7 +276,7 @@ static void bells()
 
 int main()
 {
-    killed();innocent();refused();depth();clocks();fragments();refusals();nonsense();bells();
+    killed();innocent();refused();depth();coldClock();clocks();fragments();refusals();nonsense();bells();
     HostShutdown();
     if(failures)std::printf("%d failed\n",failures);else std::puts("kgsl: ok");
     return failures!=0;

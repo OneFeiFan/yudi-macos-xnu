@@ -54,6 +54,9 @@ def prepare(work, files, lock):
     source = runpy.run_path(str(MENU/'cpu-core/preboot.py'))
     folder = files[KC].parent
     proof = read(folder/'pair.json')
+    display = runpy.run_path(str(ROOT/'tools/gpu-native/build/collection.py'))
+    need(proof.get('display') == dict(inputs=display['display_inputs'](), object=lock['display_object']),
+         'unpaired XnuDisplay source or object')
     menu = read(linked/'guest/menu.json')
     digests = lock['files']
     need(proof['base_kc'] == menu['kc'] == pair['linked'](linked)

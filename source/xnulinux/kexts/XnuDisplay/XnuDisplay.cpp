@@ -43,6 +43,9 @@
 #include <libkern/c++/OSString.h>
 #include <pexpert/device_tree.h>
 #include "ScanoutUpdate.h"
+#ifdef YUDI_NATIVE_SCANOUT
+#include "ScanoutWriter.h"
+#endif
 
 extern "C" task_t kernel_task;
 extern "C" vm_offset_t ml_io_map(vm_offset_t, vm_size_t);   // machine_routines.h declares it to the kernel's own files only
@@ -974,7 +977,8 @@ void XnuDisplay::program_hardware_gated()
                 fFrameGapMaxNs = gap;
         }
         if (fFixedShared) {
-            /* The family has waited for the producer fence. Copy while this
+            /* The family fence does not prove a native GPU write has completed.
+             * Check the producer timeline inside copySharedBgra while this
              * swap still owns the source. READY publishes separate storage,
              * so the compositor may reuse its IOSurface after swap_complete. */
             fRetry.overlap = false;
@@ -1524,6 +1528,9 @@ bool XnuDisplay::copySharedBgra(const uint8_t *pixels, uint64_t stride, uint32_t
         // slot fingerprint below remains the host publication contract.
         const uint64_t width = row / sizeof(uint32_t);
         uint32_t sourceBefore = 0, sourceAfter = 0;
+#ifdef YUDI_NATIVE_SCANOUT
+        YudiWriter producer{}, later{};
+#endif
         ScanoutReadSample *sample = nullptr;
         uint32_t seedBefore = 0, seedAfter = 0, lockBefore = 0, lockAfter = 0;
         uint64_t copyBegin = 0, copyEnd = 0;
@@ -1558,6 +1565,19 @@ bool XnuDisplay::copySharedBgra(const uint8_t *pixels, uint64_t stride, uint32_t
                 copyEnd = mach_absolute_time();
                 return overlap(0);
             }
+#ifdef YUDI_NATIVE_SCANOUT
+            // A GPU can write a mapped surface without changing its CPU lock seed.
+            // Yield the workloop, keeping only the current swap, never a WRITING slot.
+            yudi_gpu_scanout_writer(auditSurface, &producer);
+            if (producer.defer()) {
+                lockAfter = lockBefore;
+                seedAfter = seedBefore;
+                copyEnd = mach_absolute_time();
+                IOLog("YUDI_SCANOUT_WRITER sid=%u seed=%u phase=defer state=%u stamp=%llu target=%llu done=%llu t=%llu\n",
+                      sourceID, seedBefore, producer.state, producer.stamp, producer.target, producer.completed, copyEnd);
+                return overlap(0);
+            }
+#endif
             if (yudi_scanout_sample_seed(seedBefore)) {
                 auto &first = fScanoutReadSamples[0];
                 auto &second = fScanoutReadSamples[1];
@@ -1590,7 +1610,9 @@ bool XnuDisplay::copySharedBgra(const uint8_t *pixels, uint64_t stride, uint32_t
                   copyBegin, copyEnd, copySample.hash, copySample.lit, width, height, stride, sourceBefore, sourceAfter);
         };
         if (auditSurface) {
-            const bool equal = scanoutBytesEqual(out, pixels, row, stride, height);
+            ScanoutDifference firstDiff;
+            const bool equal = scanoutBytesEqual(out, pixels, row, stride, height, firstDiff);
+            const uint64_t comparedAt = equal ? 0 : mach_absolute_time();
             __atomic_thread_fence(__ATOMIC_ACQUIRE);
             sourceAfter = yudi_scanout_fp(pixels, width, height, stride).hash;
             copySample = yudi_scanout_fp(out, width, height, row);
@@ -1599,9 +1621,19 @@ bool XnuDisplay::copySharedBgra(const uint8_t *pixels, uint64_t stride, uint32_t
             __atomic_thread_fence(__ATOMIC_ACQUIRE);
             lockAfter = ioSurfaceLockSeed(auditSurface);
             copyEnd = mach_absolute_time();
+#ifdef YUDI_NATIVE_SCANOUT
+            // A new write can complete on another queue within this copy.
+            // Keep the evidence even when both lock seeds and byte samples agree.
+            yudi_gpu_scanout_writer(auditSurface, &later);
+            if (producer.changed(later) || !equal || sample)
+                IOLog("YUDI_SCANOUT_WRITER sid=%u seed=%u phase=check state=%u/%u stamp=%llu/%llu target=%llu/%llu done=%llu/%llu t=%llu/%llu\n",
+                      sourceID, seedBefore, producer.state, later.state, producer.stamp, later.stamp, producer.target,
+                      later.target, producer.completed, later.completed, copyBegin, copyEnd);
+#endif
             if (!equal || lockAfter != lockBefore || seedAfter != seedBefore ||
                 sourceBefore != sourceAfter || sourceBefore != copySample.hash) {
-                const auto diff = scanoutMismatch(out, pixels, row, stride, height);
+                const auto diff = scanoutMismatch(out, pixels, row, stride, height, firstDiff);
+                const auto checkedAt = mach_absolute_time();
                 const bool slotOK = diff.slot.value() == initial.value();
                 const bool moved = diff.source.value() != initial.value() && diff.found;
                 IOLog("YUDI_SCANOUT_BYTES sid=%u x=%llu y=%llu channel=%u src=%08x slot=%08x first=%016llx after=%016llx readback=%016llx found=%u equal=%u published=0\n",
@@ -1623,11 +1655,21 @@ bool XnuDisplay::copySharedBgra(const uint8_t *pixels, uint64_t stride, uint32_t
                 // can explain a conflict but can never authorize READY.
                 fPublishedBytes[i] = 0;
                 __atomic_store_n(&slot.state, YUDI_SLOT_FREE, __ATOMIC_RELEASE);
+                IOLog("YUDI_SCANOUT_COMPARE sid=%u index=%u seed=%u found=%u x=%llu y=%llu channel=%u src=%08x slot=%08x checked=%u again=%08x/%08x t=%llu/%llu published=0\n",
+                      sourceID, i, seedBefore, unsigned(firstDiff.found), firstDiff.x, firstDiff.y,
+                      firstDiff.channel, firstDiff.sourcePixel, firstDiff.slotPixel,
+                      unsigned(diff.checked), diff.checkedSource, diff.checkedSlot, comparedAt, checkedAt);
                 IOLog("YUDI_SCANOUT_REJECT sid=%u lock=%u/%u published=0 equal=%u\n",
                       sourceID, lockBefore, lockAfter, unsigned(equal));
                 logRead(0);
                 return false;
             }
+#ifdef YUDI_NATIVE_SCANOUT
+            // Never turn a hard reject into a retry. This is an additional
+            // veto on an otherwise publishable, fully byte-checked copy.
+            if (producer.changed(later))
+                return overlap(written);
+#endif
         }
         if (!__atomic_load_n(&control->enabled, __ATOMIC_ACQUIRE) ||
             generation != __atomic_load_n(&control->publication_generation, __ATOMIC_ACQUIRE)) {

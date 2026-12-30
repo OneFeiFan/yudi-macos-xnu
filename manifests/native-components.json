@@ -1,9 +1,10 @@
 {
+  "display_object": "fe6fa2d38c761da6a0561e4a4a66a5afcff5289386710a205306e275c3874d3a",
   "files": {
     "bin/display-bridge": "38492e3bf315944a74c2908437a62e010e3cb05330d5d09424fc10d3600a301d",
-    "bin/yudi-gpu": "b492d99e4f2038029dc37b23aad2455ea802599d8c3fccf9198ceb060cb78574",
+    "bin/yudi-gpu": "deebe4dbe71afa2fcc73cde32c5ead8834bad84fe7afcd194a994d9dfd105b92",
     "bin/yudi-gpu-probe": "0c146864488e85a9f229f40128c7985518bf195ed9b7247e35fde9d26d4e0183",
-    "firmware/kc.bin": "4fc3de30036223736cc576e59b626a1097ee342d6e0fce3f352db0f9eba600ee",
+    "firmware/kc.bin": "193947df22e3ab7db31e56ac97a2fc6a582e437b4381eb02042981244a4c3f05",
     "gpu.sh": "8c817a1ba65243005d0d6a6e829b42f3a17fa9787b0f8d9cb8146a27a78ba625",
     "modules/xnu.ko": "7652618e9ec5db5b75d77445a51be75155822dc5352365f2a16afda824f76d93",
     "modules/yudi_gpu.ko": "322cd227e3583041c470163045bb899d1907fd8dd8545162cf16ac96a5627d2a",

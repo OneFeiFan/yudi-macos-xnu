@@ -113,49 +113,104 @@ static uint64_t updateScanoutBytes(uint8_t *dst, const uint8_t *src, uint64_t ro
     return written;
 }
 
-struct ScanoutMismatch {
-    ScanoutWitness source, slot;
+// The first failed comparison can disappear before a diagnostic walk.
+// Keep the exact differing pixel from both words, including alpha.
+struct ScanoutDifference {
     uint64_t x, y;
     uint32_t channel, sourcePixel, slotPixel;
     bool found;
+
+    void record(uint64_t offset, uint64_t row, uint64_t source, uint64_t slot)
+    {
+        // Called only on unequal words, little-endian BGRA.
+        const unsigned byte = __builtin_ctzll(source ^ slot) / 8;
+        const unsigned shift = byte < 4 ? 0 : 32;
+        x = offset / 4 + byte / 4;
+        y = row;
+        channel = byte % 4;
+        sourcePixel = uint32_t(source >> shift);
+        slotPixel = uint32_t(slot >> shift);
+        found = true;
+    }
 };
 
-// Cold path only. Take both full-channel witnesses and the first differing
-// pixel from a single diagnostic walk, never from a presumed "old" reread.
+struct ScanoutMismatch : ScanoutDifference {
+    ScanoutWitness source, slot;
+    uint32_t checkedSource, checkedSlot;
+    bool checked;
+};
+
+// Cold path only. Keep the original diagnostic walk and witnesses. Also
+// record both pixels at the first comparison failure from these same loads,
+// even if this walk finds no difference or finds a different one first.
 static inline ScanoutMismatch scanoutMismatch(const uint8_t *dst, const uint8_t *src,
-                                             uint64_t row, uint64_t pitch, uint64_t height)
+                                             uint64_t row, uint64_t pitch, uint64_t height,
+                                             const ScanoutDifference &first = {})
 {
     ScanoutMismatch diff = {};
     for (uint64_t y = 0; y < height; ++y) {
+        const auto probe = first.found && y == first.y ? (first.x / 2) * 8 : row;
         for (uint64_t off = 0; off < row; off += 8) {
             const auto source = scanoutWord(src + y * pitch + off, row - off == 4);
             const auto slot = scanoutWord(dst + y * row + off, row - off == 4);
             diff.source.add(source);
             diff.slot.add(slot);
-            if (!diff.found && source != slot) {
-                const unsigned byte = __builtin_ctzll(source ^ slot) / 8;
-                const unsigned shift = byte < 4 ? 0 : 32;
-                diff.x = off / 4 + byte / 4;
-                diff.y = y;
-                diff.channel = byte % 4;
-                diff.sourcePixel = uint32_t(source >> shift);
-                diff.slotPixel = uint32_t(slot >> shift);
-                diff.found = true;
+            if (off == probe) {
+                const unsigned shift = first.x % 2 ? 32 : 0;
+                diff.checkedSource = uint32_t(source >> shift);
+                diff.checkedSlot = uint32_t(slot >> shift);
+                diff.checked = true;
             }
+            if (!diff.found && source != slot)
+                diff.record(off, y, source, slot);
         }
     }
     return diff;
 }
 
-// Compare every visible byte, including alpha. Packed output slots never
-// include source padding. Equality here is necessary even on a reused slot.
+// Compare all visible BGRA bytes including alpha, never source padding.
+// A memcmp result cannot identify a transient difference after the source
+// changes. Use the same register values for the decision and its evidence.
+// No extra image copy. A digest never establishes byte equality.
 static inline bool scanoutBytesEqual(const uint8_t *dst, const uint8_t *src,
-                                     uint64_t row, uint64_t pitch, uint64_t height)
+                                     uint64_t row, uint64_t pitch, uint64_t height,
+                                     ScanoutDifference &first)
 {
-    if (row == pitch)
-        return !memcmp(dst, src, row * height);
-    for (uint64_t y = 0; y < height; ++y)
-        if (memcmp(dst + y * row, src + y * pitch, row))
+    struct Words { uint64_t v[4]; };
+    auto read = [](const uint8_t *p) {
+        Words w;
+        __builtin_memcpy(&w, p, sizeof(w));
+        asm volatile("" : "+r"(w.v[0]), "+r"(w.v[1]), "+r"(w.v[2]), "+r"(w.v[3]));
+        return w;
+    };
+    first = {};
+    if (row % 4 || pitch < row)
+        return false;
+    for (uint64_t y = 0; y < height; ++y) {
+        const auto *d = dst + y * row;
+        const auto *s = src + y * pitch;
+        uint64_t off = 0;
+        for (; off + sizeof(Words) <= row; off += sizeof(Words)) {
+            const Words a = read(d + off), b = read(s + off);
+            if (!((a.v[0] ^ b.v[0]) | (a.v[1] ^ b.v[1]) |
+                  (a.v[2] ^ b.v[2]) | (a.v[3] ^ b.v[3])))
+                continue;
+            for (unsigned i = 0; i != 4; ++i) {
+                if (a.v[i] != b.v[i]) {
+                    first.record(off + i * 8, y, b.v[i], a.v[i]);
+                    break;
+                }
+            }
             return false;
+        }
+        for (; off < row; off += 8) {
+            const auto slot = scanoutWord(d + off, row - off == 4);
+            const auto source = scanoutWord(s + off, row - off == 4);
+            if (source != slot) {
+                first.record(off, y, source, slot);
+                return false;
+            }
+        }
+    }
     return true;
 }

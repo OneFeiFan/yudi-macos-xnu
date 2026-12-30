@@ -83,17 +83,37 @@ IOReturn KgslRings::put(unsigned ring,const yg_ib *ibs,unsigned count,uint32_t *
     __atomic_store_n(&rings_[ring].last,next,__ATOMIC_RELEASE);
     return kIOReturnSuccess;
 }
-IOReturn KgslRings::run(const yg_ib &one,uint64_t *ended)
+// Startup only. KGSL may schedule its dispatcher on the CPU running this
+// thread. Give it a turn after put() drops the spin lock. Only the second
+// clock measurement needs the immediate CPU timestamp. Sub-ms GpuSleepUs
+// calls IODelay and cannot yield the CPU.
+IOReturn KgslRings::run(const yg_ib &one,const char *phase,unsigned round,uint64_t *sample)
 {
-    uint32_t seq=0;
-    if(const IOReturn status=put(Desktop,&one,1,&seq))return status;
+    uint32_t seq=0,sleeps=0;
+    const uint64_t before=GpuNow();
+    IOReturn status=put(Desktop,&one,1,&seq);
+    const uint64_t posted=GpuNow();
     const uint64_t deadline=GpuDeadlineAfterNs(UINT64_C(2000000000));
-    do {
-        *ended=GpuNow();
-        if(broken(Desktop))return kIOReturnIOError;
-        if(*ended>=deadline)return kIOReturnTimeout;
-    } while(int32_t(completed(Desktop)-seq)<0);
-    return kIOReturnSuccess;
+    uint64_t now=posted;
+    while(!status) {
+        now=GpuNow();
+        if(broken(Desktop)) {status=kIOReturnIOError;break;}
+        if(now>=deadline) {status=kIOReturnTimeout;break;}
+        if(int32_t(completed(Desktop)-seq)>=0) {
+            if(sample)*sample=now;
+            break;
+        }
+        if(!sample) {++sleeps;GpuSleepUs(1000);}
+    }
+#ifndef GPU_HOST_TEST
+    const auto *s=port_->shared();
+    IOLog("YUDI_GPU_SELFTEST phase=%s round=%u seq=%u complete=%u sleeps=%u post_us=%llu wait_us=%llu head=%llu tail=%llu status=%#x\n",
+          phase,round,seq,completed(Desktop),sleeps,GpuAbsToNs(posted-before)/1000,GpuAbsToNs(now-posted)/1000,
+          __atomic_load_n(&s->head,__ATOMIC_ACQUIRE),__atomic_load_n(&s->tail,__ATOMIC_ACQUIRE),status);
+#else
+    (void)phase;(void)round;(void)before;(void)sleeps;
+#endif
+    return status;
 }
 IOReturn KgslRings::clocks(uint64_t *gpu,uint64_t *cpu)
 {
@@ -105,7 +125,8 @@ IOReturn KgslRings::clocks(uint64_t *gpu,uint64_t *cpu)
     push(byte(OwnIbAt));
     const yg_ib one={range_.iova+OwnIbAt,sizeof words/4,0};
     /* The second, for the first may have woken the GPU. */
-    for(unsigned round=0;round<2;++round)if(const IOReturn status=run(one,cpu))return status;
+    if(const IOReturn status=run(one,"warmup",1))return status;
+    if(const IOReturn status=run(one,"sample",2,cpu))return status;
     pull(byte(ClockAt));
     *gpu=*reinterpret_cast<volatile uint64_t *>(byte(ClockAt));
     return *gpu?kIOReturnSuccess:kIOReturnUnsupported;
@@ -130,8 +151,7 @@ IOReturn KgslRings::coherent()
         for(unsigned at=0;at<n*4;at+=64)push(byte(OwnIbAt+at));
         uint32_t old=0;
         for(uint32_t i=0;i<ProbeWords;++i) {from[i*16]=round*0x01010101u+i;old|=to[i*16]^(round>1?(round-1)*0x01010101u+i:0);}
-        uint64_t ended=0;
-        if((status=run({range_.iova+OwnIbAt,n,0},&ended)))break;
+        if((status=run({range_.iova+OwnIbAt,n,0},"coherent",round)))break;
         uint32_t wrong=0;
         for(uint32_t i=0;i<ProbeWords;++i)wrong+=to[i*16]!=round*0x01010101u+i;
         if(wrong || old)status=kIOReturnUnsupported;

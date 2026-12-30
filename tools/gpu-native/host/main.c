@@ -140,7 +140,9 @@ int main(int argc, char **argv)
     printf("yudi-gpu: chip %08x, %llu GiB at %#llx, tile memory %u KiB at %#llx, bank bit %u, UBWC %u\n", info.chip_id,
            (unsigned long long)(s->size >> 30), (unsigned long long)s->base, s->gmem_bytes >> 10, (unsigned long long)s->gmem_base,
            s->highest_bank_bit, s->ubwc_version);
-    answered(&f);
+    // yg_open published magic with release semantics. The guest's tick
+    // polls it, even before the boot CPU accepts IPIs. No RPC is waiting
+    // here. Notify only on actual replies, faults and completions below.
     // A job often follows another at once. Looking for it a moment longer is
     // cheaper than sleeping and being woken.
     const char *spin = getenv("YUDI_GPU_SPIN_US");

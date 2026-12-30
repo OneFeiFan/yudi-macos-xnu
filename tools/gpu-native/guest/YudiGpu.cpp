@@ -10,6 +10,7 @@
 #include <mach/kmod.h>
 #include "GpuUserClient.h"
 #include "KgslRings.h"
+#include "ScanoutProbe.h"
 
 extern "C" void linux64_set_host_event_handler(void (*handler)(void *),void *argument);
 
@@ -144,6 +145,13 @@ void tick(void *,void *)
     if(gpu.port.lost() || anyBroken())GpuCallEnter(gpu.work);
     GpuCallEnterDelayed(gpu.tick,GpuDeadlineAfterNs(TickNs));
 }
+}
+
+// Draws before the accelerator registers have no native writer.
+extern "C" void yudi_gpu_scanout_writer(const void *surface, YudiWriter *out)
+{
+    *out = __atomic_load_n(&gpu.running, __ATOMIC_ACQUIRE)
+        ? YudiScanoutProbe::read(gpu.device, surface) : YudiWriter{};
 }
 
 bool AGXAccelerator::start(IOService *provider)

@@ -81,12 +81,13 @@ class Pair(unittest.TestCase):
                 return {'objects': {}}
 
             (d/'stock').write_bytes(b'native collection')
+            spec = ROOT/'source/xnulinux/kexts/XnuDisplay/XnuDisplay.json'
             verify = real_verify['verify']
             fake = dict(ROOT=ROOT, KIT=d, TREE=d, NET=d, STOCK=d/'stock', PEN=d, pin=pin, need=need, WIFI=WIFI,
                         digest=lambda p: sha256(Path(p).read_bytes()).hexdigest(),
                         ROUTE={'RESUME': 'r', 'WLAN': 'com.apple.iokit.IO80211Family', 'kernel_info': lambda k: {'keep': ['com.apple.filesystems.apfs']}},
                         POWER={'guest': lambda *a: (d/'input.o', None)}, KERNEL={'OUT': d/'work', 'ACTIVE': 'active'},
-                        specs=lambda *a: ['XnuEthernet.json']+(['a/XnuCpuMetal.json', 'a/XnuDrm.json'] if turnip else []), VERIFY=verify,
+                        specs=lambda *a: ['XnuEthernet.json']+([spec, 'a/XnuCpuMetal.json', 'a/XnuDrm.json'] if turnip else []), VERIFY=verify,
                         PARSER=lambda data: SimpleNamespace(entries=base if data == b'native collection' else json.loads(data)))
             real = runpy.run_path
             base = BASE | ({'org.xnulinux.driver.XnuCpuMetal', 'org.xnulinux.driver.XnuDrm'} if turnip else set())
@@ -102,11 +103,26 @@ class Pair(unittest.TestCase):
                 return real(path, *args, **kw)
 
             def link(command, **options):
+                if 'XnuDisplay' in command:
+                    self.assertIn(spec.with_suffix('.cpp'), command)
+                    self.assertIn('YUDI_NATIVE_SCANOUT=1', command)
+                    out = Path(options['cwd'])/'out/x12377/native-kexts/XnuDisplay'
+                    out.mkdir(parents=True)
+                    obj = out/'XnuDisplay.o'
+                    obj.write_bytes(b'compiled display')
+                    (out/'objects.json').write_text(json.dumps([str(obj)]))
+                    seen['display'] = out/'objects.json'
+                    return
                 if 'YudiGpu' in command:               # the kext's compiler
                     seen['kext'], out = list(map(str, command)), Path(options['cwd'])/'out/x12377/native-kexts/YudiGpu'
                     out.mkdir(parents=True)
                     (out/'objects.json').write_text('[]')
                     return
+                if turnip:
+                    display, = [Path(p) for p in command if Path(p).name == 'XnuDisplay.json']
+                    self.assertNotEqual(display, spec)
+                    self.assertEqual(json.loads(display.read_bytes())['libraries']['org.xnulinux.driver.YudiGpu'], '1.0.0')
+                    self.assertEqual(json.loads(display.read_bytes())['objects'], str(seen['display']))
                 seen['command'] = list(map(str, command))
                 Path(command[5]).write_text(json.dumps(sorted(produced if produced is not None else base | set(command) & set(PAIR['NFS']))))
             environment = dict(os.environ)
@@ -161,7 +177,10 @@ class Pair(unittest.TestCase):
         new = BASE | {prefix+'YudiGpu'}
         seen = self.run_step(False, new, os.environ['TURNIPMETAL'])
         native = [Path(n).name for n in seen['command'][seen['command'].index('--native')+1:]]
-        self.assertEqual(native, ['XnuEthernet.json', 'YudiGpu.json'])
+        self.assertEqual(native, ['XnuEthernet.json', 'YudiGpu.json', 'XnuDisplay.json'])
+        self.assertEqual(seen['pair']['display']['object'], sha256(b'compiled display').hexdigest())
+        self.assertIn('YudiGpu/ScanoutProbe.h', seen['pair']['display']['inputs'])
+        self.assertIn('XnuDisplay/ScanoutUpdate.h', seen['pair']['display']['inputs'])
         self.assertTrue(seen['pair']['gpu'])
         self.assertIn('YudiGpu', seen['checked'])
         self.assertFalse({'XnuDrm', 'XnuCpuMetal'} & set(seen['checked']))

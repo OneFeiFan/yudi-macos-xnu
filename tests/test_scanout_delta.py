@@ -18,10 +18,25 @@ STUB = r"""
 #include "shared_scanout.h"
 #include "ScanoutUpdate.h"
 #include "../scanout-fingerprint.h"
+#define YUDI_NATIVE_SCANOUT 1
+#include "ScanoutWriter.h"
+static YudiWriter writer{}, closing{};
+static unsigned probes;
+static bool transition;
+extern "C" void yudi_gpu_scanout_writer(const void *surface, YudiWriter *out) {
+    assert(surface);
+    ++probes;
+    *out=writer;
+    if (transition) {
+        writer=closing;
+        transition=false;
+    }
+}
 using IOSurface = unsigned;
 static unsigned ioSurfaceUnlockSeed(const IOSurface *s) { return *s; }
 static unsigned openWriters, injected, completed, severe, overlaps, moved, rejected;
 static uint64_t ticks;
+static unsigned temporary, comparisons, transientChecks;
 static uint64_t mach_absolute_time() { return ++ticks; }
 static void absolutetime_to_nanoseconds(uint64_t t, uint64_t *out) { *out=t; }
 static unsigned ioSurfaceLockSeed(const IOSurface *s) { return *s + openWriters; }
@@ -37,6 +52,21 @@ static void IOLog(const char *fmt, ...) {
         assert(strstr(line,"published=0"));
         assert(strstr(line,moved==1 ? "equal=1 " : "equal=0 "));
         ++moved;
+        puts(line);
+    }
+    if (strstr(line,"YUDI_SCANOUT_COMPARE ")) {
+        ++comparisons;
+        assert(strstr(line,"published=0"));
+        if (temporary) {
+            unsigned src=0,dst=0,againSrc=0,againDst=0;
+            const auto *pixel=strstr(line," found=1 x=1 y=0 channel=3 src=");
+            assert(pixel && sscanf(strstr(pixel," src="),
+                   " src=%x slot=%x checked=1 again=%x/%x",&src,&dst,&againSrc,&againDst)==4);
+            assert(againSrc==againDst);
+            assert((src^againSrc)==((temporary&1) ? 0x01000000u : 0u));
+            assert((dst^againDst)==((temporary&2) ? 0x02000000u : 0u));
+            ++transientChecks;
+        }
         puts(line);
     }
     if (strstr(line,"YUDI_SCANOUT_REJECT ")) {
@@ -58,6 +88,10 @@ constexpr auto kCurrentSwap=0, kSwapLayers=984, kSwapDropReasons=1004, kSwapMain
 constexpr unsigned kSwapLayerCount=4;
 template<typename T> T &at(void *p, unsigned n) {return *reinterpret_cast<T *>(static_cast<uint8_t *>(p)+n);}
 static uint8_t *srcPixels;
+static void toggleDifference(uint8_t *dst) {
+    if (temporary & 1) srcPixels[7]^=1;
+    if (temporary & 2) dst[7]^=2;
+}
 static void inject(const IOSurface *s, uint8_t *dst, unsigned w, unsigned h, unsigned pitch) {
     unsigned pos = yudi_scanout_sample_coordinate(w,0)*4;
     unsigned y = yudi_scanout_sample_coordinate(h,0);
@@ -244,7 +278,34 @@ int main() {
         openWriters=0;
         ++seed;
     }
-    assert(rejected==6 && severe==6);
+    assert(rejected==6 && severe==6 && comparisons==6);
+    // At the original equality check only, alter the source, the slot or
+    // both. By the diagnostic read they match the initial write again.
+    // None of these transient mismatches may publish or schedule a retry.
+    for (temporary=1; temporary<=3; ++temporary) {
+        const auto issued=display.fDisplaySerial;
+        const auto published=display.fSharedFrames;
+        const auto attempts=display.fRetry.retries;
+        const auto previous=completed;
+        display.current=&swap;
+        display.submit(&seed);
+        assert(!display.current && !display.fRetry.swap && completed==previous+1);
+        assert(display.fDisplaySerial==issued && display.fSharedFrames==published);
+        assert(display.fRetry.retries==attempts && !display.fPublishedBytes[0]);
+        assert(slot.state==YUDI_SLOT_FREE && severe==6+temporary && rejected==severe);
+        assert(transientChecks==temporary && comparisons==severe);
+    }
+    temporary=0;
+    // The invalidated slot must be usable again, with a fresh full copy.
+    const auto issued=display.fDisplaySerial;
+    const auto copied=display.fSharedWritten;
+    display.current=&swap;
+    display.submit(&seed);
+    assert(!display.current && !display.fRetry.swap && slot.state==YUDI_SLOT_READY);
+    assert(slot.serial==issued+1 && display.fSharedWritten==copied+full);
+    assert(!memcmp(maps[0].pixels,frame.data(),full));
+    slot.state=YUDI_SLOT_FREE;
+    puts("PASS transient source, slot, simultaneous change and cold re-entry");
     // Change the source while a run is being cleaned. The original witness
     // and the stored slot must still agree, even when the next read sees
     // the new alpha. This also tests a cross-row, odd-pixel tail.
@@ -270,9 +331,37 @@ int main() {
     }
     uint8_t padded[12]={1,2,3,4,91,92,5,6,7,8,93,94};
     uint8_t compact[8]={1,2,3,4,5,6,7,8};
-    assert(scanoutBytesEqual(compact,padded,4,6,2));
+    ScanoutDifference compared{};
+    assert(scanoutBytesEqual(compact,padded,4,6,2,compared) && !compared.found);
     padded[9]=1;
-    assert(!scanoutBytesEqual(compact,padded,4,6,2));
+    assert(!scanoutBytesEqual(compact,padded,4,6,2,compared));
+    assert(compared.found && compared.y==1 && compared.x==0 && compared.channel==3);
+    // Cover each byte of the register groups and the 8/4-byte tail.
+    for (unsigned row: {4u, 8u, 28u, 32u, 36u, 64u, 92u, 132u}) {
+        for (unsigned pitch: {row, row+5}) {
+            std::vector<uint8_t> input(pitch*3, 0xed), output(row*3, 0);
+            for (unsigned y=0; y!=3; ++y) memset(input.data()+y*pitch,0,row);
+            for (unsigned i=0; i<output.size(); ++i) {
+                const auto where=(i/row)*pitch+i%row;
+                input[where]=0x35;
+                output[i]=0x62;
+                assert(!scanoutBytesEqual(output.data(),input.data(),row,pitch,3,compared));
+                assert(compared.found && compared.y==i/row && compared.x==(i%row)/4 && compared.channel==i%4);
+                assert(compared.sourcePixel==(0x35u<<(8*(i%4))));
+                assert(compared.slotPixel==(0x62u<<(8*(i%4))));
+                output[i]=input[where]=0;
+                // A new first difference elsewhere must not replace the probe.
+                if (i>=4) output[0]=1;
+                const auto again=scanoutMismatch(output.data(),input.data(),row,pitch,3,compared);
+                assert(again.checked && again.checkedSource==0 && again.checkedSlot==0);
+                assert(again.found==(i>=4));
+                output[0]=0;
+            }
+            assert(scanoutBytesEqual(output.data(),input.data(),row,pitch,3,compared));
+            assert(!compared.found);
+        }
+    }
+    puts("PASS same-read first difference, row padding, odd last pixel and distinct later difference");
     puts("PASS A2/A3/A4 source races, eight recoveries, eleven retries, six hard rejects, first-load witness and padded alpha");
     serial=display.fDisplaySerial;
     puts("PASS open writer, mid-copy begin/end, unsampled mutation, final VBL retry, severe RGB and slot corruption, timeout, rearm, swap replacement, layer cancellation and shutdown");
@@ -293,6 +382,50 @@ int main() {
     printf("PASS serial-wrap, reader exclusion, cold slots, unchanged seed, hash collision, rearm, padded rows, 800 mutation frames, barriers=%u\n",barriers);
     printf("Synthetic single-pixel change: %u bytes, %llu written, %llu reused.\n",
            full,(unsigned long long)sparse,(unsigned long long)(full-sparse));
+    // Exercise the real publication and retry code with unchanged CPU seeds.
+    frame.assign(width*height*4,123);
+    srcPixels=frame.data();
+    const YudiWriter ready{10,7,7,YudiWriter::Tracked};
+    const YudiWriter pending{10,7,6,YudiWriter::Tracked};
+    const YudiWriter next{11,7,7,YudiWriter::Tracked};
+    const YudiWriter busy{0,0,0,YudiWriter::Busy};
+    const YudiWriter lost{0,0,0,YudiWriter::Lost};
+    for (auto first: {pending,busy,lost,ready,YudiWriter{}}) {
+        const auto before=completed, hard=severe, fences=barriers, calls=probes;
+        const auto issued=display.fDisplaySerial;
+        const auto frames=display.fSharedFrames;
+        const auto priorBytes=display.fPublishedBytes[0];
+        const auto priorSerial=slot.serial;
+        writer=first;
+        transition=!first.defer();
+        closing=next;
+        display.current=&swap;
+        frame[0]++;
+        display.submit(&seed);
+        assert(display.current==&swap && display.fRetry.swap==&swap && slot.state==YUDI_SLOT_FREE);
+        assert(completed==before && severe==hard && display.fDisplaySerial==issued);
+        assert(display.fSharedFrames==frames && slot.serial==priorSerial);
+        // Conflicts retain same-generation storage, never publish a new frame.
+        assert(display.fPublishedBytes[0]==priorBytes);
+        assert(probes==calls+(first.defer()?1:2) && barriers==fences+!first.defer());
+        writer=next;
+        display.retryShared_gated(false);
+        assert(!display.current && !display.fRetry.swap && completed==before+1 && severe==hard);
+        assert(slot.state==YUDI_SLOT_READY && slot.serial==issued+1 && display.fSharedFrames==frames+1);
+        assert(!memcmp(maps[0].pixels,frame.data(),frame.size()));
+        slot.state=YUDI_SLOT_FREE;
+    }
+    // Never hide even a transient compare fault behind a concurrent writer.
+    const auto hard=severe;
+    writer=ready;
+    transition=true;
+    closing=pending;
+    temporary=2;
+    display.current=&swap;
+    display.submit(&seed);
+    assert(!display.current && !display.fRetry.swap && slot.state==YUDI_SLOT_FREE);
+    assert(severe==hard+1 && rejected==severe && !display.fPublishedBytes[0]);
+    puts("PASS writer pending, busy, lost, changed before publish, retry and hard reject priority");
 }
 """
 
@@ -314,6 +447,9 @@ class ScanoutDelta(unittest.TestCase):
         method = method.replace('asm volatile("dc cvac, %0" :: "r"(line) : "memory");', '++cleans;')
         method = method.replace('asm volatile("dsb sy" ::: "memory");',
                                 '++barriers; inject(auditSurface,out,width,height,stride); if (rearm) { ++control->publication_generation; rearm=false; }')
+        compare = 'const bool equal = scanoutBytesEqual(out, pixels, row, stride, height, firstDiff);'
+        self.assertEqual(method.count(compare), 1)
+        method = method.replace(compare, 'toggleDifference(out); '+compare+' toggleDifference(out);')
         with tempfile.TemporaryDirectory() as d:
             src = Path(d) / 'test.cpp'
             src.write_text(STUB.replace('// FIELDS', fields).replace('// SUBMIT',submit) + retry + method + CASES)
