@@ -90,3 +90,26 @@ adb -s "$SERIAL" shell -T sh -s -- inspect "$SESSION" "$LAUNCHER" "$SNAP" "$PROO
 为避免校验带入的大量文件缓存，空闲时仅对这两份文件单独调用现有 `release-idle.c` 的 `POSIX_FADV_DONTNEED`。常规构建只能接受工作盘，另用 `-DYUDI_REC_INCIDENT` 编出的工具只能接受上述专用故障副本格式。两者均要求独占锁、实际 inode 及文件长度，不能在运行中使用。没有执行全局缓存清理。
 
 在主仓运行 `python3 -IB tests/test_rec_fault_release.py -v` 检查回执乱序、串台、缺失、重复、文件名隔离和保护条件。测试不会连接平板。
+
+## B13 首帧前的 bank_init 异常
+
+[限定检查脚本](../tools/boot-menu/wifi/native/ledger-exit.sh)只识别 26B123、A 槽、启动器 `25be29c5` 在挂载前的这一种启动故障。不能用于普通关机、疑似失去响应、停机崩溃、其他包或其他控制器。不要改旧版释放脚本的摘要、套用旧会话记录或伪造正常停机。
+
+1. 先保留选择记录、原版及可恢复备份、失败内核栈、回执和进程状态。只有同轮的 XNU panic、指定的 ledger 故障地址和阶段返回完整出现，未进入挂载且工作盘时间早于启动、共享帧为零、加载及监督进程退出、访客线程消失、stop_run 与 stopped 为 1、全部借页计数为零，才使用本路径。该判据不适用于已经挂载或可能写过盘的会话。这里沿用既有备份，不访问密钥库，不复制工作盘。
+2. 在独占且已解密的橙狐中保持接电。主机端将脚本通过标准输入送给 `adb -s "$SERIAL" shell -T sh -s -- capture "$OWNER" -`。OWNER 取自当前会话末尾的控制进程号。捕获结果只在私有记录中保管。以下各模式传同一 OWNER 和 capture 产生的凭据，任何不匹配立即停下。
+3. 每次先征得用户明确同意。仅在原控制器处于监视中且没有停止请求时使用一次 `request`。由原控制器运行正常的停止流程。如果加载器已退出，原控制器会拒绝普通停机并保留 `monitor / failed / halt-unconfirmed`。结果不一致时停止，不自动重试。
+4. 分开运行只读 `inspect`。确认原控制器的失败回执和同轮凭据有效，保全完成且已获许可后才可使用 `release-host`。仅向身份匹配的显示桥及宿主服务发送 TERM，检查无引用才正常卸载已经停止的 XNU。橙狐自行退出并清理本轮运行标记、套接字和跟踪实例。任一步未通过就保留现场，不强制处理。即使清理通过，本轮仍是启动失败，不计入正常停机。
+5. 复核模块、工作目录、固件路径、工作盘身份及失败回执。恢复选择是单独的授权操作。保存并核对选择器即将消耗的回退记录，使用 `restore-reviewed` 指定准确的当前与前版摘要。核对选择后仅做橙狐预检，后续启动按手册另行处理。
+
+
+## 26B123 的收包完成回调故障
+
+[rx-exit.sh](../tools/boot-menu/wifi/native/rx-exit.sh) 只适用于橙狐控制器 `9e8e2654`、A 槽、启动器 `ed4b68f1`、KC `efaf574d` 和宿主模块 `f08e8b66` 这一组。它只识别已挂载后的 `IOSkywalkPacketQueue.cpp:321` 和指定的两帧回收栈。不能处理后续的 Linux 宿主重启、普通停机、其他异常或尚在运行的访客。旧检查脚本与各自的通过标准保持不变。
+
+[host-service.h](../source/xnulinux/fki-memory/host-service.h) 的 seq 和 pages 来自 offer。请求一页后，若访客在实际借出前退出，两个字段可以同时为 1。此时 grants、bytes、owner、wait_mask、failed、begins、sync_fd、completed、returned 必须全部为零。单凭这组数字不能证明可卸载。已发放的页会固定模块引用，例见 [host-loan.h](../source/xnulinux/fki-memory/host-loan.h)。用 `python3 -IB tests/test_fki_extents.py -k test_gpu_submit` 验证待发放和已发放两个分支，用 `python3 -IB tests/test_rec_rx_exit.py -v` 核对异常顺序、计数与释放顺序。
+
+1. 先按上文保存两次只读采样、选择记录、启动记录、正式失败回执及故障栈。核对退出检查器返回 2，状态为 fault，所有访客线程、加载与监督进程已退出。保留原盘、既有备份和配套文件。没有正常停机记录，仍按失败处理。
+2. 经单次许可，在平板已解密的数据卷私有目录 `/data/local/tmp/.fki-extents-ed4b68f1-1230/incident-OWNER` 保全独立的 50 GB 工作盘副本。原盘身份须保持不变，两个 inode 不同，两次完整 SHA-256 相同。配套载荷仅在本地比对，密钥库保持原位且不读取。此副本只用于保全故障现场。不能替代故障前已验证的备份。
+3. 以 `stat -c '%i:%s:%Y:%Z:%b'` 记录工作盘和故障副本的 disk.identity、copy.identity。在 metadata.sha256 记录 active.conf、result、disk.identity、copy.identity、yudi-payload.img 的摘要。SHA256SUMS 首行为 work.img 的摘要，后续为完整 metadata.sha256。先将 result 和 SHA256SUMS 的摘要分别保存在设备外作为 RECORD 和 PROOF。
+4. 仅从已核验的主仓将脚本经标准输入送入指定设备的 `sh -s -- inspect OWNER RECORD PROOF`。OWNER 是原控制进程号。检查器核对当前启动、回执、工作盘、内核、用户空间和两个端点的归属。只有出现 RX_EXIT_INSPECTED 且已获操作许可，才可单独执行 `release-host` 模式。它正常结束本轮显示桥和宿主服务，再核对会话、内存申请、引用数为零及无依赖模块，之后才能正常卸载 XNU。任一步不符即停。禁止强制归零、套用其他版本回执或修改旧工具。
+5. 本次实机得到 RX_EXIT_RELEASED_ORIGINAL_FAILURE_PRESERVED。原控制器自行清理，三个模块和跟踪实例消失，固件路径释放，工作盘身份、原选择和失败回执未变。切包仍是单独动作。

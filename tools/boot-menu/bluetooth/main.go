@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: MIT
+// Bluetooth for standalone macOS on yudi: powers the QCA6490, loads the
+// tablet's own firmware over ttyHS0 and hands the wire to the kernel. BlueZ
+// does the rest. Bonds made under Android keep working on both sides.
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+	"unsafe"
+)
+
+const btPower = 0xbfad // BT_CMD_PWR_CTRL
+
+func ioctl(path string, request, arg uintptr) error {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), request, arg); e != 0 {
+		return e
+	}
+	return nil
+}
+
+func power(node string, on uintptr) error {
+	if node == "" {
+		return nil
+	}
+	if err := ioctl(node, btPower, on); err != nil {
+		return fmt.Errorf("蓝牙供电失败：%w", err)
+	}
+	return nil
+}
+
+// Touch mode 20 is how Android tells nt36532_touch.ko that a pen is linked:
+// 0x10 plus the model while connected, the model alone when it has gone.
+func penMode(node string, model string, on bool) error {
+	var buf [256]int32
+	buf[1], buf[2] = 20, 3
+	if model == "Focus Pen Pro" {
+		buf[2] = 8
+	}
+	if on {
+		buf[2] |= 0x10
+	}
+	return ioctl(node, 0, uintptr(unsafe.Pointer(&buf)))
+}
+
+// The fast path can finish before an H4 transport error becomes visible.
+// Allow a diagnostic run that never switches the controller to 3 Mbaud.
+func bootRates(slowOnly bool) []bool {
+	if slowOnly {
+		return []bool{false}
+	}
+	return []bool{true, false}
+}
+
+func start(port, node, firmware string, address []byte, slowOnly bool) (u *uart, r result, err error) {
+	for _, fast := range bootRates(slowOnly) {
+		power(node, 0)
+		time.Sleep(50 * time.Millisecond)
+		if err = power(node, 1); err != nil {
+			return nil, r, err
+		}
+		time.Sleep(150 * time.Millisecond)
+		if u, err = openUART(port); err != nil {
+			return nil, r, err
+		}
+		u.flush()
+		if r, err = u.boot(firmware, fast, address); err == nil {
+			return u, r, nil
+		}
+		u.f.Close()
+		fmt.Printf("YUDI_BT_RETRY fast=%t %v\n", fast, err)
+	}
+	return nil, r, err
+}
+
+func up(args []string) error {
+	f := flag.NewFlagSet("up", flag.ContinueOnError)
+	slowOnly := f.Bool("slow-only", false, "仅以 115200 启动，用于排查内核接管后的串口超时")
+	port := f.String("port", "/dev/ttyHS0", "")
+	node := f.String("power", "/dev/btpower", "")
+	firmware := f.String("firmware", "", "目录，含 hpbtfw21.tlv")
+	state := f.String("state", "", "BlueZ 状态目录")
+	android := f.String("android", "/data/misc/bluedroid/bt_config.conf", "")
+	touch := f.String("touch", "/dev/xiaomi-touch", "")
+	sink := f.String("pen", "/dev/mipp_pen0", "")
+	hidraw := f.String("hidraw", "/sys/class/hidraw", "")
+	if err := f.Parse(args); err != nil {
+		return err
+	}
+	var config []section
+	if c, err := os.Open(*android); err == nil {
+		config = parseConfig(c)
+		c.Close()
+	}
+	// The same address as under Android, or the bonds would not match.
+	var address []byte
+	if a := adapterAddress(config); a != "" {
+		address, _ = parseAddress(a)
+	} else {
+		fmt.Println("没有读到安卓的蓝牙设置，使用芯片默认地址，已有配对不可用")
+	}
+	u, r, err := start(*port, *node, *firmware, address, *slowOnly)
+	if err != nil {
+		power(*node, 0)
+		return err
+	}
+	// Leave nothing half done when the service is stopped.
+	term := make(chan os.Signal, 1)
+	signal.Notify(term, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	defer func() { u.detach(); time.Sleep(200 * time.Millisecond); power(*node, 0) }()
+	index, err := u.attach()
+	if err != nil {
+		return err
+	}
+	if *state != "" {
+		names, err := importBonds(config, *state, r.Address)
+		if err != nil {
+			fmt.Println("导入安卓配对失败：", err)
+		}
+		fmt.Printf("YUDI_BT_BONDS imported=%d\n", len(names))
+	}
+	fmt.Printf("YUDI_BT_READY hci%d rom=%s board=%x patch=%s nvm=%s baud=%d\n", index, r.Version.suffix(), r.Board, r.Patch, r.NVM, r.Baud)
+	model := ""
+	set := func(m string, on bool) {
+		if err := penMode(*touch, m, on); err != nil {
+			fmt.Println("触控驱动没有接受笔状态：", err)
+		}
+	}
+	go penNodes{*hidraw, "/dev", *sink}.run(func(m string, on bool) { model = m; set(m, on) })
+	<-term
+	if model != "" {
+		set(model, false)
+	}
+	return nil
+}
+
+func bonds(args []string) error {
+	if len(args) != 2 {
+		return errors.New("用法：yudi-bt bonds bt_config.conf 状态目录")
+	}
+	f, err := os.Open(args[0])
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	c := parseConfig(f)
+	a := adapterAddress(c)
+	if a == "" {
+		return errors.New("没有读到本机蓝牙地址")
+	}
+	names, err := importBonds(c, args[1], a)
+	fmt.Println(filepath.Join(args[1], a), strings.Join(names, "、"))
+	return err
+}
+
+func main() {
+	err := errors.New("用法：yudi-bt up ... | bonds ...")
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "up":
+			err = up(os.Args[2:])
+		case "bonds":
+			err = bonds(os.Args[2:])
+		}
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "失败：", err)
+		os.Exit(1)
+	}
+}

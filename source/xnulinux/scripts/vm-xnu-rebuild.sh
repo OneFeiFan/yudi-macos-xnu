@@ -35,6 +35,36 @@ case "${YUDI_FKI_EXTENTS:-0}" in
     memory_args=(--fki-extents) ;;
   *) echo "Unknown YUDI_FKI_EXTENTS option" >&2; exit 2 ;;
 esac
+# XNU_ASSERTIONS=0 leaves out assert(), read-write lock owner records and proc
+# reference backtraces, which every system call and fault pays for. It changes
+# the configuration of the whole kernel, so the next build is a full one. Taken
+# out first: the series itself is always checked against the plain sources.
+case "${XNU_ASSERTIONS:-1}" in
+  0|1) ;;
+  *) echo "XNU_ASSERTIONS must be 0 or 1" >&2; exit 2 ;;
+esac
+# XNU_HOST_EVENTS=1 lets the host interrupt a driver, for tools/gpu-native.
+case "${XNU_HOST_EVENTS:-0}" in
+  0|1) ;;
+  *) echo "XNU_HOST_EVENTS must be 0 or 1" >&2; exit 2 ;;
+esac
+option() {
+  python3 -IB - "$src/scripts/apply-hosted-patches.py" "$T" "$P/options/$2.patch" "$1" <<'OPTION'
+import runpy, sys
+from pathlib import Path
+script, tree, patch = map(Path, sys.argv[1:4])
+lib = runpy.run_path(str(script))
+tree, patch = tree.resolve(), patch.resolve()
+if sys.argv[4] == 'apply':
+    lib['apply_series'](tree, [patch])
+elif lib['patch_in'](tree, patch, '--reverse', '--check').returncode == 0:
+    result = lib['patch_in'](tree, patch, '--reverse')
+    if result.returncode:
+        raise SystemExit(result.stderr)
+OPTION
+}
+option remove host-events
+option remove no-assertions
 python3 "$src/scripts/apply-hosted-patches.py" "$T" "$P" "${memory_args[@]}"
 # Apply last, also to existing FKI trees whose optional memory patches are
 # already installed. Archived builds keep their exact original series.
@@ -44,6 +74,8 @@ from pathlib import Path
 script, tree, patch = map(Path, sys.argv[1:])
 runpy.run_path(str(script))['apply_series'](tree.resolve(), [patch.resolve()])
 PREBOOT
+if [[ ${XNU_ASSERTIONS:-1} == 0 ]]; then option apply no-assertions; fi
+if [[ ${XNU_HOST_EVENTS:-0} == 1 ]]; then option apply host-events; fi
 # the machine layer's headers (shared with xnu.ko), where every component's sources find them
 mkdir -p $T/EXTERNAL_HEADERS/linux64
 for h in "$P"/include/*.h; do cmp -s "$h" "$T/EXTERNAL_HEADERS/linux64/$(basename "$h")" || cp "$h" "$T/EXTERNAL_HEADERS/linux64/"; done
@@ -84,6 +116,10 @@ if [ -e out/kc/kc27.bin ]; then
   )
   # the hosted system's extra Apple kexts (in kc27, not kept by default): IOSurface for actool, CoreImage and friends
   for id in $(grep -v '^#' "$P/kc-keep-extra.txt"); do grep -qx "$id" configs/kc-keep.txt || echo "$id" >> configs/kc-keep.txt; done
+  # YUDI_KC_NFS=1: Apple's NFS client for the shared Android folder, with the library it names
+  if [[ ${YUDI_KC_NFS:-0} == 1 ]]; then
+    for id in com.apple.filesystems.nfs com.apple.kext.triggers; do grep -qx "$id" configs/kc-keep.txt || echo "$id" >> configs/kc-keep.txt; done
+  fi
   previous_layout=$(cat k27/segaddrs.sh)
   python3 k27/kc27-layout.py out/kc/kc27.bin out/k27/kernel-k27.macho --write k27/segaddrs.sh | tail -2
   if [[ "$previous_layout" != "$(cat k27/segaddrs.sh)" ]]; then

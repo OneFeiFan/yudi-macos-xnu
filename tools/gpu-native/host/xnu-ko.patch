@@ -1,0 +1,161 @@
+SPDX-License-Identifier: APSL-2.0
+After tools/boot-menu/wifi/scan-host.patch. gpu-link.h and wire.h go next to it, yudi_gpu.ko is loaded first.
+--- a/xnu_main.c
++++ b/xnu_main.c
+@@ -558,4 +558,75 @@
+ }
+ 
++#include "gpu-link.h"
++#include "wire.h"
++/* The GPU service. A CPU's slot stands for the CPU, as in all that is shared
++ * with XNU. Without the word for host events in XNU's kernel there is none. */
++static u32 *xnu_ipi_pending, *xnu_host_event;
++static void *gpu_ram(u64 pa, u64 bytes) { return yudi_ram_va(&guest_ram, pa, bytes); }
++static void gpu_poke(int slot)
++{
++	int c = linux_cpu_of_slot[slot & (LINUX64_CPU_SLOTS - 1)];
++
++	if (!xnu_host_event || READ_ONCE(stop_run) || c < 0)
++		return;
++	WRITE_ONCE(*xnu_host_event, 1);
++	smp_mb();	/* the event before the word that has XNU look for it */
++	WRITE_ONCE(xnu_ipi_pending[slot], 1);
++	fki_kick_cpu(lcpu(c));
++}
++static const struct yg_guest gpu_guest = { .owner = THIS_MODULE, .ram = gpu_ram, .poke = gpu_poke };
++
++/*
++ * Guest CPUs can enter the host concurrently, including consecutive fragments
++ * of a single /dev/console line.  Serialize the accumulator only.  Calls run
++ * pinned with interrupts off.  Neither filtering nor fki_log may hold this
++ * lock.  A completed line belongs to the caller's stack until logging returns.
++ */
++static noinline void xnu_console_write(const char *b, unsigned long left)
++{
++	static unsigned busy, n;
++	static char line[999];
++	static const char prefix[] = "darwin console: ";
++	char out[sizeof(prefix) + sizeof(line)];
++	const unsigned off = sizeof(prefix) - 1;
++
++	_Static_assert(__atomic_always_lock_free(sizeof(busy), 0), "inline console atomics");
++	while (b && left) {
++		unsigned copied = 0, bytes = 0;
++		bool newline = false, prompt = false, emit;
++
++		while (__atomic_exchange_n(&busy, 1, __ATOMIC_ACQUIRE))
++			while (__atomic_load_n(&busy, __ATOMIC_RELAXED))
++				cpu_relax();
++		/* Bound each critical section even for a run of carriage returns. */
++		while (left && n < sizeof(line) && bytes < sizeof(line)) {
++			char c = *b++;
++			left--;
++			bytes++;
++			if (c == '\n') {
++				newline = true;
++				break;
++			}
++			if (c != '\r')
++				line[n++] = c;
++		}
++		if (!left && !newline && n < sizeof(line) && n >= 2)
++			prompt = line[n - 1] == ' ' &&
++				 (line[n - 2] == '#' || line[n - 2] == '$' || line[n - 2] == '>');
++		emit = newline || n == sizeof(line) || prompt;
++		if (emit) {
++			copied = n;
++			memcpy(out + off, line, copied);
++			n = 0;
++		}
++		__atomic_store_n(&busy, 0, __ATOMIC_RELEASE);
++		if (emit && (prompt || !quiet_console || !quiet_line(out + off, copied))) {
++			memcpy(out, prefix, off);
++			out[off + copied] = 0;
++			logs(out);
++		}
++	}
++}
++
+ /* __nocfi: the diagnostics call XNU's strlen through its table address */
+ static long __nocfi xnu_hook_body(unsigned long call, unsigned long a1, unsigned long a2)
+@@ -648,30 +719,4 @@
+-	if (call == LINUX64_CALL_CONSOLE_WRITE) {		/* XNU console bytes (/dev/console): line-buffered into the host log */
+-		static char line[1000]; static unsigned n;
+-		const char *b = (const char *)a1; unsigned long i;
+-		for (i = 0; b && i < a2; i++) {
+-			char c = b[i];
+-			if (c == '\r') continue;
+-			if (c != '\n') line[n++] = c;
+-			if (c == '\n' || n == sizeof(line) - 1) {
+-				static char m[1024]; unsigned j = 0, k;
+-				const char *p = "darwin console: ";
+-				while (*p) m[j++] = *p++;
+-				for (k = 0; k < n; k++) m[j++] = line[k];
+-				m[j] = 0;
+-				/* quiet_console: launchd's and AppleImage4's chatter (thousands of lines a second) stays out */
+-				if (!(quiet_console && quiet_line(line, n)))
+-					logs(m);
+-				n = 0;
+-			}
+-		}
+-		/* a prompt (a write that ends in "# ", "$ " or "> " without a newline): show it now */
+-		if (n >= 2 && line[n - 1] == ' ' && (line[n - 2] == '#' || line[n - 2] == '$' || line[n - 2] == '>')) {
+-			static char m[1024]; unsigned j = 0, k;
+-			const char *p = "darwin console: ";
+-			while (*p) m[j++] = *p++;
+-			for (k = 0; k < n; k++) m[j++] = line[k];
+-			m[j] = 0; n = 0;
+-			logs(m);
+-		}
+-		return 0;
+-	}
++	if (call == LINUX64_CALL_CONSOLE_WRITE) {
++		xnu_console_write((const char *)a1, a2);
++		return 0;
++	}
+@@ -785,4 +830,12 @@
+ 		return 0;
+ 	}
++	if (call == YgCallBell) {
++		yudi_gpu_bell(this_slot());
++		return 0;
++	}
++	if (call == YgCallAttach) {
++		if (a2) *(int *)a2 = xnu_host_event ? yudi_gpu_attach(a1) : -ENODEV;
++		return 0;
++	}
+ 	if (call == LINUX64_CALL_IPI) {		/* XNU's CPU of MPIDR a1 has an IPI pending: make it look */
+ 		int c = linux_cpu_of_slot[LINUX64_CPU_SLOT(a1)];
+@@ -1822,4 +1875,7 @@
+ 	diag_va[5] = macho_sym(&img, "_strlen");
+ 	xnu_dbg = (const unsigned long *)macho_sym(&img, "_linux64_dbg");
++	xnu_ipi_pending = (u32 *)macho_sym(&img, "_linux64_ipi_pending");
++	if (xnu_ipi_pending)
++		xnu_host_event = (u32 *)macho_sym(&img, "_linux64_host_event");
+ 	xnu_el0_stat = (const unsigned long *)macho_sym(&img, "_linux64_el0_stat");
+ 	{	/* the helpers run where XNU does not: a CPU running XNU lets Linux in only at XNU's calls into the host */
+@@ -2072,8 +2128,17 @@
+ 	err = yw_init();
+ 	if (err) goto failed;
++	err = yudi_gpu_start(&gpu_guest, this_slot());
++	if (err) goto failed;
+ 	err = mode == 1 ? run_m1() : mode == 3 ? run_m2b() : run_m2a();
+-	if (!err)
++	if (!err) {
++		yudi_gpu_end();	/* a halt: the service ends with the guest */
+ 		return 0;
++	}
+ failed:
++	/* Somebody still has pages of the guest: stay loaded and keep them. */
++	if (!yudi_gpu_end()) {
++		logs("xnu: the GPU service did not let go, guest memory stays allocated");
++		return 0;
++	}
+ 	xnu_release();
+ 	return err;
+@@ -2083,4 +2148,5 @@
+ {
+ 	yw_release();
++	yudi_gpu_end();	/* true: rmmod waits for the references, the init's failure asked */
+ 	cancel_delayed_work_sync(&loan_cleanup);
+ 	xnufb_cleanup();

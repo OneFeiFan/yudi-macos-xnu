@@ -1,0 +1,38 @@
+{
+  "name": "YudiGpu",
+  "bundle": "org.xnulinux.driver.YudiGpu",
+  "version": "1.0.0",
+  "objects": "out/x12377/native-kexts/YudiGpu/objects.json",
+  "start": "_native_kext_start",
+  "stop": "_native_kext_stop",
+  "libraries": {
+    "com.apple.iokit.IOGraphicsFamily": "1.0.0b1",
+    "com.apple.iokit.IOSurface": "1.0.0",
+    "com.apple.kpi.bsd": "18.0.0",
+    "com.apple.kpi.iokit": "18.0.0",
+    "com.apple.kpi.libkern": "18.0.0",
+    "com.apple.kpi.mach": "18.0.0",
+    "com.apple.kpi.private": "18.0.0",
+    "com.apple.kpi.unsupported": "18.0.0"
+  },
+  "personalities": {
+    "YudiGpu": {
+      "CFBundleIdentifier": "org.xnulinux.driver.YudiGpu",
+      "IOClass": "AGXAccelerator",
+      "IOProviderClass": "IOResources",
+      "IOResourceMatch": "IOKit",
+      "IOMatchCategory": "IOAccelerator",
+      "MetalPluginName": "TurnipMetal",
+      "MetalPluginClassName": "TurnipMetalDevice",
+      "IOGLBundleName": "AppleMetalOpenGLRenderer",
+      "gpu-core-count": 4
+    }
+  },
+  "vtable": {
+    "class": "AGXAccelerator",
+    "base": "IOAccelerator",
+    "base_kext": "com.apple.iokit.IOGraphicsFamily",
+    "slots": 272,
+    "ignore_slots": [16]
+  }
+}

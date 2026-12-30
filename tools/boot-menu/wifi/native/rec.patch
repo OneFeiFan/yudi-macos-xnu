@@ -1,0 +1,990 @@
+--- a/scan-run.inc
++++ b/scan-run.inc
+@@ -68,430 +68,8 @@
+ #include "../config.h"
+ #include "leave-radio.inc"
+ #include "supervisor.inc"
+-static void ys_request(const struct yw_depart *,const struct wpa_supplicant *);
+-static void ys_depart(const struct yw_depart *,int);
+ #include "leave-producer.inc"
+-// SPDX-License-Identifier: MIT
+-// One REC selection. Never authorise a connection on its own. No borrowed
+-// station/SSID pointers survive a callback and no names enter diagnostic logs.
+-#include <sys/file.h>
+-#ifndef YW_PERMIT_REPLAY
+-#define YW_PERMIT_DIR "/tmp/yudi-wifi"
+-#define YW_PERMIT_BOOT "/proc/sys/kernel/random/boot_id"
+-#define YW_PERMIT_IFINDEX "/sys/class/net/wlan0/ifindex"
+-#define YW_PERMIT_UID 0
+-#define YW_PERMIT_GID 0
+-#endif
+-static struct {
+-    uint64_t boot, issued, expires, scan, seen;
+-    unsigned index, update;
+-    struct yw_station station;
+-    struct yw_target ap;
+-    int pending, profile, id, retire, admitted;
+-} yw_once;
+-
+-static int yw_line(int fd,char *buf,size_t cap)
+-{
+-    ssize_t n=read(fd,buf,cap);
+-    char extra;
+-    if (n<2 || n>=(ssize_t)cap || buf[n-1]!='\n' ||
+-        read(fd,&extra,1)!=0 || memchr(buf,0,n) || memchr(buf,'\n',n-1)) return 0;
+-    buf[n-1]=0;
+-    return 1;
+-}
+-
+-static int yw_system_line(const char *path,char *buf,size_t cap)
+-{
+-    int fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+-    if (fd<0) return 0;
+-    int ok=yw_line(fd,buf,cap);
+-    close(fd);
+-    return ok;
+-}
+-
+-static int yw_author_fd=-1;
+-static void yw_author_close(void)
+-{
+-    if (yw_author_fd>=0) close(yw_author_fd);
+-    yw_author_fd=-1;
+-}
+-static int yw_author_live(void)
+-{
+-    return yw_author_fd>=0 && flock(yw_author_fd,LOCK_EX|LOCK_NB)==-1 && errno==EWOULDBLOCK;
+-}
+-
+-static int yw_take(char *buf,size_t cap)
+-{
+-    struct stat st;
+-    int dir=open(YW_PERMIT_DIR,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+-    if (dir<0) return 0;
+-    int ok=0;
+-    if (!fstat(dir,&st) && st.st_uid==YW_PERMIT_UID && st.st_gid==YW_PERMIT_GID &&
+-        (st.st_mode&07777)==0700 &&
+-        !renameat(dir,"allow-once",dir,".allow-reading")) {
+-        int fd=openat(dir,".allow-reading",O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+-        ok=fd>=0 && !fstat(fd,&st) && S_ISREG(st.st_mode) &&
+-            st.st_uid==YW_PERMIT_UID && st.st_gid==YW_PERMIT_GID &&
+-            (st.st_mode&07777)==0600 && st.st_nlink==1 && st.st_size>0 &&
+-            st.st_size<(off_t)cap && yw_line(fd,buf,cap);
+-        if (unlinkat(dir,".allow-reading",0)) ok=0;
+-        if (ok) {
+-            yw_author_fd=fd;
+-            ok=yw_author_live();
+-        } else if (fd>=0) close(fd);
+-    }
+-    close(dir);
+-    return ok;
+-}
+-
+-static int yw_decimal(const char *s,uint64_t *value)
+-{
+-    if (!*s || strlen(s)>10 || (*s=='0' && s[1])) return 0;
+-    *value=0;
+-    for (;*s;s++) {
+-        if (*s<'0' || *s>'9') return 0;
+-        *value=*value*10+(*s-'0');
+-    }
+-    return 1;
+-}
+-
+-static int yw_lower(const char *s,size_t n,uint8_t *out)
+-{
+-    return strlen(s)==2*n && strspn(s,"0123456789abcdef")==2*n &&
+-           !octets(s,out,n,0);
+-}
+-
+-static int yw_ifindex(unsigned idx)
+-{
+-    char buf[24];
+-    uint64_t n;
+-    return yw_system_line(YW_PERMIT_IFINDEX,buf,sizeof buf) && yw_decimal(buf,&n) && n==idx;
+-}
+-
+-// SPDX-License-Identifier: MIT
+-// One optional, strictly ordered second approval. Keep only the menu's
+-// live fd and exact target, never a second supplicant profile. The eloop
+-// owns all state. The legacy single-target path does not enter this state.
+-enum yw_phase {YS_NONE,YS_FIRST,YS_TRYING,YS_LINKED,YS_DRAIN,YS_SECOND,YS_SPENT};
+-static struct {
+-    enum yw_phase phase;
+-    int held,explicit_leave;
+-    struct yw_target second;
+-    struct yw_key first,scan,waiting;
+-    unsigned drain_polls,busy;
+-    int64_t scan_until;
+-} yw_pair={.held=-1};
+-
+-static void ys_end(void)
+-{
+-    if (yw_pair.held>=0) close(yw_pair.held);
+-    yw_pair.held=-1;
+-    if (yw_pair.phase==YS_FIRST || yw_pair.phase==YS_SECOND) {
+-        yw_author_close();
+-        yw_once.pending=0;
+-        yw_once.scan=0;
+-    }
+-    // Never allow fallback to an unrelated profile after a pair attempt.
+-    if (yw_pair.phase!=YS_NONE) yw_pair.phase=YS_SPENT;
+-    memset(&yw_pair.second,0,sizeof yw_pair.second);
+-}
+-
+-static void ys_reset(void)
+-{
+-    ys_end();
+-    yw_pair=(__typeof__(yw_pair)){.held=-1};
+-}
+-
+-static int ys_second(char *extra,const struct yw_target *a,const uint8_t *mac)
+-{
+-    char *b=strsep(&extra," ");
+-    struct yw_target t={0};
+-    if (!extra || !*extra || strlen(extra)>64 || !yw_lower(b,6,t.addr) ||
+-        !memcmp(t.addr,mac,6) || !memcmp(t.addr,a->addr,6)) return 0;
+-    t.len=strlen(extra)/2;
+-    if (!yw_lower(extra,t.len,t.name) || !yw_target_ok(&t)) return 0;
+-    yw_pair.second=t;
+-    yw_pair.phase=YS_FIRST;
+-    return 1;
+-}
+-
+-static void ys_spend(const struct yw_job *job)
+-{
+-    if (yw_pair.phase==YS_FIRST) {
+-        // Move the same open descriptor. Do not reopen, copy, or extend it.
+-        yw_pair.held=yw_author_fd;
+-        yw_author_fd=-1;
+-        yw_pair.first=job->key;
+-        yw_pair.phase=YS_TRYING;
+-    } else if (yw_pair.phase==YS_SECOND) ys_end();
+-}
+-
+-static void ys_admitted(void)
+-{
+-    if (yw_pair.phase!=YS_TRYING) return;
+-    if (yw_owner.owned && yw_once.admitted &&
+-        yw_same(yw_owner.grant.join,yw_pair.first) &&
+-        yw_same_station(&yw_owner.grant.station,&yw_once.station))
+-        yw_pair.phase=YS_LINKED;
+-    else ys_end();
+-}
+-
+-// The DHCP supervisor may also disconnect on renewal failure. Only a
+-// pending kernel LEAVE that was the cause of the disconnect can advance.
+-static void ys_request(const struct yw_depart *q,const struct wpa_supplicant *sta)
+-{
+-    if (yw_pair.phase==YS_LINKED && !yw_owner.sent && yw_owner.owned &&
+-        yw_depart_same(q,&yw_owner.grant) && q->status==YW_PENDING &&
+-        yw_dhcp.active && !yw_dhcp.closing && yw_current_owner(sta))
+-        yw_pair.explicit_leave=1;
+-}
+-
+-// Called only after writing the actual LEAVE receipt. The kernel accepts
+-// READY only after a matching unassociated R2 report. An ioctl attempt,
+-// unsolicited station loss, local DHCP cleanup or timeout is insufficient.
+-static void ys_depart(const struct yw_depart *q,int accepted)
+-{
+-    if (yw_pair.phase!=YS_LINKED || !yw_depart_same(q,&yw_owner.grant)) return;
+-    if (!yw_pair.explicit_leave || q->status!=YW_READY || !yw_owner.owned || !yw_owner.sent ||
+-        !yw_same(q->join,yw_pair.first) ||
+-        !yw_same_station(&q->station,&yw_once.station)) {
+-        ys_end();
+-        return;
+-    }
+-    if (accepted) yw_pair.phase=YS_DRAIN;
+-}
+-
+-static void ys_turn(struct wpa_supplicant *sta,int device)
+-{
+-    if (yw_pair.phase==YS_NONE || yw_pair.phase==YS_SPENT) return;
+-    uint64_t now=yw_seconds();
+-    if (!device || !sta || !sta->conf || !sta->drv_priv || sta->interface_removed ||
+-        memcmp(sta->own_addr,yw_once.station.addr,6) ||
+-        !yw_same_station(&reported,&yw_once.station) || !yw_ifindex(yw_once.index) ||
+-        !now || now<yw_once.issued || now>=yw_once.expires) {
+-        ys_end();
+-        return;
+-    }
+-    if (yw_pair.phase==YS_FIRST || yw_pair.phase==YS_SECOND) {
+-        if (!yw_once.pending || !yw_author_live()) ys_end();
+-        return;
+-    }
+-    if (yw_pair.held<0 || flock(yw_pair.held,LOCK_EX|LOCK_NB)!=-1 ||
+-        errno!=EWOULDBLOCK) {
+-        ys_end();
+-        return;
+-    }
+-    if (yw_pair.phase==YS_TRYING) {
+-        if (!yw_once.profile || yw_once.retire) ys_end();
+-        return;
+-    }
+-    if (yw_pair.phase==YS_LINKED) {
+-        if (!yw_owner.owned || (yw_owner.sent && !yw_pair.explicit_leave) ||
+-            !yw_same(yw_pair.first,yw_owner.grant.join) ||
+-            (!yw_owner.sent && (!yw_once.admitted || !yw_current_owner(sta) ||
+-                                !yw_dhcp.active || yw_dhcp.closing))) ys_end();
+-        return;
+-    }
+-    if (yw_pair.phase!=YS_DRAIN || yw_owner.owned || yw_dhcp.key[0] ||
+-        yw_dhcp.closing || yw_dhcp.active || yw_once.profile || yw_once.retire) return;
+-    if (sta->current_ssid || (sta->wpa_state!=WPA_DISCONNECTED &&
+-                             sta->wpa_state!=WPA_INACTIVE)) {
+-        ys_end();
+-        return;
+-    }
+-    for (struct wpa_ssid *s=sta->conf->ssid;s;s=s->next) {
+-        if (!s->disabled || yw_profile(s,&yw_once.ap) || yw_profile(s,&yw_pair.second)) {
+-            ys_end();
+-            return;
+-        }
+-    }
+-    yw_once.ap=yw_pair.second;
+-    yw_author_fd=yw_pair.held;
+-    yw_pair.held=-1;
+-    yw_pair.phase=YS_SECOND;
+-    yw_once.pending=1;
+-    yw_once.scan=yw_once.seen=yw_once.update=0;
+-    yw_pair.scan=(struct yw_key){0};
+-}
+-
+-static void ys_begin(const struct yw_job *job)
+-{
+-    if (yw_pair.phase!=YS_SECOND) return;
+-    yw_pair.scan=(struct yw_key){0};
+-    if (job->operation==YW_BEGIN && job->key.boot==yw_pair.first.boot &&
+-        job->key.serial>yw_pair.first.serial) yw_pair.scan=job->key;
+-}
+-
+-static int ys_scan_match(const struct yw_snapshot *s)
+-{
+-    if (yw_pair.phase!=YS_SECOND) return 1;
+-    if (!yw_pair.scan.serial || !yw_same(yw_pair.scan,s->key)) return 0;
+-    yw_pair.scan=(struct yw_key){0};
+-    return 1;
+-}
+-
+-static int yw_take_selection(const struct yw_station *station)
+-{
+-    char line[288],uuid[40],*tail=line,*v[8];
+-    uint64_t issued,expiry,index,now=yw_seconds();
+-    struct yw_target ap={0};
+-    uint8_t mac[6];
+-    if (!yw_take(line,sizeof line)) return 0;
+-    for (unsigned i=0;i<8;i++) if (!(v[i]=strsep(&tail," ")) || !*v[i]) return 0;
+-    int pair=!strcmp(v[0],"YWA2");
+-    if (pair) yw_pair.phase=YS_SPENT;
+-    if ((pair ? !tail : tail || strcmp(v[0],"YWA1")) || strlen(v[1])!=36 ||
+-        !yw_system_line(YW_PERMIT_BOOT,uuid,sizeof uuid) || strcmp(uuid,v[1]) ||
+-        !yw_decimal(v[2],&issued) || !yw_decimal(v[3],&expiry) || !now ||
+-        issued>now || expiry<=now || expiry-issued>300 ||
+-        !yw_decimal(v[4],&index) || !index || index>INT_MAX || !yw_ifindex((unsigned)index) ||
+-        !yw_lower(v[5],6,mac) || memcmp(mac,station->addr,6) ||
+-        !yw_lower(v[6],6,ap.addr) || !memcmp(mac,ap.addr,6) || strlen(v[7])>64) return 0;
+-    ap.len=strlen(v[7])/2;
+-    if (!yw_lower(v[7],ap.len,ap.name) || !yw_target_ok(&ap)) return 0;
+-    if (pair && !ys_second(tail,&ap,mac)) return 0;
+-    yw_once.ap=ap;
+-    yw_once.station=*station;
+-    yw_once.index=index;
+-    yw_once.issued=issued;
+-    yw_once.expires=expiry;
+-    return 1;
+-}
+-
+-static struct wpa_ssid *yw_dedicated(struct wpa_supplicant *sta)
+-{
+-    if (!yw_once.profile || !sta || !sta->conf) return NULL;
+-    struct wpa_ssid *p=wpa_config_get_network(sta->conf,yw_once.id);
+-    return p && p->temporary && yw_profile(p,&yw_once.ap) ? p : NULL;
+-}
+-
+-static void yw_lose_selection(struct wpa_supplicant *sta)
+-{
+-    yw_author_close();
+-    yw_once.pending=0;
+-    yw_once.scan=0;
+-    if (!yw_once.profile) return;
+-    yw_once.retire=1;
+-    // A radio event may be reentrant. Prevent a reconnect immediately and
+-    // free the object only on the next outer eloop turn.
+-    struct wpa_ssid *p=yw_dedicated(sta);
+-    if (p && sta->current_ssid!=p) p->disabled=1;
+-}
+-
+-static void yw_reap_selection(struct wpa_supplicant *sta)
+-{
+-    if (!yw_once.profile || !yw_once.retire || !sta || !sta->conf) return;
+-    struct wpa_ssid *p=yw_dedicated(sta);
+-    if (p) {
+-        if (!p->disabled) wpa_supplicant_disable_network(sta,p);
+-        if (yw_dedicated(sta) && wpa_supplicant_remove_network(sta,yw_once.id)<0) return;
+-    }
+-    yw_once.profile=yw_once.admitted=yw_once.retire=0;
+-}
+-
+-static void yw_permit_radio(struct wpa_supplicant *sta)
+-{
+-    if (!yw_station_valid(&reported) || !sta || sta->interface_removed) {
+-        yw_lose_selection(sta);
+-        return;
+-    }
+-    if (yw_once.boot!=reported.generation.boot) {
+-        yw_lose_selection(sta);
+-        if (yw_once.profile) return;
+-        ys_reset();
+-        yw_once.boot=reported.generation.boot;
+-        yw_once.pending=yw_take_selection(&reported);
+-        if (!yw_once.pending) yw_author_close();
+-        return;
+-    }
+-    if ((yw_once.pending && !yw_author_live()) || !yw_same_station(&reported,&yw_once.station) ||
+-        (yw_once.admitted && !yw_current_owner(sta))) yw_lose_selection(sta);
+-}
+-
+-static int yw_open_record(const struct yw_bss *b)
+-{
+-    if (!yw_valid(b) || (b->capabilities&0x13)!=1 ||
+-        b->name_len!=yw_once.ap.len || memcmp(b->name,yw_once.ap.name,b->name_len)) return 0;
+-    int ssid=0;
+-    for (unsigned off=0;off<b->ie_len;) {
+-        if (b->ie_len-off<2) return 0;
+-        unsigned type=b->ie[off++],n=b->ie[off++];
+-        const unsigned char *v=b->ie+off;
+-        if (n>b->ie_len-off || type==48 || type==68 || type==244) return 0;
+-        if (type==221 && n>=4 && (!memcmp(v,"\x00\x50\xf2\x01",4) ||
+-                !memcmp(v,"\x00\x50\xf2\x04",4) || !memcmp(v,"\x50\x6f\x9a\x1c",4))) return 0;
+-        if (!type && (++ssid!=1 || n!=b->name_len || memcmp(v,b->name,n))) return 0;
+-        off+=n;
+-    }
+-    return ssid==1;
+-}
+-
+-static void yw_permit_scan(const struct yw_snapshot *s)
+-{
+-    yw_once.scan=0;
+-    if (!ys_scan_match(s) || !yw_once.pending || s->status!=YW_READY || s->key.boot!=yw_once.boot ||
+-        !s->key.serial || s->count>YW_SCAN_MAX || operation.skipped) return;
+-    const struct yw_bss *hit=NULL;
+-    for (unsigned i=0;i<s->count;i++) {
+-        const struct yw_bss *b=&s->records[i];
+-        if (memcmp(b->addr,yw_once.ap.addr,6)) continue;
+-        if (hit || !yw_open_record(b)) return;
+-        hit=b;
+-    }
+-    if (hit && hit->update) {
+-        yw_once.update=hit->update;
+-        yw_once.scan=s->key.serial;
+-    }
+-}
+-
+-static void yw_permit_join(struct wpa_supplicant *sta,const struct yw_job *job)
+-{
+-    if (!yw_once.pending) return;
+-    if (yw_pair.phase==YS_SECOND && (!yw_once.scan ||
+-        job->key.boot!=yw_once.boot || job->key.serial!=yw_once.scan+1)) return;
+-    // An unrelated WCL request is not evidence of a change in user intent.
+-    // Do not spend a *different* AP's permission. Retire this scan anyway:
+-    // the kernel advances the serial on every JOIN, including a denial.
+-    uint64_t now=yw_seconds();
+-    if (!yw_author_live() || !sta || !sta->conf || !sta->drv_priv || sta->interface_removed || sta->current_ssid ||
+-        !yw_once.scan || job->operation!=YW_JOIN || !job->key.serial ||
+-        job->key.boot!=yw_once.boot || job->key.serial!=yw_once.scan+1 ||
+-        !yw_same_station(&reported,&yw_once.station) || memcmp(sta->own_addr,reported.addr,6) ||
+-        !yw_ifindex(yw_once.index) || !yw_once.seen || now<yw_once.seen ||
+-        now-yw_once.seen>30 || now>=yw_once.expires || now<yw_once.issued ||
+-        sta->bss_update_idx!=yw_once.update || !yw_target_ok(&job->target)) {
+-        yw_lose_selection(sta);
+-        return;
+-    }
+-    if (memcmp(job->target.addr,yw_once.ap.addr,6)) {
+-        yw_once.scan=0;
+-        return;
+-    }
+-    // This BSSID spends the permission even on a name change or later error.
+-    ys_spend(job);
+-    yw_lose_selection(sta);
+-    if (job->target.len!=yw_once.ap.len ||
+-        memcmp(job->target.name,yw_once.ap.name,job->target.len)) return;
+-    // Never replace, disable or remove an independently managed profile.
+-    for (struct wpa_ssid *s=sta->conf->ssid;s;s=s->next)
+-        if (!s->disabled || yw_profile(s,&job->target)) return;
+-    struct wpa_ssid *p=wpa_supplicant_add_network(sta);
+-    if (!p) return;
+-    p->temporary=1;
+-    char ap[18],name[65];
+-    for (unsigned i=0;i<6;i++)
+-        snprintf(ap+3*i,sizeof ap-3*i,"%02x%s",job->target.addr[i],i==5?"":":");
+-    for (unsigned i=0;i<job->target.len;i++)
+-        snprintf(name+2*i,3,"%02x",job->target.name[i]);
+-    if (p->disabled!=1 || wpa_config_set(p,"ssid",name,0)<0 ||
+-        wpa_config_set(p,"bssid",ap,0)<0 || wpa_config_set(p,"key_mgmt","NONE",0)<0 ||
+-        wpa_config_set(p,"id_str","\"yudi-optin\"",0)<0 || !yw_profile(p,&job->target)) {
+-        wpa_supplicant_remove_network(sta,p->id);
+-        return;
+-    }
+-    yw_once.profile=1;
+-    yw_once.id=p->id;
+-}
++#include "native.inc"
+ 
+ static void yw_report_radio(struct wpa_global *global)
+ {
+@@ -507,7 +85,7 @@
+         yw_station_sample(sta, &p);
+         if (write(fd, &p, sizeof p) == sizeof p) {
+             reported = p.report.station;
+-            yw_permit_radio(sta);
++            yw_native_radio(sta);
+         }
+     } else if (n < 0 && errno == EINVAL) {
+         // Only old kernels rejecting the new packet size need an R1 read.
+@@ -548,34 +126,21 @@
+     }
+     if (answer->status == YW_ERROR) {
+         memset(answer->records, 0, sizeof answer->records);
+-        yw_once.seen=0;
+     }
+     ssize_t n = write(fd, answer, sizeof(*answer));
+     int e = errno;
+     close(fd);
+-    if (n==sizeof *answer) yw_permit_scan(answer);
+     if (n >= 0 || (e != EAGAIN && e != EINTR)) yw_drop();
+ }
+ 
+ static void yw_input(int fd, void *ctx, void *unused)
+ {
+-    const int starting=operation.phase==YW_START;
+     int r = yw_scan_step(&operation);
+     if (!r) return;
+     eloop_unregister_read_sock(fd);
+     yw_scan_close(&operation);
+-    // FAIL-BUSY from SCAN only. Re-observe the live slot on the next
+-    // turn; never rerun an association or reuse partial results.
+-    if (starting && r==-EBUSY && yw_pair.phase==YS_SECOND && yw_once.pending &&
+-        yw_same(yw_pair.waiting,answer->key) && yw_same(yw_pair.scan,answer->key) &&
+-        yw_pair.busy<2 && now_ms()<yw_pair.scan_until) {
+-        ++yw_pair.busy;
+-        yw_drop();
+-        return;
+-    }
+     answer->status = r == 1 ? YW_READY : YW_ERROR;
+     answer->count = r == 1 ? operation.count : 0;
+-    yw_once.seen = r == 1 ? yw_seconds() : 0;
+     publishing = 1;
+     yw_publish();
+ }
+@@ -610,7 +175,7 @@
+         if (!yw_owner.owned) yw_lease_release();
+     }
+     if (yw_once.profile && !yw_once.admitted) {
+-        if (issue && yw_owner.owned) { yw_once.admitted=1; ys_admitted(); }
++        if (issue && yw_owner.owned) yw_once.admitted=1;
+         else {
+             struct wpa_supplicant *sta=wpa_supplicant_get_iface(global,"wlan0");
+             yw_lose_selection(sta);
+@@ -620,41 +185,6 @@
+     ack.status=0;
+ }
+ 
+-// SPDX-License-Identifier: MIT
+-// The kernel's YW_BEGIN read is non-consuming. Keep only the request
+-// identity and timing, never an AP, queue or job to replay on our own.
+-static unsigned ys_scan_gate(const struct yw_job *job)
+-{
+-    const int draining=yw_pair.phase==YS_DRAIN ||
+-        (yw_pair.phase==YS_LINKED && yw_pair.explicit_leave && yw_owner.sent);
+-    const int again=yw_pair.waiting.serial && yw_same(yw_pair.waiting,job->key);
+-    if (!draining && yw_pair.phase!=YS_SECOND) {
+-        // Revoked while waiting. Refuse this request once. Ordinary
+-        // discovery after the two choices have ended remains available.
+-        return again ? YW_ERROR : YW_READY;
+-    }
+-    if (job->key.boot!=yw_pair.first.boot || job->key.serial<=yw_pair.first.serial)
+-        return YW_ERROR;
+-    int64_t now=now_ms();
+-    if (now<0 || now>INT64_MAX-18000) return YW_ERROR;
+-    if (!again) {
+-        yw_pair.waiting=job->key;
+-        yw_pair.scan_until=now+18000;
+-        yw_pair.busy=0;
+-    }
+-    if (now>=yw_pair.scan_until || now+18000<yw_pair.scan_until)
+-        return YW_ERROR;
+-    if (!draining) return YW_READY;
+-    // At most six further 500 ms turns; cancellation does not replenish
+-    // the transition budget. No extra wait on a clean first turn.
+-    if (yw_pair.drain_polls>=6 || now>=yw_pair.scan_until-15000) {
+-        ys_end();
+-        return YW_ERROR;
+-    }
+-    ++yw_pair.drain_polls;
+-    return YW_PENDING;
+-}
+-
+ static void yw_tick(void *ctx, void *unused)
+ {
+     // No persistent descriptor pinning xnu.ko. A cancelled generation can
+@@ -666,7 +196,8 @@
+-    if (eloop_register_timeout(0, 500000, yw_tick, ctx, NULL)) {
++    /* Poll an in-flight JOIN faster without shortening cleanup retries. */
++    if (eloop_register_timeout(0, ack.status == YW_PENDING ? 100000 : 500000,
++                               yw_tick, ctx, NULL)) {
+         yw_lease_release();
+         yw_cleanup_start();
+-        ys_end();
+         yw_lose_selection(sta);
+         yw_reap_selection(sta);
+         yw_report_radio(NULL);
+@@ -674,14 +205,13 @@
+         return;
+     }
+     yw_report_radio(ctx);
++    if (ack.status==YW_PENDING && yw_native_rejected(sta)) yw_lease_release();
+     unsigned lease_state=yw_lease_turn(wpa_supplicant_get_iface(ctx,"wlan0"));
+-    if (access("/dev/xnu-wifi",F_OK) || yw_dhcp.closing ||
+-        (yw_once.pending && yw_seconds()>=yw_once.expires)) yw_lose_selection(sta);
++    if (access("/dev/xnu-wifi",F_OK) || yw_dhcp.closing) yw_lose_selection(sta);
+     if (yw_once.retire) {
+         yw_lease_release();
+         yw_reap_selection(sta);
+     }
+-    ys_turn(sta,access("/dev/xnu-wifi",F_OK)==0);
+     if (ack.status) { yw_publish_link(ctx,lease_state); return; }
+     if (yw_depart_turn(ctx)) return;
+     if (answer && publishing) { yw_publish(); return; }
+@@ -697,15 +227,15 @@
+     if (answer && yw_same(answer->key, job.key)) return;
+     yw_drop();
+     if (job.operation == YW_JOIN) {
++        // The previous network may still be handing back its address. The
++        // kernel keeps offering this job, so take it a few turns later.
++        if ((yw_dhcp.closing || yw_once.retire) && yw_native_wait(&job.key)) return;
+         ack.key=job.key;
+         ack.status=YW_ERROR;
+-        if (!yw_dhcp.key[0] && !yw_once.profile) {
+-            int scoped=yw_once.pending || yw_pair.phase!=YS_NONE;
+-            yw_permit_join(sta,&job);
+-            if (scoped && !yw_once.profile) return;
+-            yw_prepare_owner(wpa_supplicant_get_iface(ctx,"wlan0"),&job);
++        if (!yw_dhcp.key[0] && !yw_once.profile && yw_native_join(sta,&job)) {
++            yw_prepare_owner(sta,&job);
+             if (yw_lease_start(&job)) ack.status=YW_PENDING;
+-            else if (yw_once.profile) {
++            else {
+                 yw_lose_selection(sta);
+                 yw_reap_selection(sta);
+             }
+@@ -713,29 +243,15 @@
+         return;
+     }
+     if (job.operation != YW_BEGIN) return;
+-    unsigned gate=ys_scan_gate(&job);
+-    if (gate==YW_PENDING) return;
+-    if (gate==YW_READY) ys_begin(&job);
+-    yw_once.scan=0;
+     answer = os_zalloc(sizeof(*answer));
+     if (!answer) return;
+     answer->key = job.key;
+-    if (gate!=YW_READY) {
+-        operation=(struct yw_scan){.fd=-1};
+-        answer->status=YW_ERROR;
+-        publishing=1;
+-        yw_publish();
+-        return;
+-    }
+     if (yw_scan_open(&operation, answer->records) ||
+         eloop_register_read_sock(operation.fd, yw_input, NULL, NULL)) {
+         yw_scan_close(&operation);
+         answer->status = YW_ERROR;
+         publishing = 1;
+         yw_publish();
+-    } else if (yw_pair.phase==YS_SECOND && yw_same(yw_pair.waiting,job.key) &&
+-               operation.until_ms>yw_pair.scan_until) {
+-        operation.until_ms=yw_pair.scan_until;
+     }
+ }
+ 
+@@ -753,7 +269,6 @@
+     global->yw_radio_changed = NULL;
+     yw_lease_release();
+     yw_cleanup_start();
+-    ys_end();
+     struct wpa_supplicant *sta=wpa_supplicant_get_iface(global,"wlan0");
+     yw_lose_selection(sta);
+     yw_reap_selection(sta);
+--- a/leave-radio.inc
++++ b/leave-radio.inc
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ // Called only by the supplicant eloop. No borrowed pointer survives a
+-// callback. Only a previously disabled, explicitly opted-in open profile
+-// can become guest-owned. Never disable a preexisting host connection.
++// callback. Only the temporary profile made for a macOS JOIN can become
++// guest-owned. Never disable a preexisting host connection.
+ #include "leave-slot.h"
+ static struct {
+     struct yw_depart grant;
+@@ -11,8 +11,9 @@
+ 
+ static int yw_profile(const struct wpa_ssid *p,const struct yw_target *t)
+ {
+-    return p && p->id_str && !strcmp(p->id_str,"yudi-optin") &&
+-           p->key_mgmt==WPA_KEY_MGMT_NONE && p->bssid_set &&
++    const int psk=WPA_KEY_MGMT_PSK|WPA_KEY_MGMT_PSK_SHA256;
++    return p && p->temporary && p->id_str && !strcmp(p->id_str,"yudi-native") &&
++           (p->key_mgmt==WPA_KEY_MGMT_NONE || p->key_mgmt==psk || p->key_mgmt==WPA_KEY_MGMT_SAE) && p->bssid_set &&
+            p->ssid && p->ssid_len==t->len && !memcmp(p->ssid,t->name,t->len) &&
+            !memcmp(p->bssid,t->addr,6);
+ }
+--- a/leave-producer.inc
++++ b/leave-producer.inc
+@@ -11,14 +11,12 @@
+         return 0;
+     }
+     struct wpa_supplicant *sta=wpa_supplicant_get_iface(global,"wlan0");
+-    ys_request(&q,sta);
+     q.status=yw_disconnect_once(sta,&q);
+     // Do not complete a physical LEAVE while its lease is still installed.
+     if (yw_owner.sent && yw_depart_same(&q,&yw_owner.grant)) yw_lease_release();
+     if (q.status==YW_READY && yw_dhcp.key[0]) q.status=YW_PENDING;
+     if (q.status!=YW_PENDING) {
+         int done=write(fd,&q,sizeof q)==sizeof q;
+-        ys_depart(&q,done);
+         if (done && yw_depart_same(&q,&yw_owner.grant)) memset(&yw_owner,0,sizeof yw_owner);
+     }
+     close(fd);
+--- a/supervisor.inc
++++ b/supervisor.inc
+@@ -3,6 +3,8 @@
+ // that child; the on-disk DHCP pid file is never a target for a signal.
+ #include <sys/syscall.h>
+ #include <signal.h>
++// WCLJoinManager aborts after 17 s and the guest driver after 16.
++#define YW_JOIN_SECONDS 14
+ #define YW_LEASE_READY "/tmp/yudi-wifi/lease.ready"
+ #define YW_LEASE_HOOK "/tmp/yudi-wifi/run/lease.sh"
+ static struct {
+@@ -46,7 +48,15 @@
+ #define YW_ROUTES "/proc/net/route"
+ #define YW_RDONLY (O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC)
+ 
+-static int yw_line(int, char *, size_t);  // defined by the same approval projection
++static int yw_line(int fd,char *buf,size_t cap)
++{
++    ssize_t n=read(fd,buf,cap);
++    char extra;
++    if (n<2 || n>=(ssize_t)cap || buf[n-1]!='\n' ||
++        read(fd,&extra,1)!=0 || memchr(buf,0,n) || memchr(buf,'\n',n-1)) return 0;
++    buf[n-1]=0;
++    return 1;
++}
+ 
+ static int yr_regular(int fd, mode_t mode, struct stat *st)
+ {
+@@ -150,9 +160,14 @@
+             if (yw_lease_valid(now)) result=yr_path() ? YW_READY : YW_ERROR;
+             else if (!yw_dhcp.active) result=YW_PENDING;
+         } else if (errno==EWOULDBLOCK) {
+-            if (!yw_dhcp.busy_until) yw_dhcp.busy_until=now+2;
+-            if (now<yw_dhcp.busy_until && (!yw_dhcp.active || now<yw_dhcp.expires))
+-                result=YW_PENDING;
++            // Until the address is confirmed the JOIN deadline bounds this.
++            // Several hooks hold the lock in turn, and a limit of its own cut
++            // off links on a busy system that had just received their address.
++            if (!yw_dhcp.active) result=YW_PENDING;
++            else {
++                if (!yw_dhcp.busy_until) yw_dhcp.busy_until=now+6;
++                if (now<yw_dhcp.busy_until && now<yw_dhcp.expires) result=YW_PENDING;
++            }
+         }
+     }
+     close(lock);
+@@ -200,7 +215,7 @@
+ 
+ static int yw_within_join(unsigned long long now)
+ {
+-    return now && now<yw_dhcp.limit && yw_dhcp.limit-now<=28;
++    return now && now<yw_dhcp.limit && yw_dhcp.limit-now<=YW_JOIN_SECONDS;
+ }
+ 
+ static int yw_lease_start(const struct yw_job *job)
+@@ -209,7 +224,7 @@
+     if (!now || yw_dhcp.key[0] || !yw_same(job->key,yw_owner.grant.join)) return 0;
+     snprintf(yw_dhcp.key,sizeof yw_dhcp.key,"%016llx%016llx",
+              (unsigned long long)job->key.boot,(unsigned long long)job->key.serial);
+-    yw_dhcp.limit=now+28; // before the guest's 32 s association deadline
++    yw_dhcp.limit=now+YW_JOIN_SECONDS;
+     yw_dhcp.handle=-1;
+     yw_dhcp.pid=yw_join_open(&job->target,"/tmp/yudi-wifi/run/link.sh",yw_dhcp.key,&yw_dhcp.handle);
+     if (yw_dhcp.pid>0 && yw_dhcp.handle>=0) return 1;
+@@ -243,6 +258,10 @@
+             }
+         }
+     }
++    // No names, keys or addresses: only which condition ended the link.
++    wpa_printf(MSG_INFO,"yudi: link ended exit=%d station=%d leaving=%d deadline=%d path=%u",
++               done ? code : -1,sta ? yw_same_station(&reported,&yw_owner.grant.station) : -1,
++               yw_owner.sent,yw_within_join(now),yr_state(now));
+     yw_lease_release();
+     if (yw_owner.owned && !yw_owner.sent && yw_current_owner(sta))
+         yw_disconnect_once(sta,&yw_owner.grant);
+--- a/scan.c
++++ b/scan.c
+@@ -119,7 +119,7 @@
+ {
+     // wpa_supplicant 2.10 only appends #### to the final complete row.
+     // A short datagram is not an end marker. Move by BSS ID, not row count.
+-    if (++s->pages > YW_SCAN_MAX) return -EOVERFLOW;
++    if (++s->pages > YW_SCAN_ROWS) return -EOVERFLOW;
+     if (!*text) return s->pages == 1 ? 1 : -ENODATA;
+     while (*text) {
+         char *end = strstr(text, "\n====\n");
+@@ -127,15 +127,27 @@
+         int final = last && (!end || last < end);
+         if (final) end = last;
+         if (!end || (final && end[6])) return -EPROTO;
+-        if (s->count + s->skipped >= YW_SCAN_MAX) return -EOVERFLOW;
++        if (s->count + s->skipped >= YW_SCAN_ROWS) return -EOVERFLOW;
+         *end = 0;
+-        struct yw_bss *b = &s->records[s->count];
+-        int r = record(b, text);
++        struct yw_bss b;
++        int r = record(&b, text);
+         if (r < 0) return r;
+-        if (b->id < s->next) return -ESTALE;
+-        s->next = b->id + 1;
++        if (b.id < s->next) return -ESTALE;
++        s->next = b.id + 1;
++        // An office or a mall has more than fits. Failing would leave macOS
++        // without any network and without a position. Keep the strongest.
++        unsigned at = s->count;
++        if (!r && at == YW_SCAN_MAX) {
++            for (unsigned i = at = 0; i < YW_SCAN_MAX; i++)
++                if (s->records[i].dbm < s->records[at].dbm) at = i;
++            if (s->records[at].dbm >= b.dbm) r = 1;
++            else s->skipped++;
++        }
+         if (r) s->skipped++;
+-        else s->count++;
++        else {
++            s->records[at] = b;
++            if (at == s->count) s->count++;
++        }
+         if (final) return 1;
+         text = end + 6;
+     }
+@@ -264,7 +276,7 @@
+     if (!yw_target_ok(t) || !script || script[0] != '/') return -1;
+     char addr[18], hex[65];
+     for (unsigned i = 0; i < 6; i++)
+-        snprintf(addr + i * 3, 4, i == 5 ? "%02x" : "%02x:", t->addr[i]);
++        snprintf(addr + i * 3, sizeof addr - i * 3, i == 5 ? "%02x" : "%02x:", t->addr[i]);
+     for (unsigned i = 0; i < t->len; i++)
+         snprintf(hex + i * 2, 3, "%02x", t->name[i]);
+     // The child cannot select a network before we have a pidfd for it.
+@@ -280,7 +292,7 @@
+         // wpa_supplicant owns its own event loop and must not be blocked
+         // while wpa_cli issues requests back to it.
+         for (int fd = 3; fd < 1024; ++fd) close(fd);
+-        execl("/system/bin/sh", "sh", script, "select-open", addr, hex, key, (char *)0);
++        execl("/system/bin/sh", "sh", script, "connect", addr, hex, key, (char *)0);
+         _exit(127);
+     }
+     if (pid>0) {
+--- a/scan.h
++++ b/scan.h
+@@ -9,6 +9,8 @@
+ 
+ #include "scan-abi.h"
+ enum yw_state { YW_ATTACH, YW_START, YW_WAIT, YW_PAGE, YW_DONE, YW_FAIL };
++// wpa_supplicant keeps 200 by default.
++enum { YW_SCAN_ROWS = 512 };
+ struct yw_scan {
+     int fd;
+     enum yw_state phase;
+--- a/link.sh
++++ b/link.sh
+@@ -13,8 +13,9 @@
+ cli() { "$loader" --library-path "$PWD" "$PWD/wpa_cli" -p "$state/ctrl" -i wlan0 "$@"; }
+ # Session-only. The host owner explicitly adds a disabled, pinned profile.
+ # The guest can later select it, never create it or change its properties.
+-if [ "$1" = allow-open ] || [ "$1" = select-open ]; then
+-    if test "$1" = allow-open; then test "$#" = 3; else test "$#" = 4; fi
++# Called by the supplicant for one JOIN from macOS. The profile already exists.
++if [ "$1" = connect ]; then
++    test "$#" = 4
+     test "$(stat -c '%u:%g:%a' "$state")" = 0:0:700 && test ! -L "$state" || exit 2
+     exec 7>"$state/selection.lock"
+     flock -n 0 <&7
+@@ -22,12 +23,13 @@
+     hex=$3
+     case "$hex" in ''|*[!0-9a-f]*) exit 2 ;; esac
+     test "${#hex}" -le 64 && test "$(( ${#hex} % 2 ))" = 0 || exit 2
+-    test "${#ap}" = 17 && test "$ap" != 00:00:00:00:00:00 || exit 2
+-    printf '%s\n' "$ap" | grep -Eq '^[0-9a-f][02468ace](:[0-9a-f]{2}){5}$'
+-    cli scan_results | ./busybox awk -F '\t' -v a="$ap" '$1==a && $4=="[ESS]"{n++} END{exit n!=1}'
++    octet='[0123456789abcdef][0123456789abcdef]'
++    case "$ap" in
++        [0123456789abcdef][02468ace]:$octet:$octet:$octet:$octet:$octet) ;;
++        *) exit 2 ;;
++    esac
+     matches() {
+-        test "$(cli get_network "$1" id_str)" = '"yudi-optin"' &&
+-        test "$(cli get_network "$1" key_mgmt)" = NONE &&
++        test "$(cli get_network "$1" id_str)" = '"yudi-native"' &&
+         test "$(cli get_network "$1" bssid)" = "$ap" || return 1
+         raw=$(cli get_network "$1" ssid)
+         case "$raw" in
+@@ -37,42 +39,46 @@
+         test "$raw" = "$hex"
+     }
+     id=
+-    for entry in $(cli list_networks | ./busybox awk -F '\t' '$1~/^[0-9]+$/ {print $1}'); do
++    disabled=0
++    tab=$(printf '\t')
++    networks=$(cli list_networks) || exit 5
++    while IFS= read -r row; do
++        entry=${row%%"$tab"*}
++        case "$entry" in ''|*[!0123456789]*) continue ;; esac
+         if matches "$entry"; then
+             test -z "$id" || exit 3
+             id=$entry
++            case ${row##*"$tab"} in
++                *'[CURRENT]'*) ;;
++                *'[DISABLED]'*) disabled=1 ;;
++            esac
+         fi
+-    done
+-    if [ "$1" = allow-open ]; then
+-        if [ -z "$id" ]; then
+-            id=$(cli add_network)
+-            case "$id" in ''|*[!0-9]*) exit 4 ;; esac
+-            trap 'cli remove_network "$id" >/dev/null || :' EXIT
+-            cli set_network "$id" ssid "$hex" | grep -qx OK
+-            cli set_network "$id" bssid "$ap" | grep -qx OK
+-            cli set_network "$id" key_mgmt NONE | grep -qx OK
+-            cli set_network "$id" id_str '"yudi-optin"' | grep -qx OK
+-            matches "$id"
+-            trap - EXIT
+-        fi
+-        echo YUDI_WIFI_ALLOWED
+-        exit 0
+-    fi
++    done <<NETWORKS
++$networks
++NETWORKS
+     test -n "$id" && test ! -f "$state/dhcp.pid" || exit 5
+     # Never replace a manually managed default or another station.
+     routes=$(./busybox ip -4 route show default)
+     addrs=$(./busybox ip -o -4 addr show dev wlan0)
+     test -z "$routes$addrs"
+     associated() {
+-        st=$(cli status)
+-        printf '%s\n' "$st" | grep -qx wpa_state=COMPLETED &&
+-        printf '%s\n' "$st" | grep -qx "id=$id" &&
+-        printf '%s\n' "$st" | grep -qx 'key_mgmt=NONE' &&
+-        printf '%s\n' "$st" | grep -qx "bssid=$ap"
++        local st line completed=0 selected=0 pinned=0 allowed=0
++        st=$(cli status) || return 1
++        while IFS= read -r line; do
++            case "$line" in
++                wpa_state=COMPLETED) completed=1 ;;
++                "id=$id") selected=1 ;;
++                "bssid=$ap") pinned=1 ;;
++                key_mgmt=NONE|key_mgmt=WPA2-PSK|key_mgmt=WPA2-PSK-SHA256|key_mgmt=SAE) allowed=1 ;;
++            esac
++        done <<STATUS
++$st
++STATUS
++        test "$completed:$selected:$pinned:$allowed" = 1:1:1:1
+     }
+-    if ! associated; then
+-        cli select_network "$id" | grep -qx OK
+-        for i in $(seq 1 24); do associated && break; sleep 0.5; done
++    if test "$disabled" = 1 || ! associated; then
++        test "$(cli select_network "$id")" = OK
++        for i in $(seq 1 45); do associated && break; sleep 0.2; done
+         associated || exit 6
+     fi
+     # The separately armed guest path must already be running.
+@@ -83,7 +89,7 @@
+             sh "$here/lease.sh" reserve "$4" "$$" "$id" "$ap" || exit 8
+             export YUDI_LEASE_KEY="$4"
+             # Same direct child for the lease lifetime. No background fork.
+-            exec ./busybox udhcpc -f -i wlan0 -n -t 3 -T 3 -p "$state/dhcp.pid" \
++            exec ./busybox udhcpc -f -B -i wlan0 -n -t 4 -T 2 -p "$state/dhcp.pid" \
+                 -s "$here/lease.sh" >"$state/dhcp.log" 2>&1 7>&-
+         fi
+         sleep 0.2
+@@ -96,7 +102,6 @@
+     scan) cli scan | grep -x OK; exit ;;
+     results) cli scan_results; exit ;;
+     ready) test "$#" = 1 ;;
+-    join-open) test "$#" = 2 ;;
+     *) exit 2 ;;
+ esac
+ if test ! -S "$state/ctrl/wlan0"; then
+@@ -107,23 +112,4 @@
+     "$loader" --library-path "$PWD" "$PWD/wpa_supplicant" -i wlan0 -D nl80211 -c "$state/wpa.conf" -P "$state/wpa.pid" -B >"$state/wpa.log" 2>&1 </dev/null 9>&-
+ fi
+ cli ping | grep -qx PONG
+-if test "$1" = ready; then echo YUDI_WIFI_CONTROL_READY; exit 0; fi
+-# Explicit one-boot test only. Never take over another route.
+-test -z "$(./busybox ip -4 route show default)"
+-hex=$(printf %s "$2" | ./busybox hexdump -ve '1/1 "%02x"')
+-test "${#hex}" -ge 2 && test "${#hex}" -le 64 || exit 2
+-cat > "$state/new.conf" <<EOF
+-ctrl_interface=$state/ctrl
+-network={
+- ssid=$hex
+- key_mgmt=NONE
+-}
+-EOF
+-mv "$state/new.conf" "$state/wpa.conf"
+-cli reconfigure | grep -qx OK
+-for n in $(seq 1 25); do
+-    if cli status | grep -q '^wpa_state=COMPLETED$'; then echo YUDI_WIFI_ASSOCIATED; exit 0; fi
+-    sleep 1
+-done
+-echo YUDI_WIFI_ASSOCIATION_PENDING >&2
+-exit 1
++echo YUDI_WIFI_CONTROL_READY
+--- a/lease.sh
++++ b/lease.sh
+@@ -35,17 +35,28 @@
+ }
+ put() { printf '%s\n' "$2" > "$1.new"; mv -f "$1.new" "$1"; }
+ same_device() {
+-    test "$(cat "$sys/ifindex")" = "$index" && test "$(cat "$sys/address")" = "$mac"
++    local current_index current_mac
++    IFS= read -r current_index < "$sys/ifindex" && test "$current_index" = "$index" &&
++    IFS= read -r current_mac < "$sys/address" && test "$current_mac" = "$mac"
+ }
+ current() {
++    local carrier assoc line completed=0 selected=0 pinned=0 allowed=0
+     test "$(starttime "$pid")" = "$ticks" && same_device &&
+-    test "$(cat "$sys/carrier")" = 1 || return 1
++    IFS= read -r carrier < "$sys/carrier" && test "$carrier" = 1 || return 1
+     # Confirm exactly the profile selected in this session before each ACK.
+     assoc=$("$PWD/ld-linux-aarch64.so.1" --library-path "$PWD" "$PWD/wpa_cli" \
+              -p "$state/ctrl" -i wlan0 status) || return 1
+-    for check in wpa_state=COMPLETED key_mgmt=NONE "id=$profile" "bssid=$ap"; do
+-        printf '%s\n' "$assoc" | grep -Fqx "$check" || return 1
+-    done
++    while IFS= read -r line; do
++        case "$line" in
++            wpa_state=COMPLETED) completed=1 ;;
++            "id=$profile") selected=1 ;;
++            "bssid=$ap") pinned=1 ;;
++            key_mgmt=NONE|key_mgmt=WPA2-PSK|key_mgmt=WPA2-PSK-SHA256|key_mgmt=SAE) allowed=1 ;;
++        esac
++    done <<STATUS
++$assoc
++STATUS
++    test "$completed:$selected:$pinned:$allowed" = 1:1:1:1
+ }
+ owned_addr() {
+     "$bb" ip -o -4 addr show dev wlan0 | "$bb" awk -v a="$1" -v t="$label" '

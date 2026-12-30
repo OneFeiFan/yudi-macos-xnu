@@ -1,0 +1,24 @@
+--- a/mac-anland-fixed-shared.c
++++ b/mac-anland-fixed-shared.c
+@@ -4,6 +4,7 @@
+ #include "display_gpu.h"
+ #include "display_viewport.h"
+ #include "bridge-input.h"
++#include "bridge-scroll.h"
+ #if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
+ #include "bridge-pen.h"
+ #include "bridge-keyboard.h"
+@@ -567,7 +568,12 @@
+                    The mouse path sends 10 units per notch; touchpad gesture
+                    values are pixels, so accumulate fractions instead of
+                    dropping small events. */
+-                if (ev.pointer_axis.axis == 0) {
++                if (bridge_scroll(ev.pointer_axis.axis, ev.pointer_axis.value, ev.pointer_axis.discrete, emit_rec))
++                    break;
++                if (ev.pointer_axis.axis == 1 && (int)(ev.pointer_axis.value / 10)) {
++                    emit_rec(2, 6, (int)(ev.pointer_axis.value / 10)); /* EV_REL REL_HWHEEL */
++                    syn();
++                } else if (ev.pointer_axis.axis == 0) {
+                     wheel_accum += ev.pointer_axis.value / 10.0;
+                     int wheel = (int)wheel_accum;
+                     if (wheel) {

@@ -42,10 +42,14 @@ send_console() {
         mv "$incomplete" "$incomplete.previous-$(date +%s)-$$"
     fi
     printf 'generation=%s\nrun=%s pid=%s\n' "$generation" "$id" "$$" > "$incomplete"
-    while IFS= read -r line || [ -n "$line" ]; do
-        printf '%s\n' "$line" >> "$console"
-        sleep .25
-    done
+    if [ "${YUDI_GPU_DIAG_REC:-0}" = 1 ]; then
+        sh "$(dirname "$0")/send-rec-console.sh" "$console" "$id" || die 'REC console transfer failed'
+    else
+        while IFS= read -r line || [ -n "$line" ]; do
+            printf '%s\n' "$line" >> "$console"
+            sleep .25
+        done
+    fi
     rm "$incomplete"
     exec 9>&-
 }

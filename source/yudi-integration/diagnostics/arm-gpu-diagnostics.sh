@@ -45,7 +45,9 @@ guest_relay=$!
 guest_public=${YUDI_GPU_DIAG_GUEST_DIR:-}
 guest_base=${YUDI_GPU_DIAG_GUEST_BASE:-}
 if [ -z "$guest_public$guest_base" ]; then
-    sh "$relay" compact-command "$id" "$seconds" > "$launcher/guest.command"
+    form=compact-command
+    if [ "${YUDI_GPU_DIAG_REC:-0}" = 1 ]; then form=guest-command; fi
+    sh "$relay" "$form" "$id" "$seconds" > "$launcher/guest.command"
 else
     case "$guest_base" in
         http://192.168.77.1:[0-9]*) ;;

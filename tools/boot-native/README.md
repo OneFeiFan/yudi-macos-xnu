@@ -30,23 +30,4 @@ bash tests/test_boot_native.sh "$ANLAND_REPO"
 
 在启动前保存正常橙狐的模式、平面和显示欠载计数。切换后比对同一启动中的增量，记录 `YUDI_NATIVE_MODE`、`YUDI_NATIVE_READY`、`YUDI_NATIVE_FLIP` 和实际屏幕。恢复时检查 `YUDI_GUEST_HALTED`、`YUDI_RECOVERY_RETURN status=0` 和橙狐画面。
 
-只读诊断工具另行构建。标准 Android 读帧工具仍只接受指定显示桥和 `yudi-dma16`。恢复环境构建只接受默认独立显示命令、指定 socket、`system` 导出器与本机分配大小。
-
-```sh
-mkdir -p out
-aarch64-linux-gnu-gcc -O2 -static -DYUDI_RECOVERY_SCANOUT \
-    tools/gpu-b13/helpers/read-display-dmabuf.c -o out/read-native-frame
-```
-
-使用已连接的测试设备，按实际情况设置 `SERIAL` 和 `FD`。从 `/tmp/yudi-recovery-live/native.pid` 确认活动进程，用 `/proc/<PID>/fdinfo` 识别两个面板目标，并对照扫描槽位。不要假设文件描述符固定。静止时保存读取前后的翻转编号。若期间发生切换，记录为缓冲样本，不能对应某一次翻转。
-
-```sh
-adb -s "$SERIAL" push out/read-native-frame /tmp/read-native-frame
-adb -s "$SERIAL" shell chmod 700 /tmp/read-native-frame
-PID=$(adb -s "$SERIAL" shell cat /tmp/yudi-recovery-live/native.pid | tr -d '\r')
-adb -s "$SERIAL" exec-out /tmp/read-native-frame "$PID" "$FD" > frame.raw
-test "$(wc -c < frame.raw)" -eq 21430272 &&
-    ffmpeg -f rawvideo -pixel_format rgb0 -video_size 2880x1800 -i frame.raw -frames:v 1 frame.png
-```
-
-读帧含分配对齐的尾部空间，只有前 20,736,000 字节属于可见图像。保留原始现场照片，截图和设备日志可能含有私人信息，勿提交到仓库。
+原生显示与触控板组件见[构建与验收](../../docs/REC-AI-GUIDE.md)。

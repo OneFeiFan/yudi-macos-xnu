@@ -109,6 +109,34 @@ int main(void)
 	_Static_assert(YUDI_LOAN_TAKE == 0x5815 && YUDI_LOAN_BEGIN == 0x5816 &&
 	               YUDI_LOAN_FENCE == 0x5817 && YUDI_LOAN_ABANDON == 0x5818, "renderer ABI");
 	init_ram();
+	/* A stopped guest cannot deliver another offer or ACK. An offer alone
+	 * is visible in fki_loan_status even though it has no exported fd, no
+	 * work and no module pin. A taken offer must have a pin. Test each
+	 * state in a separate process so it cannot affect subsequent cases. */
+	for (int take = 0; take <= 1; ++take) {
+		pid_t child = fork();
+		assert(child >= 0);
+		if (!child) {
+			fail_at = UINT32_MAX;
+			assert(yudi_take(&session, &ram, &client, 1) == -EAGAIN);
+			assert(tick() && tick());
+			assert(session.offer.seq == 1 && session.offer.count == 1);
+			assert(!session.issued && !session.owner && !exports && !pins && !fence_refs);
+			if (take) {
+				assert(yudi_take(&session, &ram, &client, 1) == 7);
+				assert(session.issued && session.owner && pins == 1 && exports == 1);
+				assert(yudi_stopped_drain(&session) && pins);
+			} else {
+				assert(!yudi_stopped_drain(&session));
+				assert(session.offer.seq == 1 && session.offer.count == 1);
+				assert(!session.failed && !session.owner && !exports && !pins && !fence_refs);
+			}
+			_exit(0);
+		}
+		int status;
+		assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+	}
+	puts("FKI stopped offer OK: staged retains seq/count without pin; issued blocks release");
 	/* Partial acquisition, no provisioning leak or phantom export. */
 	fail_at = 1;
 	assert(yudi_take(&session, &ram, &client, 3) == -EAGAIN);

@@ -1,0 +1,26 @@
+{
+  "archive": "029a079963d4593a122b2ce3952934ac81088fc41ba6395e6e83415cffbc7d3e",
+  "build": {
+    "chips": [
+      "0x07030002"
+    ],
+    "files": {
+      "Contents/Info.plist": "fb83b483b819201240dd34c246dc4ecc2d67f83c6d8ce631920377c428a39a64",
+      "Contents/MacOS/TurnipMetal": "c88a666ad4c91392d8ea2321b908444a5f967c8b9b5344743648b4f1ea1d529a",
+      "Contents/Resources/compiler.identity": "fd3d67883c5ff4de04c28d334ab8bac8ab9e7e2ee6d73a322c5da739bad031b5",
+      "Contents/Resources/libAdrenoCompiler.dylib": "74a255bb072ad65100febd1c9a9db350aa7be9842bfd7618f18194fd6780c6e6",
+      "Contents/_CodeSignature/CodeResources": "e7d8ee1caf4f2f1f165f1d1b68ae533b53bd8d5ab3b3f3ae981b2abaae5b2eff"
+    },
+    "gpu_abi": 2,
+    "image": "bwrap-llvm21.1.8-ld64-956.6",
+    "linear_patch": "d48df6e147ba14dbb3c4ee6341c9bedff0aa3c278077219d5a92839c1a7eba3d",
+    "llvm": "21.1.8",
+    "local_compiler_patch": "2c438e9e543224bb594eb9b3eea56e66871ed314f912abdf30a31788ced29cdd",
+    "mesa": "410402205e4a54f6b596f30afbfa48903b2a574b",
+    "packet_patch": "977bf3888e5fbe288146f950fbb1e8722fdbb28997077dd98a90a4eb62a1dbb2",
+    "sdk": "5129596158c8ed65953feb9f40eac98e74c8e4fcf5acb5629a0642f3f65663ff",
+    "turnipmetal": "9800a18bd7751120d14d04333ea1735c7b4d87b3-dirty",
+    "yudi_patch": "69e9a594b2f949d6998b4502556881d69f851379754c9c31877460cdc3fd9f87"
+  },
+  "trustcache": "2ee3d8181c79fcd2b5af28ca6b6508909b02e6387ea0bb247eb22260d4b883dd"
+}

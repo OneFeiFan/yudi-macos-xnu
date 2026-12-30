@@ -1,0 +1,28 @@
+--- a/xnu_net.c
++++ b/xnu_net.c
+@@ -132,6 +132,7 @@
+ #endif
+ #include "owner.h"
+ #include "pick-net.h"
++#include "share-net.h"
+ 
+ static struct rf_loop files = { .control = -1 };
+ static ssize_t file_output(const void *data, size_t size, void *ctx) {
+@@ -238,6 +239,7 @@
+         }
+         close(4);
+     }
++    if (follow) share_attach(guest);
+     signal(SIGTERM, stop);
+     signal(SIGINT, stop);
+     fprintf(stderr, "YUDI_NET_READY xnu0\n");
+@@ -278,6 +280,9 @@
+             ssize_t size = recv(link_fd, frame, sizeof(frame), MSG_DONTWAIT);
+             if (size < ETH_HLEN || size > ETH_FRAME_LEN) continue;
+ #ifdef YUDI_REC_RESOLVER
++            const enum share_verdict share = follow ? share_packet(frame, (size_t)size) : SHARE_OTHER;
++            if (share == SHARE_PASS) slirp_input(guest, frame, (int)size);
++            if (share != SHARE_OTHER) continue;
+             if (exchange) {
+                 if (pick_hold(&files,frame,size)) continue;
+                 if (!rf_admit(&files, frame, size, online, rec_bootstrap(frame, size))) {

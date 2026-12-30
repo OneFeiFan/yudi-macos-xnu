@@ -1,0 +1,456 @@
+From: OneFeiFan <OneFeiFan@users.noreply.github.com>
+Subject: [PATCH] Run on the Adreno 730 of the SM8475, its memory mapped by KGSL
+
+On TurnipMetal 9800a18. For one GPU at a time, as the original is: this one takes the place of the Adreno 830.
+
+diff --git a/backend/record.cc b/backend/record.cc
+index e014413..4a2f975 100644
+--- a/backend/record.cc
++++ b/backend/record.cc
+@@ -134,7 +134,7 @@ void writeTimestamp(VkCommandBuffer commands, uint64_t to, bool afterWork) {
+         tu_cs_emit_pkt7(cs, CP_BARRIER, 1);
+         tu_cs_emit(cs, 1);
+     }
+-    cs->reg_to_mem(to, CP_ALWAYS_ON_COUNTER(A8XX));
++    cs->reg_to_mem(to, CP_ALWAYS_ON_COUNTER(A7XX));
+ }
+ void waitForTimestamps(VkCommandBuffer commands) { tu_cs_emit_pkt7(&tu_cmd_buffer_from_handle(commands)->cs, CP_WAIT_MEM_WRITES, 0); }
+ 
+@@ -146,10 +146,10 @@ static_assert(shader::CP_NOP == ::CP_NOP && shader::CP_DRAW_INDX_OFFSET == ::CP_
+ static_assert(shader::CP_INDIRECT_BUFFER == ::CP_INDIRECT_BUFFER && shader::CP_INDIRECT_BUFFER_CHAIN == ::CP_INDIRECT_BUFFER_CHAIN);
+ static_assert(shader::CP_WAIT_FOR_ME == ::CP_WAIT_FOR_ME && shader::CP_WAIT_FOR_IDLE == ::CP_WAIT_FOR_IDLE && shader::CP_EXEC_CS == ::CP_EXEC_CS);
+ static_assert(shader::CP_CCHE_INVALIDATE == ::CP_CCHE_INVALIDATE);
+-static_assert(shader::PC_CNTL == REG_A8XX_PC_CNTL && shader::VPC_PC_CNTL == REG_A8XX_VPC_PC_CNTL && shader::PC_RESTART_INDEX == REG_A8XX_PC_RESTART_INDEX);
++static_assert(shader::PC_CNTL == REG_A6XX_PC_CNTL && shader::VPC_PC_CNTL == REG_A7XX_VPC_PC_CNTL && shader::PC_RESTART_INDEX == REG_A6XX_PC_RESTART_INDEX);
+ static_assert(shader::VFD_INDEX_OFFSET == REG_A6XX_VFD_INDEX_OFFSET && shader::VFD_INDEX_OFFSET + 1 == REG_A6XX_VFD_INSTANCE_START_OFFSET);
+ static_assert(shader::VFD_VERTEX_BUFFER == REG_A6XX_VFD_VERTEX_BUFFER_BASE(0) && shader::VFD_VERTEX_BUFFER + 4 == REG_A6XX_VFD_VERTEX_BUFFER_BASE(1));
+-static_assert(shader::SP_SHARED_CONSTANT_GFX == REG_A8XX_SP_SHARED_CONSTANT_GFX(0));
++static_assert(shader::SP_SHARED_CONSTANT_GFX == REG_A7XX_SP_SHARED_CONSTANT_GFX(0));
+ static_assert(DrawCommand::plain == (CP_DRAW_INDX_OFFSET_0_VIS_CULL(USE_VISIBILITY) | CP_DRAW_INDX_OFFSET_0_SOURCE_SELECT(DI_SRC_SEL_AUTO_INDEX)));
+ static_assert(DrawCommand::indices8 == (CP_DRAW_INDX_OFFSET_0_VIS_CULL(USE_VISIBILITY) | CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(INDEX4_SIZE_8_BIT)));
+ static_assert(DrawCommand::indices16 == (CP_DRAW_INDX_OFFSET_0_VIS_CULL(USE_VISIBILITY) | CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(INDEX4_SIZE_16_BIT)));
+diff --git a/driver/Capabilities.mm b/driver/Capabilities.mm
+index c59dbb1..5bfa049 100644
+--- a/driver/Capabilities.mm
++++ b/driver/Capabilities.mm
+@@ -19,7 +19,7 @@ constexpr MTLGPUFamily families[] = {
+ // translated back to AIR 2.7, without what is newer. What else goes by the number, this device answers itself.
+ constexpr NSUInteger macFeatureProfile = 10003;
+ 
+-constexpr uint32_t threadgroupMemory = 32768;          // the A830's cs_shared_mem_size, freedreno_devices.py
++constexpr uint32_t threadgroupMemory = 32768;          // the A730's cs_shared_mem_size, freedreno_devices.py
+ 
+ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
+     return {
+@@ -112,17 +112,17 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
+ - (BOOL)supportsMTL4PSOSpecialization { return YES; }
+ - (BOOL)supportsMTL4Counters { return YES; }
+ - (BOOL)supportsMTL4LateBoundRenderTargets { return YES; }
+-- (BOOL)supportsMTL4PlacementSparse { return YES; }
++- (BOOL)supportsMTL4PlacementSparse { return NO; }
+ - (BOOL)supportsMTLTextureViewPools { return YES; }
+ - (BOOL)supportsTensors { return YES; }
+ - (BOOL)supportsMultiPlaneTensors { return NO; }
+ - (BOOL)supportsMachineLearningCommandEncoders { return YES; }
+ 
+-// The base class knows the sizes of tiles, and has Apple's GPUs from Apple6 on make sparse resources.
+-- (BOOL)supportsPlacementSparse { return YES; }
+-- (BOOL)supportsSparseHeaps { return YES; }
+-- (BOOL)supportsSparseTextures { return YES; }
+-- (BOOL)supportsSparseDepthAttachments { return YES; }
++// KGSL keeps the page tables, and has no page that writes are lost in: one to an unbound page would be a fault that kills the context.
++- (BOOL)supportsPlacementSparse { return NO; }
++- (BOOL)supportsSparseHeaps { return NO; }
++- (BOOL)supportsSparseTextures { return NO; }
++- (BOOL)supportsSparseDepthAttachments { return NO; }
+ 
+ // Memory is one for the CPU and the GPU.
+ - (BOOL)hasUnifiedMemory { return YES; }
+@@ -142,7 +142,7 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
+ - (BOOL)supportsNativeHardwareFP16 { return YES; }
+ - (BOOL)supportsShaderBarycentricCoordinates { return YES; }
+ - (BOOL)supportsPullModelInterpolation { return YES; }
+-- (BOOL)supportsAtomicUlongVoidMinMax { return YES; }
++- (BOOL)supportsAtomicUlongVoidMinMax { return NO; }   // from the second generation of the 7 series on, freedreno_devices.py
+ - (BOOL)supportsUnalignedVertexFetch { return YES; }
+ // Displays flip only the compositor's eight bit frames, so it must not choose these formats; it draws the layers of others that do, and
+ // CAMetalLayer raises an exception for them where the answer is no.
+diff --git a/mesa/0060-tu-Pack-vertex-outputs-without-aliasing.patch b/mesa/0060-tu-Pack-vertex-outputs-without-aliasing.patch
+new file mode 100644
+index 0000000..cb03941
+--- /dev/null
++++ b/mesa/0060-tu-Pack-vertex-outputs-without-aliasing.patch
+@@ -0,0 +1,24 @@
++From: OneFeiFan <OneFeiFan@users.noreply.github.com>
++Subject: [PATCH] tu: Pack vertex outputs without aliasing
++
++GCC took writes through uint16_t pointers for unrelated to the uint32_t array and wrote the first output register as zero. Found on an
++Adreno 730.
++
++--- a/src/freedreno/vulkan/tu_pipeline.cc
+++++ b/src/freedreno/vulkan/tu_pipeline.cc
++@@ -916,7 +916,12 @@
++    for (uint32_t i = 0; i < linkage.cnt; i++) {
++-      reinterpret_cast<uint16_t *>(sp_out)[i] =
+++      /* The output register is a pair of 16-bit fields. Writing through
+++       * uint16_t * aliases a uint32_t object and can make GCC fold the
+++       * first register to zero. Pack both arrays directly in dwords.
+++       */
+++      const uint32_t output =
++          A6XX_SP_VS_OUTPUT_REG_A_REGID(linkage.var[i].regid) |
++          A6XX_SP_VS_OUTPUT_REG_A_COMPMASK(linkage.var[i].compmask);
++-      reinterpret_cast<uint8_t *>(sp_vpc_dst)[i] =
++-         A6XX_SP_VS_VPC_DEST_REG_OUTLOC0(linkage.var[i].loc);
+++      sp_out[i / 2] |= output << (16 * (i % 2));
+++      const uint32_t dst = A6XX_SP_VS_VPC_DEST_REG_OUTLOC0(linkage.var[i].loc);
+++      sp_vpc_dst[i / 4] |= dst << (8 * (i % 4));
++    }
+diff --git a/mesa/0060-tu-Pack-vertex-outputs-without-aliasing.patch.license b/mesa/0060-tu-Pack-vertex-outputs-without-aliasing.patch.license
+new file mode 100644
+index 0000000..59d7f40
+--- /dev/null
++++ b/mesa/0060-tu-Pack-vertex-outputs-without-aliasing.patch.license
+@@ -0,0 +1 @@
++SPDX-License-Identifier: MIT
+diff --git a/mesa/series b/mesa/series
+index 8653b8e..d7cfd7f 100644
+--- a/mesa/series
++++ b/mesa/series
+@@ -55,3 +55,4 @@
+ 0057-tu-Skip-the-copy-for-empty-shader-binaries.patch
+ 0058-nir-copy_prop_vars-Free-the-copies-of-a-branch-with-.patch
+ 0059-nir-copy_prop_vars-Clone-only-what-a-write-can-reach.patch
++0060-tu-Pack-vertex-outputs-without-aliasing.patch
+diff --git a/shader_abi.h b/shader_abi.h
+index 8a0c004..452b363 100644
+--- a/shader_abi.h
++++ b/shader_abi.h
+@@ -12,7 +12,7 @@
+ namespace shader {
+ 
+ // The GPU that shaders are compiled for. The backend opens no other.
+-constexpr uint32_t chipID = 0x44050001;                // SM8750's Adreno 830
++constexpr uint32_t chipID = 0x07030002;                // SM8475's Adreno 730, as KGSL calls it
+ constexpr uint64_t ucheTrapBase = 0x1fffffffff000;
+ 
+ // What Metal's compiler service hands the plug-in: serialized bitcode (bit 8) of this version, in which it has already written the
+@@ -273,8 +273,8 @@ constexpr uint32_t registerPacket(uint32_t first, uint32_t count) { return 4u <<
+ constexpr uint32_t packet(uint32_t opcode, uint32_t words) { return 7u << 28 | words | oddParity(words) << 15 | opcode << 16 | oddParity(opcode) << 23; }
+ constexpr uint32_t CP_NOP = 0x10, CP_WAIT_FOR_ME = 0x13, CP_WAIT_FOR_IDLE = 0x26, CP_EXEC_CS = 0x33, CP_DRAW_INDX_OFFSET = 0x38,
+                    CP_CCHE_INVALIDATE = 0x3a, CP_INDIRECT_BUFFER = 0x3f, CP_COND_REG_EXEC = 0x47, CP_INDIRECT_BUFFER_CHAIN = 0x57;
+-constexpr uint32_t PC_CNTL = 0x9b01, VPC_PC_CNTL = 0x930f, PC_RESTART_INDEX = 0x9b15, VFD_INDEX_OFFSET = 0xa00e, VFD_VERTEX_BUFFER = 0xa010,
+-                   SP_CS_CNTL_1 = 0xa9b1, SP_CS_NDRANGE = 0xa9d4, SP_CS_NDRANGE_7 = 0xa9df, SP_SHARED_CONSTANT_GFX = 0xab30;
++constexpr uint32_t PC_CNTL = 0x9b00, VPC_PC_CNTL = 0x9109, PC_RESTART_INDEX = 0x9803, VFD_INDEX_OFFSET = 0xa00e, VFD_VERTEX_BUFFER = 0xa010,
++                   SP_CS_CNTL_1 = 0xa9b1, SP_CS_NDRANGE = 0xa9d4, SP_CS_NDRANGE_7 = 0xa9df, SP_SHARED_CONSTANT_GFX = 0xab40;
+ constexpr uint32_t nothing = packet(CP_NOP, 0);
+ 
+ // An MTLResourceID is the address of this, and the commands follow it, which all draw or all dispatch. A command is packets, which the CPU
+diff --git a/tests/backend/backend_test.cpp b/tests/backend/backend_test.cpp
+index 460074e..5ce5dd2 100644
+--- a/tests/backend/backend_test.cpp
++++ b/tests/backend/backend_test.cpp
+@@ -468,13 +468,13 @@ static Seen look(const fake::Job &job) {
+     Streams streams([&](const Packet &packet) {
+         if (packet.opcode == CP_DRAW_INDX_OFFSET || packet.opcode == CP_DRAW_AUTO) {
+             seen.draws++;
+-            const auto at = packet.registers.find(REG_A8XX_GRAS_SC_CNTL);
+-            seen.primMode.push_back(at == packet.registers.end() ? ~0u : (at->second & A8XX_GRAS_SC_CNTL_SINGLE_PRIM_MODE__MASK) >>
+-                                                                             A8XX_GRAS_SC_CNTL_SINGLE_PRIM_MODE__SHIFT);
++            const auto at = packet.registers.find(REG_A6XX_GRAS_SC_CNTL);
++            seen.primMode.push_back(at == packet.registers.end() ? ~0u : (at->second & A6XX_GRAS_SC_CNTL_SINGLE_PRIM_MODE__MASK) >>
++                                                                             A6XX_GRAS_SC_CNTL_SINGLE_PRIM_MODE__SHIFT);
+         } else if (packet.opcode == CP_COND_REG_EXEC && (packet.payload[0] & CP_COND_REG_EXEC_0_SYSMEM) &&
+                    !(packet.payload[0] & CP_COND_REG_EXEC_0_GMEM)) {
+             seen.sysmemOnly++;
+-        } else if (packet.opcode == CP_SET_MARKER && (packet.payload[0] & A8XX_CP_SET_MARKER_0_MODE__MASK) == RM6_BIN_RENDER_START) {
++        } else if (packet.opcode == CP_SET_MARKER && (packet.payload[0] & A6XX_CP_SET_MARKER_0_MODE__MASK) == RM6_BIN_RENDER_START) {
+             seen.tiles++;
+         }
+     });
+@@ -515,7 +515,10 @@ struct DrawSeen {
+ static std::vector<DrawSeen> drawsOf(const fake::Job &job, uint32_t passes = CP_SET_DRAW_STATE__0_GMEM) {
+     std::vector<DrawSeen> draws;
+     Streams streams([&](const Packet &packet) {
+-        if (packet.opcode == CP_DRAW_INDX_OFFSET) draws.push_back({packet.registers, packet.payload});
++        if (packet.opcode != CP_DRAW_INDX_OFFSET) return;
++        draws.push_back({packet.registers, packet.payload});
++        // Where the autotuner has samples counted, which on this GPU a register says, and which is another place each time.
++        for (uint32_t i = 0; i < 2; i++) draws.back().registers.erase(REG_A6XX_RB_SAMPLE_COUNTER_BASE + i);
+     });
+     streams.passes = passes;
+     streams.run(job);
+@@ -526,14 +529,14 @@ static std::vector<DrawSeen> drawsOf(const fake::Job &job, uint32_t passes = CP_
+ // Like an indirect draw it also drops the numbers that an earlier draw would have the vertex function told.
+ // The autotuner counts the samples of some passes and not of others.
+ static bool alike(DrawSeen a, DrawSeen b, bool indexed, uint32_t type) {
+-    std::vector<uint32_t> own = {REG_A8XX_PC_RESTART_INDEX, REG_A8XX_SP_UPDATE_CNTL, REG_A6XX_RB_SAMPLE_COUNTER_CNTL};
+-    for (uint32_t i = 4; i < shader::mostPushConstantBytes / 4; i++) own.push_back(REG_A8XX_SP_SHARED_CONSTANT_GFX(i));
++    std::vector<uint32_t> own = {REG_A6XX_PC_RESTART_INDEX, REG_A7XX_SP_UPDATE_CNTL, REG_A6XX_RB_SAMPLE_COUNTER_CNTL};
++    for (uint32_t i = 4; i < shader::mostPushConstantBytes / 4; i++) own.push_back(REG_A7XX_SP_SHARED_CONSTANT_GFX(i));
+     for (uint32_t i = 0; i < 3; i++) own.insert(own.end(), {REG_A6XX_VFD_VERTEX_BUFFER_SIZE(i), REG_A6XX_VFD_VERTEX_BUFFER_STRIDE(i)});
+     for (uint32_t at : own) {
+         a.registers.erase(at);
+         b.registers.erase(at);
+     }
+-    if (indexed) b.registers[REG_A8XX_PC_CNTL] = b.registers[REG_A8XX_VPC_PC_CNTL] = 0;
++    if (indexed) b.registers[REG_A6XX_PC_CNTL] = b.registers[REG_A7XX_VPC_PC_CNTL] = 0;
+     const uint32_t kept = CP_DRAW_INDX_OFFSET_0_PRIM_TYPE__MASK | (indexed ? 0 : CP_DRAW_INDX_OFFSET_0_INDEX_SIZE__MASK);
+     a.packet[0] = (a.packet[0] & ~kept) | (b.packet[0] & kept);
+     for (const auto &[at, value] : a.registers)
+@@ -619,11 +622,11 @@ static void drawsFromMemoryAreLikeOthers(Queue *queue) {
+                 const CommandDraw &one = wanted[draw - 1];
+                 CHECK(alike(plain[i / each * 6 + draw], seen[i], one.indexBytes, one.type));
+                 auto registers = seen[i].registers;
+-                const auto constant = [&](uint32_t n) { return registers[REG_A8XX_SP_SHARED_CONSTANT_GFX(n)] | uint64_t(registers[REG_A8XX_SP_SHARED_CONSTANT_GFX(n + 1)]) << 32; };
++                const auto constant = [&](uint32_t n) { return registers[REG_A7XX_SP_SHARED_CONSTANT_GFX(n)] | uint64_t(registers[REG_A7XX_SP_SHARED_CONSTANT_GFX(n + 1)]) << 32; };
+                 CHECK(constant(8) == (one.baseVertex | uint64_t(one.baseInstance) << 32));
+                 CHECK(((seen[i].packet[0] & CP_DRAW_INDX_OFFSET_0_PRIM_TYPE__MASK) == std::array{DI_PT_POINTLIST, DI_PT_LINELIST, DI_PT_LINESTRIP, DI_PT_TRILIST, DI_PT_TRISTRIP}[one.type]));
+-                CHECK(registers[REG_A8XX_PC_CNTL] == (one.indexBytes && (one.type == 2 || one.type == 4)) && registers[REG_A8XX_PC_CNTL] == registers[REG_A8XX_VPC_PC_CNTL]);
+-                CHECK(!one.indexBytes || registers[REG_A8XX_PC_RESTART_INDEX] == (one.indexBytes == 2 ? 0xffff : ~0u));
++                CHECK(registers[REG_A6XX_PC_CNTL] == (one.indexBytes && (one.type == 2 || one.type == 4)) && registers[REG_A6XX_PC_CNTL] == registers[REG_A7XX_VPC_PC_CNTL]);
++                CHECK(!one.indexBytes || registers[REG_A6XX_PC_RESTART_INDEX] == (one.indexBytes == 2 ? 0xffff : ~0u));
+                 for (uint32_t n = 0; n < 3; n++) {
+                     const bool own = layout.strides != layout.draw && n != 1;
+                     CHECK(registers[REG_A6XX_VFD_VERTEX_BUFFER_STRIDE(n)] == (own ? strideOf(uint32_t(draw), n) : strides[n]));
+@@ -745,7 +748,7 @@ static void patchesFromMemoryAreLikeOthers(Queue *queue) {
+             CHECK(alike(plain[i], seen[i], n == 2, 5));
+             CHECK(!((plain[i].packet[0] ^ seen[i].packet[0]) & CP_DRAW_INDX_OFFSET_0_PRIM_TYPE__MASK));
+             if (!patched || !n || n == 3) continue;
+-            uint32_t given[sizeof(shader::PatchConstants) / 4], at = REG_A8XX_SP_SHARED_CONSTANT_GFX(shader::patchOffset / 4);
++            uint32_t given[sizeof(shader::PatchConstants) / 4], at = REG_A7XX_SP_SHARED_CONSTANT_GFX(shader::patchOffset / 4);
+             for (uint32_t &word : given) word = seen[i].registers.at(at++);
+             CHECK(!memcmp(given, &constants[n - 1], sizeof given));
+         }
+@@ -808,14 +811,14 @@ static void commandsBringPipelines(Queue *queue) {
+             const size_t at = i % 8;
+             auto &registers = seen[i].registers, &others = plain[i].registers;
+             if (at && at < 7) {
+-                const auto constant = [&](uint32_t n) { return registers[REG_A8XX_SP_SHARED_CONSTANT_GFX(n)] | uint64_t(registers[REG_A8XX_SP_SHARED_CONSTANT_GFX(n + 1)]) << 32; };
++                const auto constant = [&](uint32_t n) { return registers[REG_A7XX_SP_SHARED_CONSTANT_GFX(n)] | uint64_t(registers[REG_A7XX_SP_SHARED_CONSTANT_GFX(n + 1)]) << 32; };
+                 const auto is = [&](uint64_t address, uint32_t words) { return !memcmp(fake::find(address)->memory + (address - fake::find(address)->iova), record, 4 * words); };
+                 CHECK(is(constant(0), order[at - 1] ? 5 : 0) && is(constant(2), 5));
+                 for (uint32_t n = 0; n < 3; n++) CHECK(registers[REG_A6XX_VFD_VERTEX_BUFFER_STRIDE(n)] == strides[1][n]);
+             }
+             for (auto *of : {&registers, &others}) {
+-                of->erase(REG_A8XX_SP_UPDATE_CNTL);
+-                for (uint32_t n = 0; n < 10; n++) of->erase(REG_A8XX_SP_SHARED_CONSTANT_GFX(n));
++                of->erase(REG_A7XX_SP_UPDATE_CNTL);
++                for (uint32_t n = 0; n < 10; n++) of->erase(REG_A7XX_SP_SHARED_CONSTANT_GFX(n));
+                 for (uint32_t n = 0; n < 3; n++) of->erase(REG_A6XX_VFD_VERTEX_BUFFER_STRIDE(n));
+             }
+             for (const auto &[number, value] : registers)
+@@ -956,10 +959,10 @@ static void aBlendedDrawStopsOnlyWhatFollows(Queue *queue) {
+     std::vector<Seen> draws;
+     bool stopped = false;
+     Streams streams([&](const Packet &packet) {
+-        if (packet.opcode == CP_REG_RMW && (packet.payload[0] & CP_REG_RMW_0_DST_REG__MASK) == REG_A8XX_GRAS_SC_BIN_CNTL)
+-            stopped |= packet.payload[2] & A8XX_GRAS_SC_BIN_CNTL_FORCE_LRZ_WRITE_DIS;
++        if (packet.opcode == CP_REG_RMW && (packet.payload[0] & CP_REG_RMW_0_DST_REG__MASK) == REG_A6XX_GRAS_SC_BIN_CNTL)
++            stopped |= packet.payload[2] & A6XX_GRAS_SC_BIN_CNTL_FORCE_LRZ_WRITE_DIS;
+         if (packet.opcode == CP_DRAW_INDX_OFFSET)
+-            draws.push_back({bool(packet.registers.at(REG_A8XX_GRAS_LRZ_CNTL) & A8XX_GRAS_LRZ_CNTL_LRZ_WRITE), std::exchange(stopped, false)});
++            draws.push_back({bool(packet.registers.at(REG_A7XX_GRAS_LRZ_CNTL) & A7XX_GRAS_LRZ_CNTL_LRZ_WRITE), std::exchange(stopped, false)});
+     });
+     streams.run(fake::jobs.back());
+     CHECK(draws.size() && draws.size() % 4 == 0);
+@@ -1185,7 +1188,7 @@ static std::string moves(Queue *queue, VkPipeline pipeline, const DepthStencil &
+             seen += "\n";
+         };
+         if (packet.opcode == CP_DRAW_INDX_OFFSET || packet.opcode == CP_DRAW_AUTO) {
+-            line("draw", {REG_A6XX_RB_DEPTH_CNTL, REG_A6XX_RB_STENCIL_CNTL, REG_A6XX_RB_DEPTH_PLANE_CNTL, REG_A8XX_GRAS_LRZ_CNTL}, 0);
++            line("draw", {REG_A6XX_RB_DEPTH_CNTL, REG_A6XX_RB_STENCIL_CNTL, REG_A6XX_RB_DEPTH_PLANE_CNTL, REG_A7XX_GRAS_LRZ_CNTL}, 0);
+             line("depth", {REG_A7XX_RB_DEPTH_BUFFER_INFO, REG_A6XX_RB_DEPTH_BUFFER_PITCH}, REG_A6XX_RB_DEPTH_BUFFER_BASE,
+                  REG_A6XX_RB_DEPTH_GMEM_BASE);
+             line("stencil", {REG_A7XX_RB_STENCIL_BUFFER_INFO, REG_A6XX_RB_STENCIL_BUFFER_PITCH}, REG_A6XX_RB_STENCIL_BUFFER_BASE,
+@@ -1199,7 +1202,7 @@ static std::string moves(Queue *queue, VkPipeline pipeline, const DepthStencil &
+                                  REG_A6XX_RB_RESOLVE_SYSTEM_BUFFER_PITCH},
+                  REG_A6XX_RB_RESOLVE_SYSTEM_BUFFER_BASE, REG_A6XX_RB_RESOLVE_GMEM_BUFFER_BASE);
+         } else if (packet.opcode == CP_BLIT) {
+-            line("from", {REG_A7XX_TPL1_A2D_SRC_TEXTURE_INFO, REG_A7XX_TPL1_A2D_SRC_TEXTURE_PITCH}, REG_A8XX_TPL1_A2D_SRC_TEXTURE_BASE);
++            line("from", {REG_A7XX_TPL1_A2D_SRC_TEXTURE_INFO, REG_A7XX_TPL1_A2D_SRC_TEXTURE_PITCH}, REG_A7XX_TPL1_A2D_SRC_TEXTURE_BASE);
+             const bool clears = word(REG_A6XX_RB_A2D_BLT_CNTL) & A6XX_RB_A2D_BLT_CNTL_SOLID_COLOR;
+             line("to", {REG_A6XX_RB_A2D_DEST_BUFFER_INFO, REG_A6XX_RB_A2D_DEST_BUFFER_PITCH, clears ? REG_A6XX_RB_A2D_CLEAR_COLOR_DW0 : 0},
+                  REG_A6XX_RB_A2D_DEST_BUFFER_BASE);
+@@ -1535,6 +1538,7 @@ static uint32_t field(uint32_t value, unsigned low, unsigned bits) { return valu
+ 
+ // A dispatch in a pass goes to every tile of it once, whether the hardware renders all at a time or some, and finds the attachment where the
+ // draws beside it do. Those are over before it reads, and wait until it has written.
++constexpr uint64_t tileMemoryAt = 0x4000000;           // GpuInfo::gmem_base: before the 8 series shaders reach tile memory by an address
+ static void aTileFunctionRunsForEveryTile(Queue *queue) {
+     constexpr VkExtent2D size = {2000, 1900}, tile = {32, 32};         // more than fits into tile memory
+     const Picture target = picture(size.width, size.height);
+@@ -1590,8 +1594,8 @@ static void aTileFunctionRunsForEveryTile(Queue *queue) {
+             // Like the attachment of the draws: at an offset in tile memory, or where the picture is.
+             const uint64_t set = (word(computeHeap + 2) | uint64_t(word(computeHeap + 3)) << 32) & ~63ull;
+             const uint64_t surface = word(REG_A6XX_RB_MRT_BASE(0)) | uint64_t(word(REG_A6XX_RB_MRT_BASE(0) + 1)) << 32;
+-            CHECK(tu_desc_get_addr<A8XX>(const_cast<uint32_t *>(descriptor(set, 0))) ==
+-                  (mode == tileMemory ? word(REG_A6XX_RB_MRT_BASE_GMEM(0)) : surface));
++            CHECK(tu_desc_get_addr<A7XX>(const_cast<uint32_t *>(descriptor(set, 0))) ==
++                  (mode == tileMemory ? tileMemoryAt + word(REG_A6XX_RB_MRT_BASE_GMEM(0)) : surface));
+         });
+         streams.run(fake::jobs.back());
+         CHECK(dispatches && std::ranges::all_of(reached, [](int times) { return times == 1; }));
+@@ -1632,7 +1636,7 @@ static void theDispatchSetsTheThreadgroup(Queue *queue) {
+     vkDestroyPipeline(device->handle, pipeline, nullptr);
+ }
+ 
+-// What load_workgroup_size and load_num_workgroups read: ir3_driver_params_cs, which the shader gets through a UBO.
++// What load_workgroup_size and load_num_workgroups read: ir3_driver_params_cs.
+ static void theShaderSeesTheThreadgroup(Queue *queue) {
+     VkPipeline pipeline = compute("anysize");
+     VkCommandBuffer buffer = commands();
+@@ -1641,13 +1645,10 @@ static void theShaderSeesTheThreadgroup(Queue *queue) {
+     CHECK(run(queue, buffer));
+     bool seen = false;
+     Streams streams([&](const Packet &packet) {
+-        if (packet.opcode != CP_LOAD_STATE6_FRAG || packet.payload.size() != 5)
++        // The constants are the packet's own words, see load_shader_consts_via_preamble.
++        if (packet.opcode != CP_LOAD_STATE6_FRAG || packet.payload.size() < 3 + 11)
+             return;
+-        const uint64_t address = packet.payload[3] | uint64_t(packet.payload[4] & 0x1ffff) << 32;
+-        const fake::Bo *bo = fake::find(address);
+-        if (!bo)
+-            return;
+-        const uint32_t *params = reinterpret_cast<const uint32_t *>(bo->memory + (address - bo->iova));
++        const uint32_t *params = packet.payload.data() + 3;
+         seen |= params[0] == 7 && params[1] == 3 && params[2] == 1 && params[8] == 16 && params[9] == 8 && params[10] == 1;
+     });
+     streams.run(fake::jobs.back());
+@@ -1689,15 +1690,18 @@ static void dispatchesFromMemoryAreLikeOthers(Queue *queue) {
+             if (packet.opcode == CP_EXEC_CS) seen.push_back({{packet.registers, packet.payload, packet.opcode}, std::exchange(waited, false)});
+         });
+         streams.run(fake::jobs.back());
++        // This GPU has a dispatch of Turnip's own at the start of every command buffer: QCTDD09112208.
++        CHECK(!seen.empty());
++        seen.erase(seen.begin());
+         recycle(device, buffer);
+         return seen;
+     };
+     const auto alike = [](Launch a, Launch b) {
+         for (uint32_t i = 0; i < shader::mostPushConstantBytes / 4; i++) {
+-            a.registers.erase(REG_A8XX_SP_SHARED_CONSTANT_GFX(i));
+-            b.registers.erase(REG_A8XX_SP_SHARED_CONSTANT_GFX(i));
++            a.registers.erase(REG_A7XX_SP_SHARED_CONSTANT_GFX(i));
++            b.registers.erase(REG_A7XX_SP_SHARED_CONSTANT_GFX(i));
+         }
+-        a.registers.erase(REG_A8XX_SP_UPDATE_CNTL), b.registers.erase(REG_A8XX_SP_UPDATE_CNTL);     // an event: what to load again
++        a.registers.erase(REG_A7XX_SP_UPDATE_CNTL), b.registers.erase(REG_A7XX_SP_UPDATE_CNTL);     // an event: what to load again
+         if (!a.registers.contains(REG_A6XX_SP_PS_INSTR_SIZE)) b.registers.erase(REG_A6XX_SP_PS_INSTR_SIZE);     // a longer function's, before
+         for (const auto &[one, other, name] : {std::tuple(&a, &b, "plain"), std::tuple(&b, &a, "from memory")}) {
+             for (const auto &[at, value] : one->registers)
+@@ -1748,7 +1752,7 @@ static void dispatchesFromMemoryAreLikeOthers(Queue *queue) {
+                     CHECK(plain.size() == 1 && alike(plain[0].launch, seen[i].launch));
+                     CHECK(!i || seen[i].waited == one.waits);
+                     const auto constant = [&](uint32_t n) {
+-                        const auto at = [&](uint32_t word) { return seen[i].launch.registers.at(REG_A8XX_SP_SHARED_CONSTANT_GFX(word)); };
++                        const auto at = [&](uint32_t word) { return seen[i].launch.registers.at(REG_A7XX_SP_SHARED_CONSTANT_GFX(word)); };
+                         return at(n) | uint64_t(at(n + 1)) << 32;
+                     };
+                     const uint64_t command = memory.address + sizeof layout + (skipped + i + 1) * layout.stride;
+@@ -1785,12 +1789,11 @@ static void stepsHaveAThreadForEveryTexel(Queue *queue) {
+         unsigned dispatches = 0;
+         Streams streams([&](const Packet &packet) {
+             const auto width = packet.registers.find(REG_A7XX_SP_CS_NDRANGE_1), height = packet.registers.find(REG_A7XX_SP_CS_NDRANGE_3);
+-            if (packet.opcode != CP_EXEC_CS) return;
+-            dispatches++;
++            if (packet.opcode != CP_EXEC_CS || !dispatches++) return;    // the first is Turnip's own: QCTDD09112208
+             CHECK(width != packet.registers.end() && width->second == 37 && height->second == 5);
+         });
+         streams.run(fake::jobs.back());
+-        CHECK(dispatches == 1);
++        CHECK(dispatches == 2);
+         recycle(device, buffer);
+     }
+     free(device, rows);
+@@ -1815,7 +1818,7 @@ static VkAccelerationStructureGeometryKHR instances(uint64_t data) {
+ 
+ // Mesa may choose other steps for few primitives, for many and for a fast build. A step without a compiled shader fails the command buffer.
+ static void structuresOfAnySizeAreBuiltAndCopied(Queue *queue) {
+-    CHECK(device->limits.rayTracing);
++    if (!device->limits.rayTracing) return;
+     const Allocation input = allocation(64);
+     for (uint32_t count : {0u, 1u, 3u, 5u, 1000u, 100000u})
+         for (const auto &geometry : {triangles(input.address), boxes(input.address), instances(input.address)})
+@@ -2064,6 +2067,7 @@ int main(int, char **arguments) {
+     device = open(1);
+     CHECK(device && open(1) == device && !lost(device));
+     CHECK(device->limits.workingSetBytes == 8ull << 30 && device->limits.cachedMemory);
++    CHECK(!device->limits.rayTracing);                 // whatever the kernel says, there is no intersection unit
+     CHECK(hostTime(device, 0) == 5000 && hostTime(device, 19200000) == 24005000);    // a second of both
+     CHECK(gpuTime(device, 5000) == 0 && gpuTime(device, 24005000) == 1000000000 && nanoseconds(19200000) == 1000000000);
+     CHECK(nanoseconds(0) == 0 && nanoseconds(UINT64_MAX) == UINT64_MAX);
+diff --git a/tests/backend/fake_kernel.cpp b/tests/backend/fake_kernel.cpp
+index 88b014e..92bbaea 100644
+--- a/tests/backend/fake_kernel.cpp
++++ b/tests/backend/fake_kernel.cpp
+@@ -210,9 +210,9 @@ static kern_return_t call(uint32_t method, const char *in, size_t inBytes, void
+     const uint64_t handle = inBytes >= 8 ? *reinterpret_cast<const uint64_t *>(in) : 0;
+     switch (method) {
+     case GpuMethodInfo:
+-        *static_cast<GpuInfo *>(out) = {.chip_id = 0x44050001, .flags = GpuInfoCached | GpuInfoRayTracing, .page = reinterpret_cast<uint64_t>(&page),
+-                                        .gmem_base = 0x4000000, .uche_trap_base = 0x1fffffffff000, .gmem_bytes = 0xc00000,
+-                                        .highest_bank_bit = 16, .ubwc_swizzle = 6, .ubwc_version = 5, .macrotile_mode = 1, .cores = 6,
++        *static_cast<GpuInfo *>(out) = {.chip_id = 0x07030002, .flags = GpuInfoCached | GpuInfoRayTracing, .page = reinterpret_cast<uint64_t>(&page),
++                                        .gmem_base = 0x4000000, .uche_trap_base = 0x1fffffffff000, .gmem_bytes = 0x200000,
++                                        .highest_bank_bit = 16, .ubwc_swizzle = 6, .ubwc_version = 4, .macrotile_mode = 1, .cores = 4,
+                                         .max_bo_bytes = 1ull << 32, .budget_bytes = 8ull << 30};
+         return KERN_SUCCESS;
+     case GpuMethodBoCreate:
+diff --git a/tests/backend/shaders.cpp b/tests/backend/shaders.cpp
+index 56789c7..bf38eeb 100644
+--- a/tests/backend/shaders.cpp
++++ b/tests/backend/shaders.cpp
+@@ -12,7 +12,7 @@
+ #include "util/blob.h"
+ 
+ // As in shader_abi.h, which needs C++20, where GCC refuses the initializers of NIR's builder.
+-constexpr uint32_t chipID = 0x44050001, pushConstantBytes = 16;
++constexpr uint32_t chipID = 0x07030002, pushConstantBytes = 16;
+ constexpr uint64_t ucheTrapBase = 0x1fffffffff000;
+ 
+ static const auto constant = gl_access_qualifier(ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER | ACCESS_CAN_SPECULATE);
+diff --git a/tests/backend/streams.h b/tests/backend/streams.h
+index 723f753..29a2ce9 100644
+--- a/tests/backend/streams.h
++++ b/tests/backend/streams.h
+@@ -80,7 +80,10 @@ private:
+         }
+     }
+ 
++    // Binning, which passes with many tiles have, runs the draws' stream too, but for what is said to be for rendering only.
+     bool isOff(uint32_t condition) const {
++        if ((condition & CP_COND_REG_EXEC_0_MODE__MASK) == CP_COND_REG_EXEC_0_MODE(RENDER_MODE))
++            return binning && !(condition & CP_COND_REG_EXEC_0_BINNING);
+         const uint32_t predicate = (condition & CP_COND_REG_EXEC_0_PRED_BIT__MASK) >> CP_COND_REG_EXEC_0_PRED_BIT__SHIFT;
+         return (condition & CP_COND_REG_EXEC_0_MODE__MASK) == CP_COND_REG_EXEC_0_MODE(PRED_TEST) && off >> predicate & 1;
+     }
+@@ -109,6 +112,9 @@ private:
+                 }
+             }
+             break;
++        case CP_SET_MARKER:
++            binning = (p[0] & A6XX_CP_SET_MARKER_0_MODE__MASK) == RM6_BIN_VISIBILITY;
++            break;
+         case CP_MEM_TO_MEM: {
+             const bool wide = p[0] & CP_MEM_TO_MEM_0_DOUBLE;
+             uint64_t sum = 0;
+@@ -148,5 +154,6 @@ private:
+     };
+     std::map<uint32_t, DrawState> waiting;
+     std::map<uint32_t, Packets> ran;
++    bool binning = false;
+     uint32_t off = 0;                                  // the predicates known not to be set
+ };
+diff --git a/tools/metal_backend.py b/tools/metal_backend.py
+index 3c9ec5b..2e39fcc 100644
+--- a/tools/metal_backend.py
++++ b/tools/metal_backend.py
+@@ -31,7 +31,7 @@ OPTIONS = ('gallium-drivers= vulkan-drivers=freedreno platforms= glx=disabled eg
+ LIBRARY = 'src/freedreno/vulkan/libvulkan_freedreno.a'
+ # The generated tables that name every function a driver might have.
+ TABLES = ('tu_entrypoints.cc', 'vk_common_entrypoints.c', 'vk_cmd_enqueue_entrypoints.c', 'wsi_common_entrypoints.c')
+-GENERATION = '<A8XX>'
++GENERATION = '<A7XX>'
+ 
+ 
+ def run(*args, **kwargs):

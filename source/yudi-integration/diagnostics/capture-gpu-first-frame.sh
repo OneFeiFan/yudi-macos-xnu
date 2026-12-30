@@ -84,11 +84,19 @@ read_buffers() {
 # PNG compression must not delay the three source reads. Overlap the two
 # captures within the existing collection budget and join before publishing.
 record_frame before.csv
-timeout 10 screencap -p "$sample/panel.png.part" &
+case "${YUDI_GPU_DIAG_REC:-0}" in
+    1) timeout 10 sh "$(dirname "$0")/panel.sh" "$sample" "$session" & ;;
+    0) timeout 10 screencap -p "$sample/panel.png.part" & ;;
+    *) exit 2 ;;
+esac
 panel_pid=$!
 read_buffers
 record_frame after.csv
-if wait "$panel_pid" && [ -s "$sample/panel.png.part" ]; then
+panel_ok=0
+if wait "$panel_pid"; then panel_ok=1; fi
+if [ "$panel_ok" = 1 ] && [ "${YUDI_GPU_DIAG_REC:-0}" = 1 ]; then
+    printf 'panel=captured\npanel_source=rec_kms_slots_rgbx_2880x1800\n' >> "$log"
+elif [ "$panel_ok" = 1 ] && [ -s "$sample/panel.png.part" ]; then
     mv "$sample/panel.png.part" "$sample/panel.png"
     printf 'panel=captured\n' >> "$log"
 else
@@ -104,6 +112,7 @@ fi
 
 printf 'pixel_frame_pair=unverified_buffered_csv\n' >> "$log"
 
+if [ "${YUDI_GPU_DIAG_REC:-0}" = 1 ] || ! command -v dumpsys >/dev/null 2>&1; then exit 0; fi
 layer=$(timeout 3 dumpsys SurfaceFlinger --list | awk '/SurfaceView.*com[.]anland[.]consumer[.]yudisafefence/ {print; exit}')
 if [ -n "$layer" ]; then
     printf '%s\n' "$layer" > "$sample/surfaceflinger-layer"

@@ -1,0 +1,13 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: MIT
+/bin/busybox --install -s /bin
+mount -t proc p /proc; mount -t sysfs s /sys; mount -t devtmpfs d /dev
+insmod /kgsl.ko && /yudi-gpu-probe --hang && echo PROBE_OK && insmod /yudi_gpu.ko && insmod /xnu.ko && /guest /yudi-gpu; e=$?
+echo "== a GPU that cannot look into the CPU's caches"
+echo 1 > /sys/module/kgsl/parameters/blind
+rmmod xnu; /yudi-gpu-probe > /probe.log; grep -q '^FAIL KGSL keeps the flag' /probe.log && echo PROBE_REFUSED; insmod /xnu.ko
+[ $e != 0 ] || { /guest /yudi-gpu blind; e=$?; }
+rmmod xnu && rmmod yudi_gpu && rmmod kgsl || e=9
+dmesg | grep -E 'WARNING|BUG|Oops|Call Trace|general protection|refcount|leak' && e=8
+echo "VM_EXIT $e"
+poweroff -f

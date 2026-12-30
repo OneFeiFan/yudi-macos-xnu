@@ -1,0 +1,45 @@
+From: xnulinux
+Subject: [PATCH] linux64: interrupts from the host for a driver
+
+Applied after the series by scripts/vm-xnu-rebuild.sh with XNU_HOST_EVENTS=1, for the GPU driver of tools/gpu-native.
+
+--- a/osfmk/arm/machine_routines_common.c
++++ b/osfmk/arm/machine_routines_common.c
+@@ -1458,6 +1458,23 @@
+ /* A CPU that is idle and still polling its pending word before it asks the host to sleep (osfmk/arm64/cpu.c) */
+ unsigned int linux64_idle_polling[LINUX64_CPU_SLOTS];
+ 
++/*
++ * An interrupt from the host for a driver. xnu.ko sets the word, then a CPU's pending word, and has that CPU look as
++ * for another CPU's IPI. The handler is a device interrupt's: XNU's interrupts are off, it may only wake threads and
++ * enter thread calls.
++ */
++unsigned int linux64_host_event;
++static void (*linux64_host_event_handler)(void *);
++static void *linux64_host_event_arg;
++
++void linux64_set_host_event_handler(void (*handler)(void *), void *arg);
++void
++linux64_set_host_event_handler(void (*handler)(void *), void *arg)
++{
++	linux64_host_event_arg = arg;
++	os_atomic_store(&linux64_host_event_handler, handler, release);
++}
++
+ void
+ linux64_ipi_take(void)
+ {
+@@ -1465,6 +1482,13 @@
+ 
+ 	if (os_atomic_load(&linux64_ipi_pending[slot], relaxed) && os_atomic_xchg(&linux64_ipi_pending[slot], 0, acquire)) {
+ 		cpu_signal_handler();
++		if (os_atomic_load(&linux64_host_event, relaxed) && os_atomic_xchg(&linux64_host_event, 0, acquire)) {
++			void (*handler)(void *) = os_atomic_load(&linux64_host_event_handler, acquire);
++
++			if (handler) {
++				handler(linux64_host_event_arg);
++			}
++		}
+ 	}
+ }
+ 

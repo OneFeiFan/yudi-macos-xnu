@@ -1,0 +1,47 @@
+--- a/tools/boot-native/keyboard-input.h
++++ b/tools/boot-native/keyboard-input.h
+@@ -13,7 +13,7 @@
+ 
+ enum yk_capability { YK_KEYS = 1, YK_REL_POINTER = 2, YK_MT = 4 };
+ struct yk_caps {
+-    uint16_t bus;
++    uint16_t bus, vendor, product;
+     uint8_t key[KEY_MAX/8+1], prop[INPUT_PROP_MAX/8+1];
+     uint8_t abs[ABS_MAX/8+1], rel[REL_MAX/8+1];
+ };
+@@ -23,9 +23,17 @@
+     return (bits[code/8] & (1u << (code % 8))) != 0;
+ }
+ 
++// nanosic_driver.ko talks I2C, but registers the docked keyboard as
++// 0006:15d9:00a3. Its pointer, touch and consumer siblings use other product
++// ids. Every other virtual node, including REC's own, stays excluded.
++static inline bool yk_dock(const struct yk_caps *c)
++{
++    return c->bus == BUS_VIRTUAL && c->vendor == 0x15d9 && c->product == 0x00a3;
++}
++
+ static inline unsigned yk_classify(const struct yk_caps *c)
+ {
+-    if (c->bus == BUS_VIRTUAL || yk_bit(c->prop, INPUT_PROP_DIRECT))
++    if ((c->bus == BUS_VIRTUAL && !yk_dock(c)) || yk_bit(c->prop, INPUT_PROP_DIRECT))
+         return 0;
+     unsigned flags = 0;
+     if (yk_bit(c->key, KEY_A) && yk_bit(c->key, KEY_SPACE) && yk_bit(c->key, KEY_ENTER))
+@@ -65,6 +73,8 @@
+         ioctl(evdev, EVIOCGBIT(EV_REL, sizeof c.rel), c.rel) < 0)
+         return -1;
+     c.bus = id.bustype;
++    c.vendor = id.vendor;
++    c.product = id.product;
+     *caps = c;
+     return 0;
+ }
+@@ -167,6 +177,7 @@
+     case BUS_BLUETOOTH: return YK_BT;
+     case BUS_USB: return YK_USB;
+     case BUS_I2C: return YK_I2C;
++    case BUS_VIRTUAL: return YK_I2C; // Only yk_dock() classifies as keys.
+     default: return YK_SOURCES;
+     }
+ }

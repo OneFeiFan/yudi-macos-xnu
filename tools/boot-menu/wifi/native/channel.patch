@@ -1,0 +1,277 @@
+--- a/scan-abi.h
++++ b/scan-abi.h
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: MIT
+-// Local little-endian arm64 ABI. No pointers, network commands or credentials
+-// in the REC mailbox. Only one generation can be outstanding per hosted XNU.
++// Local little-endian arm64 ABI. No pointers or network commands in the REC
++// mailbox. Only one generation can be outstanding per hosted XNU.
+ #ifndef YUDI_WIFI_SCAN_ABI
+ #define YUDI_WIFI_SCAN_ABI
+ #define YUDI_LINUX64_WIFI 832
+@@ -67,7 +67,7 @@
+            (p[0] | p[1] | p[2] | p[3] | p[4] | p[5]) && !(s->reserved[0] | s->reserved[1]);
+ }
+ // Only names and addresses from the last completed scan can be selected.
+-// Never carry a WCL request, key material or byte strings for a shell.
++// Never carry a WCL request or byte strings for a shell.
+ struct yw_target { __UINT8_TYPE__ addr[6], len, name[32]; };
+ struct yw_job { struct yw_key key; __UINT32_TYPE__ operation; struct yw_target target; __UINT8_TYPE__ reserved[5]; };
+ struct yw_receipt { struct yw_key key; __UINT32_TYPE__ status, reserved; };
+@@ -76,6 +76,31 @@
+     return t && t->len && t->len <= 32 && !(t->addr[0] & 1) &&
+            (t->addr[0] | t->addr[1] | t->addr[2] | t->addr[3] | t->addr[4] | t->addr[5]);
+ }
++// The key macOS derived or was given for the JOIN that is pending now. The
++// guest puts the first 66 bytes into record.ie, REC reads the whole packet
++// once by its size. Both copies are wiped as soon as they have been taken.
++#define YW_SECRET_ABI 0x59574b31u
++enum { YW_SEC_OPEN = 0, YW_SEC_PMK = 1, YW_SEC_PASS = 2, YW_SEC_MAX = 64 };
++struct yw_credential { __UINT8_TYPE__ kind, len, data[YW_SEC_MAX]; };
++struct yw_secret {
++    struct yw_key key;
++    __UINT32_TYPE__ abi;
++    struct yw_credential value;
++    __UINT8_TYPE__ reserved[2];
++};
++static inline void yw_wipe(void *p, unsigned n)
++{
++    for (volatile __UINT8_TYPE__ *b = (volatile __UINT8_TYPE__ *)p; n; --n) *b++ = 0;
++}
++static inline int yw_credential_ok(const struct yw_credential *c)
++{
++    if (c->kind == YW_SEC_OPEN) return !c->len;
++    if (c->kind == YW_SEC_PMK) return c->len == 32;
++    if (c->kind != YW_SEC_PASS || c->len < 8 || c->len > YW_SEC_MAX) return 0;
++    for (unsigned i = 0; i < c->len; i++)
++        if (c->data[i] < 32 || c->data[i] > 126) return 0;
++    return 1;
++}
+ // Request and response between REC userspace and xnu.ko.
+ struct yw_snapshot {
+     struct yw_key key;
+@@ -110,6 +135,7 @@
+                            sizeof(struct yw_radio_packet) == 32 ? 1 : -1];
+ typedef char yw_check_layout[sizeof(struct yw_bss) == 2364 &&
+                              sizeof(struct yw_query) == 2400 && sizeof(struct yw_job) == 64 &&
+-                             sizeof(struct yw_receipt) == 24 &&
++                             sizeof(struct yw_receipt) == 24 && sizeof(struct yw_credential) == 66 &&
++                             sizeof(struct yw_secret) == 88 &&
+                              sizeof(struct yw_snapshot) == 302616 ? 1 : -1];
+ #endif
+--- a/scan-slot.h
++++ b/scan-slot.h
+@@ -108,7 +108,11 @@
+     unsigned int active;
+     struct yw_snapshot *bank;
+     struct yw_target target;
++    struct yw_credential secret;
+     unsigned int completion;
++    // The scan bank cannot be replaced during a JOIN. Keep the exact
++    // admitted row (one based), not a pointer into a later scan.
++    unsigned int selected;
+ };
+ static inline int yw_is_ready(const struct yw_slot *s)
+ {
+@@ -117,14 +121,18 @@
+ }
+ static inline int yw_candidate(const struct yw_slot *s, const struct yw_query *q)
+ {
+-    if (!s->bank || !yw_same(s->key, q->key) || !yw_same(s->key, s->bank->key) ||
++    // The bank outlives a refused JOIN, so choosing the same network again
++    // needs no new scan. REC looks the access point up once more by itself.
++    if (!s->bank || q->key.boot != s->key.boot || s->bank->key.boot != s->key.boot ||
+         s->bank->status != YW_READY || !q->record.name_len || q->record.name_len > 32)
+         return 0;
+     for (unsigned int i = 0; i < s->bank->count; i++) {
+         const struct yw_bss *b = &s->bank->records[i];
+-        if (b->name_len == q->record.name_len && !(b->capabilities & 0x10) &&
++        // An open request never matches a protected network, or the reverse.
++        if (b->name_len == q->record.name_len &&
++            (!(b->capabilities & 0x10)) == (s->secret.kind == YW_SEC_OPEN) &&
+             !__builtin_memcmp(b->addr, q->record.addr, 6) &&
+-            !__builtin_memcmp(b->name, q->record.name, b->name_len)) return 1;
++            !__builtin_memcmp(b->name, q->record.name, b->name_len)) return i + 1;
+     }
+     return 0;
+ }
+@@ -133,6 +141,18 @@
+     if (s->active != YW_JOIN || s->completion != YW_PENDING || !yw_same(s->key,r->key)
+         || r->reserved || (r->status != YW_READY && r->status != YW_ERROR)) return 0;
+     s->completion = r->status;
++    yw_wipe(&s->secret, sizeof s->secret);
++    return 1;
++}
++// Hands the key to REC once. A second reader gets nothing.
++static inline int yw_take_secret(struct yw_slot *s, struct yw_secret *out)
++{
++    if (s->active != YW_JOIN || s->completion != YW_PENDING || s->secret.kind == YW_SEC_OPEN) return 0;
++    __builtin_memset(out, 0, sizeof *out);
++    out->key = s->key;
++    out->abi = YW_SECRET_ABI;
++    out->value = s->secret;
++    yw_wipe(&s->secret, sizeof s->secret);
+     return 1;
+ }
+ static inline void yw_query_slot(struct yw_slot *s, struct yw_query *q)
+@@ -145,12 +165,26 @@
+             return;
+         }
+         __builtin_memset(&s->target, 0, sizeof(s->target));
++        yw_wipe(&s->secret, sizeof s->secret);
++        s->selected = 0;
+         if (q->operation == YW_JOIN) {
+-            if (!yw_candidate(s, q)) return;
++            if (q->record.ie_len == sizeof s->secret)
++                __builtin_memcpy(&s->secret, q->record.ie, sizeof s->secret);
++            s->selected = (!q->record.ie_len || q->record.ie_len == sizeof s->secret) &&
++                              yw_credential_ok(&s->secret) ? yw_candidate(s, q) : 0;
++            yw_wipe(q->record.ie, sizeof s->secret);
++            q->record.ie_len = 0;
++            if (!s->selected) {
++                yw_wipe(&s->secret, sizeof s->secret);
++                return;
++            }
+             s->target.len = q->record.name_len;
+             __builtin_memcpy(s->target.name, q->record.name, s->target.len);
+             __builtin_memcpy(s->target.addr, q->record.addr, 6);
+-            if (!yw_target_ok(&s->target)) return;
++            if (!yw_target_ok(&s->target)) {
++                yw_wipe(&s->secret, sizeof s->secret);
++                return;
++            }
+         }
+         ++s->key.serial;
+         s->active = q->operation;
+@@ -160,6 +194,8 @@
+     } else if (s->active && yw_same(q->key, s->key)) {
+         if (q->operation == YW_END) {
+             s->active = 0;
++            s->selected = 0;
++            yw_wipe(&s->secret, sizeof s->secret);
+             q->status = YW_READY;
+         } else if (q->operation == YW_GET) {
+             if (!yw_is_ready(s)) {
+@@ -167,7 +203,16 @@
+                 return;
+             }
+             if (s->active == YW_JOIN) {
++                // Successful JOIN still has zero scan results. Return its
++                // selected beacon in the existing reply payload, after the
++                // credential has been consumed and the lease confirmed.
+                 q->status = s->completion;
++                if (q->status == YW_READY) {
++                    if (!q->index && s->bank && s->selected &&
++                        s->selected <= s->bank->count && s->selected <= YW_SCAN_MAX)
++                        q->record = s->bank->records[s->selected - 1];
++                    else q->status = YW_ERROR;
++                }
+                 return;
+             }
+             q->status = s->bank->status;
+--- a/scan-host.h
++++ b/scan-host.h
+@@ -105,6 +105,17 @@
+         if (copy_to_user(buf, &p, sizeof p)) return -EFAULT;
+         return count;
+     }
++    if (count == sizeof(struct yw_secret)) {
++        struct yw_secret p;
++        long err;
++        if (!yw_enter()) return -EAGAIN;
++        pending = yw_take_secret(&yw_host, &p);
++        yw_leave();
++        if (!pending) return -ENODATA;
++        err = copy_to_user(buf, &p, sizeof p) ? -EFAULT : (long)sizeof p;
++        yw_wipe(&p, sizeof p);
++        return err;
++    }
+     if (count != sizeof(job)) return -EINVAL;
+     if (!yw_enter()) return -EAGAIN;
+     job.key = yw_host.key;
+--- a/scan-client.h
++++ b/scan-client.h
+@@ -30,7 +30,7 @@
+ }
+ unsigned yudi_wifi_query(struct yw_query *, unsigned, unsigned);
+ unsigned yudi_wifi_begin(struct yw_client *);
+-unsigned yudi_wifi_join(struct yw_client *, const struct yw_target *);
++unsigned yudi_wifi_join(struct yw_client *, const struct yw_target *, const struct yw_credential *);
+ unsigned yudi_wifi_next(struct yw_client *);
+ unsigned yudi_wifi_stop(struct yw_client *);
+ #ifdef __cplusplus
+--- a/scan-client.c
++++ b/scan-client.c
+@@ -10,15 +10,20 @@
+     return r;
+ }
+ 
+-unsigned yudi_wifi_join(struct yw_client *s, const struct yw_target *t)
++unsigned yudi_wifi_join(struct yw_client *s, const struct yw_target *t, const struct yw_credential *c)
+ {
+-    if (!yw_target_ok(t)) return YW_ERROR;
++    if (!yw_target_ok(t) || !yw_credential_ok(c)) return YW_ERROR;
+     if (s->active) return YW_BUSY;
+     __builtin_memset(&s->request.record, 0, sizeof s->request.record);
+     s->request.record.name_len = t->len;
+     __builtin_memcpy(s->request.record.name, t->name, t->len);
+     __builtin_memcpy(s->request.record.addr, t->addr, 6);
++    s->request.record.ie_len = sizeof *c;
++    __builtin_memcpy(s->request.record.ie, c, sizeof *c);
+     unsigned r = yudi_wifi_query(&s->request, YW_JOIN, 0);
++    // The host clears its input too. Do not depend on it.
++    yw_wipe(s->request.record.ie, sizeof *c);
++    s->request.record.ie_len = 0;
+     s->active = r == YW_PENDING;
+     s->next = s->total = 0;
+     return r;
+--- a/wcl-scan.h
++++ b/wcl-scan.h
+@@ -154,21 +154,41 @@
+ }
+ 
+ 
+-// Tested open-network subset. Accept exactly one explicitly chosen AP,
+-// never turn a protected or ambiguous request into an open association.
+-static inline int yw_open_target(const void *request, __SIZE_TYPE__ bytes, struct yw_target *out)
++// 26B123 WCLJoinRequest::fillAssocCandidatesList copies a whole apple80211_key
++// to 0x40: length at +4, cipher at +8, bytes at +0x10. AppleBCMWLANJoinAdapter::
++// setKey reads the same fields: cipher 6 is a PMK, cipher 10 the passphrase.
++// Candidates are in WCL's order of preference, 18 bytes apart from 0x218.
++enum { YW_KEY_LEN = 0x44, YW_KEY_CIPHER = 0x48, YW_KEY_DATA = 0x50, YW_CIPHER_PMK = 6, YW_CIPHER_PASS = 10 };
++static inline int yw_join_request(const void *request, __SIZE_TYPE__ bytes, struct yw_target *out,
++                                  struct yw_credential *key)
+ {
+     const unsigned char *p = (const unsigned char *)request;
+     if (!p || !out || bytes < YW_ASSOC_PREFIX) return -1;
+     unsigned n = yw_u32(p + 28);
+     if (!n || n > 32) return -1;
+-    if (yw_u32(p + 16) != 1 || yw_u32(p + 20) || yw_u32(p + 68) ||
+-        yw_u32(p + 72) || p[212] || p[213] || yw_u32(p + 532) != 1) return -2;
++    const unsigned count = yw_u32(p + 0x214), len = yw_u32(p + YW_KEY_LEN), cipher = yw_u32(p + YW_KEY_CIPHER);
++    if (!key || !count || count > 64) return -1;
++    __builtin_memset(key, 0, sizeof *key);
++    // Lower authentication 1 is open system. Without a key any other upper
++    // mode is enterprise or OWE, which must not become an open association.
++    if (yw_u32(p + 16) != 1 || (!len && yw_u32(p + 20))) return -2;
++    if (len) {
++        if (len > YW_SEC_MAX || (cipher != YW_CIPHER_PMK && cipher != YW_CIPHER_PASS)) return -2;
++        key->kind = cipher == YW_CIPHER_PMK ? YW_SEC_PMK : YW_SEC_PASS;
++        key->len = (unsigned char)len;
++        __builtin_memcpy(key->data, p + YW_KEY_DATA, len);
++        if (!yw_credential_ok(key)) {
++            yw_wipe(key, sizeof *key);
++            return -2;
++        }
++    }
+     __builtin_memset(out, 0, sizeof *out);
+     out->len = (unsigned char)n;
+     __builtin_memcpy(out->name, p + 32, n);
+     __builtin_memcpy(out->addr, p + 540, 6);
+-    return yw_target_ok(out) ? 0 : -1;
++    if (yw_target_ok(out)) return 0;
++    yw_wipe(key, sizeof *key);
++    return -1;
+ }
+ 
+ enum { YW_ASSOC_DONE = 211, YW_CONNECTED = 213, YW_LINK_STATUS = 216 };

@@ -1,0 +1,617 @@
+--- a/station-probe.cpp
++++ b/station-probe.cpp
+@@ -3,16 +3,12 @@
+ // using their exact KC symbols. Untyped slots must never be called. Object
+ // size comes from the live 26B123 family. Payloads and registration are offline.
+ #include "wcl-scan.h"
+-#include "decision.h"
+-#include "menu-open.inc"
+-#include "menu.inc"
+ #ifdef YUDI_WIFI_INTERFACE
+ #include "wifi-interface.h"
+ #endif
+ #ifndef YUDI_WIFI_LIFECYCLE_REPLAY
+ #include <IOKit/IOLib.h>
+ #include <IOKit/IOService.h>
+-#include <IOKit/IOUserClient.h>
+ #include <IOKit/IOTimerEventSource.h>
+ #include <IOKit/IOWorkLoop.h>
+ #include <kern/clock.h>
+@@ -86,24 +82,31 @@
+     OSDeclareDefaultStructors(YudiStationProbe)
+     struct Session {
+         yw_client cursor;
+-        yd_ticket prompt;
+-        yw_key lastScan;
+-        UInt64 counter, window, scanned;
+         yw_filter filter;
+-        YwSegments menu;
+-        UInt64 offeredScan;
+         yw_message message;
++        // WCL can request the current BSS during a synchronous join
++        // notification or a later scan. Keep it separate from scan scratch.
++        yw_message currentBss;
++        unsigned bssMHz;
++        // Numeric receive stage only, emitted once if the local port fails.
++        unsigned rxStep;
++        IOReturn rxStatus;
++        // Only this IOMallocZero-backed station buffer crosses the host
++        // boundary. The workloop gate and pumping serialize TX and RX.
++        // The host never dereferences a Skywalk packet virtual address.
++        unsigned char netFrame[YW_FRAME_BYTES];
+         UInt64 deadline;
+         IOReturn result;
+         unsigned retries;
+         bool accepting, accepted, ending, joining, notifying;
+         yw_target target;
++        yw_credential secret;
+         yw_station identity;
+         unsigned char endpoint[6];
+     };
+     ether_addr address{};
+     IOReturn setEndpoint(const unsigned char *);
+-    enum class Action { endpoint, decision, scan, join, abort, shutdown, network, leave, cancelJoin };
++    enum class Action { readBss, readExtendedBss, endpoint, scan, join, abort, shutdown, network, leave, cancelJoin };
+     IO80211Controller *controller = nullptr; // retained by the service relationship
+     IOWorkLoop *loop = nullptr; // held until free, including concurrent queries during stop
+     Session *session = nullptr;
+@@ -112,9 +111,6 @@
+     static IOReturn dispatch(OSObject *, void *, void *, void *, void *);
+     IOReturn perform(Action action, void *request = nullptr);
+     IOReturn begin(bool join, void *request);
+-    IOReturn offer();
+-    IOReturn decide(const yd_reply *);
+-    void closePrompt();
+     IOReturn submitChoice(bool);
+     void advance();
+     void finish(IOReturn status);
+@@ -193,9 +189,10 @@
+     unsigned getNumTxQueues() override { return network.submit ? 1 : 0; }
+ #endif
+ #ifndef YUDI_WIFI_LIFECYCLE_REPLAY
+-    IOReturn setProperties(OSObject *) override;
+-#else
+-    IOReturn respond(yd_reply *p) { return perform(Action::decision,p); }
++    // Preserve the station ABI while delegating properties to the family.
++    IOReturn setProperties(OSObject *properties) override {
++        return IO80211InfraProtocol::setProperties(properties);
++    }
+ #endif
+     bool bindStation(IO80211Controller *parent, const yw_station &identity);
+     void stop(IOService *parent) override;
+@@ -212,6 +209,9 @@
+     IOReturn getHW_ADDR(apple80211_hw_mac_address *) override;
+     IOReturn setWCL_ASSOCIATE(apple80211AssocCandidates *) override;
+ #ifdef YUDI_WIFI_SKYWALK
++    IOReturn getWCL_BSS_INFO(apple80211_beacon_msg *out) override;
++    IOReturn getWCL_EXTENDED_BSS_INFO(apple80211_extended_bss_info *out) override;
++    IOReturn setWCL_UPDATE_FAST_LANE(apple80211_fastlane *request) override;
+     IOReturn setWCL_LEAVE_NETWORK(apple80211_leave_network *) override { return perform(Action::leave); }
+     IOReturn setWCL_JOIN_ABORT(apple80211_wcl_abort_join *) override { return perform(Action::cancelJoin); }
+ #endif
+@@ -229,7 +229,6 @@
+ #include "attach-port.inc"
+ #include "leave-guest.inc"
+ #include "skywalk-workloop.inc"
+-#include "decision.inc"
+ #endif
+ #endif
+ 
+@@ -331,3 +330,38 @@
++#ifdef YUDI_WIFI_SKYWALK
++// WCLNetManager::setCurrentBSS expects a 0x224-byte reply. Only the
++// first 0xbc bytes hold legacy rates. MCS, MLO and the negotiated RSN
++// are unavailable here, so leave those fields empty. In particular an
++// AP's advertised RSN is not the client's association request.
++enum { YW_EXTENDED_BYTES = 0x224 };
++static IOReturn yw_extended_bss(const yw_message &bss, unsigned char *out)
++{
++    const unsigned size = yw_u32(bss.data);
++    if (size > YW_WCL_IE_MAX) return kIOReturnBadArgument;
++    const auto *ie = bss.data + YW_BEACON_BYTES;
++    unsigned count = 0;
++    for (unsigned pos = 0; pos < size;) {
++        if (size - pos < 2) return kIOReturnBadArgument;
++        const unsigned id = ie[pos++], length = ie[pos++];
++        if (length > size - pos) return kIOReturnBadArgument;
++        if (id == 1 || id == 50) {
++            // Match the family mapping of half-megabit units and the
++            // basic-rate flag. Skip BSS membership selectors.
++            for (unsigned i = 0; i < length && count < (0xbc - 8) / 12; ++i) {
++                const unsigned raw = ie[pos + i];
++                if ((raw & 0x7f) < 2 || raw >= 0xf8) continue;
++                const unsigned rate = (raw & 0x7f) >> 1, basic = raw >> 7;
++                __builtin_memcpy(out + 12 + 12 * count, &rate, 4);
++                __builtin_memcpy(out + 16 + 12 * count, &basic, 4);
++                ++count;
++            }
++        }
++        pos += length;
++    }
++    out[4] = static_cast<unsigned char>(count);
++    return kIOReturnSuccess;
++}
++#endif
++
+ IOReturn YudiStationProbe::perform(Action action, void *request)
+ {
+     if (!loop || (action != Action::shutdown && isInactive())) return kIOReturnNotReady;
+@@ -352,11 +386,6 @@
+     auto action = *static_cast<Action *>(op);
+     if (action == Action::shutdown) {
+         s->accepting = false;
+-        s->menu.clear();
+-        if (yd_live(s->prompt)) {
+-            station->closePrompt();
+-            s->accepted=s->joining=false;
+-        }
+         station->timer->cancelTimeout();
+ #ifdef YUDI_WIFI_SKYWALK
+         station->firstBudget=0;
+@@ -368,6 +397,30 @@
+         return kIOReturnSuccess;
+     }
+     if (!s->accepting || station->isInactive()) return kIOReturnNotReady;
++#ifdef YUDI_WIFI_SKYWALK
++    // postMessage can synchronously query BSS_INFO. Only permit this
++    // read-only operation during notification, never another mutation.
++    if (action == Action::readBss || action == Action::readExtendedBss) {
++        if (station->path != Path::online || station->disabled ||
++            !station->netService || !station->linked || !s->bssMHz ||
++            !station->netToken || station->netToken != station->claim.lease)
++            return kIOReturnNotReady;
++        yw_radio live{};
++        unsigned status = yw_bound_radio(&s->identity, &live);
++        for (unsigned i = 0; status == YW_BUSY && i < 20; ++i) {
++            IODelay(100);
++            status = yw_bound_radio(&s->identity, &live);
++        }
++        if (status == YW_BUSY) return kIOReturnBusy;
++        if (status != YW_READY || !yw_radio_valid(&live) || !(live.flags & YW_RADIO_ASSOC) ||
++            ((live.flags & YW_RADIO_FREQ) && live.mhz != s->bssMHz))
++            return kIOReturnNotReady;
++        if (action == Action::readExtendedBss)
++            return yw_extended_bss(s->currentBss, static_cast<unsigned char *>(request));
++        __builtin_memcpy(request, s->currentBss.data, sizeof s->currentBss.data);
++        return kIOReturnSuccess;
++    }
++#endif
+     if (s->notifying || s->ending) return kIOReturnBusy;
+ #ifdef YUDI_WIFI_SKYWALK
+     if (station->pumping || station->changing) return kIOReturnBusy;
+@@ -375,15 +428,6 @@
+         station->firstBudget=0;
+     if (action==Action::endpoint)
+         return station->setEndpoint(static_cast<const unsigned char *>(request));
+-    if (action==Action::decision) return station->decide(static_cast<const yd_reply *>(request));
+-    if (yd_live(s->prompt)) {
+-        if (action==Action::join || action==Action::leave || action==Action::cancelJoin) {
+-            station->closePrompt();
+-            station->publishResult(kIOReturnAborted);
+-            return action==Action::join ? kIOReturnBusy : kIOReturnSuccess;
+-        }
+-        return kIOReturnBusy;
+-    }
+     if (action == Action::cancelJoin || action == Action::leave)
+         return station->cancelChoice(action == Action::leave);
+     if (action == Action::network && (station->requested || station->path != Path::idle))
+@@ -398,11 +442,19 @@
+         station->finish(kIOReturnAborted);
+         return kIOReturnSuccess;
+     }
+-    if (s->accepted) return kIOReturnBusy;
++    if (s->accepted) {
++        // Choosing a network outranks a background scan. End that scan with
++        // its normal notification first, never two operations on one ticket.
++        if (action != Action::join || s->joining) return kIOReturnBusy;
++        station->finish(kIOReturnAborted);
++        if (s->accepted || s->ending) return kIOReturnBusy;
++    }
+     // An exhausted END retry still owns the old ticket. Attempt exactly
+     // one cleanup before a new request. Never overwrite a busy owner.
+     if (s->cursor.active && yudi_wifi_stop(&s->cursor) != YW_READY) return kIOReturnBusy;
+-    return station->begin(action == Action::join, request);
++    const IOReturn begun = station->begin(action == Action::join, request);
++    yw_wipe(&s->secret, sizeof s->secret);
++    return begun;
+ }
+ 
+ IOReturn YudiStationProbe::setWCL_SCAN_REQ(apple80211ScanRequest *request)
+@@ -410,6 +462,32 @@
+     return perform(Action::scan, request);
+ }
+
++#ifdef YUDI_WIFI_SKYWALK
++IOReturn YudiStationProbe::getWCL_BSS_INFO(apple80211_beacon_msg *out)
++{
++    static_assert(sizeof(yw_message) == 0x844, "26B123 WCL beacon output size");
++    if (!out) return kIOReturnBadArgument;
++    __builtin_memset(out, 0, sizeof(yw_message));
++    return perform(Action::readBss, out);
++}
++
++IOReturn YudiStationProbe::getWCL_EXTENDED_BSS_INFO(apple80211_extended_bss_info *out)
++{
++    if (!out) return kIOReturnBadArgument;
++    __builtin_memset(out, 0, YW_EXTENDED_BYTES);
++    return perform(Action::readExtendedBss, out);
++}
++
++IOReturn YudiStationProbe::setWCL_UPDATE_FAST_LANE(apple80211_fastlane *request)
++{
++    if (!request) return kIOReturnBadArgument;
++    // One best-effort queue, Fast Lane is already off. Never claim an
++    // enabled profile or an admission-control override.
++    return *reinterpret_cast<const unsigned char *>(request)
++        ? kIOReturnUnsupported : kIOReturnSuccess;
++}
++#endif
++
+ IOReturn YudiStationProbe::setWCL_ASSOCIATE(apple80211AssocCandidates *request)
+ {
+     return perform(Action::join, request);
+@@ -422,11 +500,17 @@
+ 
+ IOReturn YudiStationProbe::begin(bool join, void *request)
+ {
+-    const int rc = join ? yw_open_target(request, YW_ASSOC_PREFIX, &session->target)
++    const int rc = join ? yw_join_request(request, YW_ASSOC_PREFIX, &session->target, &session->secret)
+                         : yw_scan_filter(request, YW_SCAN_BYTES, &session->filter);
+     if (rc) return rc == -2 ? kIOReturnUnsupported : kIOReturnBadArgument;
+     yw_radio radio{};
+     unsigned state = yw_bound_radio(&session->identity, &radio);
++    // REC renews this status twice a second and it reads busy for the few
++    // microseconds in between. Neither a click nor a scan may fail over that.
++    for (unsigned i = 0; state == YW_BUSY && i < 20; ++i) {
++        IODelay(100);
++        state = yw_bound_radio(&session->identity, &radio);
++    }
+     if (state == YW_BUSY) return kIOReturnBusy;
+     if (state != YW_READY || !yw_radio_valid(&radio) || !(radio.flags & YW_RADIO_ON))
+         return kIOReturnNotReady;
+@@ -436,18 +520,17 @@
+     if (departure.abi && (path==Path::retiring || departure.status==YW_PENDING ||
+                           departure.status==YW_BUSY)) return kIOReturnBusy;
+     if (join) {
+-        if (radio.flags&YW_RADIO_ASSOC) return kIOReturnBusy;
+-        return offer();
+-    }
+-    session->menu.begin(session->scanned);
+-    session->scanned=0;
+-    session->lastScan={};
+-    const IOReturn submitted=submitChoice(false);
+-    // Keep background scans visible, but never use them to authorize a
+-    // switch after link loss or a delayed confirmation from the old AP.
+-    if (!submitted && !(radio.flags&YW_RADIO_ASSOC) && !observedLink)
+-        session->lastScan=session->cursor.request.key;
+-    return submitted;
++        IOReturn submitted = kIOReturnNotReady;
++        if (radio.flags & YW_RADIO_ASSOC) submitted = kIOReturnBusy;
++        // Never replace a link that somebody else still owns.
++        else if (matched && !requested && path == Path::idle && !observedLink && !netService)
++            submitted = submitChoice(true);
++        if (submitted == kIOReturnSuccess) firstBudget = 0;
++        else IOLog("YudiWifi: join refused rc=%#x owner=%u path=%u\n", submitted,
++                   (unsigned)(!matched || requested || observedLink || netService), (unsigned)path);
++        return submitted;
++    }
++    return submitChoice(false);
+ #endif
+ }
+ 
+@@ -459,21 +542,23 @@
+         if (rc) return rc;
+     }
+ #endif
+-    const unsigned r = join ? yudi_wifi_join(&session->cursor, &session->target)
++    const unsigned r = join ? yudi_wifi_join(&session->cursor, &session->target, &session->secret)
+                             : yudi_wifi_begin(&session->cursor);
+     if (r != YW_PENDING) return r == YW_BUSY ? kIOReturnBusy : kIOReturnNotReady;
+ #ifdef YUDI_WIFI_SKYWALK
+     if (join && matched) {
++        session->bssMHz = 0;
+         requested = true;
+         choice = session->cursor.request.key;
+-        // Unlike the scan deadline, this authorization must expire asleep.
+-        until = mach_continuous_time() + 32 * leaseTicks;
++        // Unlike the scan deadline, this must expire asleep. WCLJoinManager
++        // gives up after 17 s, REC after 14.
++        until = mach_continuous_time() + 16 * leaseTicks;
+         claim = {yw_io::borrow,nullptr,this,session->identity.generation,attachment,nullptr,0,0};
+     }
+ #endif
+     session->joining = join;
+     session->retries = 0;
+-    clock_interval_to_deadline(join ? 32 : 20, kSecondScale, &session->deadline);
++    clock_interval_to_deadline(join ? 16 : 20, kSecondScale, &session->deadline);
+     IOReturn armed = timer->setTimeoutMS(40);
+     session->accepted = armed == kIOReturnSuccess;
+     if (!session->accepted) finish(armed); // reclaim, but no unsolicited completion
+@@ -483,10 +568,6 @@
+ void YudiStationProbe::tick(OSObject *owner, IOTimerEventSource *)
+ {
+     auto *station = static_cast<YudiStationProbe *>(owner);
+-    if (station->session && yd_live(station->session->prompt)) {
+-        station->decide(nullptr);
+-        return;
+-    }
+ #ifdef YUDI_WIFI_INTERFACE
+     // finish() handles rearming on completion and on external cancellation.
+     if (!station->session->accepted && !station->session->ending) {
+@@ -529,12 +610,27 @@
+             return;
+         }
+         if (r != YW_READY) return finish(kIOReturnError);
+-        if (!session->cursor.total) return finish(kIOReturnSuccess);
++        if (!session->cursor.total) {
++            if (session->joining) {
++                // A JOIN receipt carries the pinned scan entry, not a
++                // credential or a new scan. Validate both address and SSID.
++                const auto &target = session->target;
++                const auto &row = session->cursor.request.record;
++                auto &filter = session->filter;
++                __builtin_memset(&filter, 0, sizeof filter);
++                filter.directed = 1;
++                filter.name_len = target.len;
++                __builtin_memcpy(filter.addr, target.addr, sizeof target.addr);
++                __builtin_memcpy(filter.name, target.name, sizeof target.name);
++                __builtin_memset(&session->currentBss, 0, sizeof session->currentBss);
++                if (yw_beacon(&filter, &row, &session->currentBss))
++                    session->bssMHz = row.mhz;
++            }
++            return finish(kIOReturnSuccess);
++        }
+         if (session->joining) return finish(kIOReturnError); // a receipt cannot carry BSS rows
+         unsigned bytes = yw_beacon(&session->filter, &session->cursor.request.record,
+                                    &session->message);
+-        if (session->lastScan.serial)
+-            session->menu.record(session->cursor.request.record,bytes,session->filter,session->message);
+         if (bytes) {
+             session->notifying = true;
+             postMessage(YW_RESULT, session->message.data, bytes, true);
+@@ -604,11 +700,6 @@
+     }
+     session->notifying = true;
+     if (!joining) {
+-        if (status==kIOReturnSuccess && session->cursor.total &&
+-            yw_same(session->lastScan,session->cursor.request.key))
+-            session->scanned=mach_continuous_time();
+-        else
+-            session->menu.clear();
+         session->result = status;
+         postMessage(YW_DONE_EVENT, &session->result, sizeof(session->result), true);
+     } else {
+@@ -732,9 +823,9 @@
+         return kIOReturnNotReady;
+     if (!__builtin_memcmp(next, session->endpoint, 6)) return kIOReturnSuccess;
+     // Unrelated discovery scans do not own the data path. Do not rotate
+-    // underneath a pending decision, a queued packet, DHCP or an old LEAVE.
++    // underneath a queued packet, DHCP or an old LEAVE.
+     if (path != Path::idle || observedLink || linked || requested || netService ||
+-        pendingTx || session->joining || yd_live(session->prompt) ||
++        pendingTx || session->joining ||
+         (radio.flags & YW_RADIO_ASSOC) ||
+         (departure.abi && (departure.status == YW_PENDING || departure.status == YW_BUSY)))
+         return kIOReturnBusy;
+--- a/initial.inc
++++ b/initial.inc
+@@ -8,7 +8,7 @@
+         !session->accepting || isInactive() || !timer || !matched) return;
+     // A scan owns this timer. publishResult calls watchInterface when done.
+     if (session->accepted || session->ending || session->cursor.active ||
+-        session->notifying || yd_live(session->prompt)) return;
++        session->notifying) return;
+     if (mach_continuous_time()-firstStarted >= firstWindow ||
+         timer->setTimeoutMS(250u << (4-firstBudget)) != kIOReturnSuccess) {
+         firstBudget=0;
+@@ -21,7 +21,7 @@
+     if (!firstBudget || !session || !session->accepting || !timer || isInactive() ||
+         network.holder || path!=Path::idle || !matched) return;
+     if (session->accepted || session->ending || session->cursor.active ||
+-        session->notifying || yd_live(session->prompt)) return;
++        session->notifying) return;
+     if (mach_continuous_time()-firstStarted >= firstWindow || observedLink ||
+         requested || netService || departure.abi || changing || pumping ||
+         txPool || attachedQueues || bsdInterface()) {
+--- a/leave-guest.inc
++++ b/leave-guest.inc
+@@ -39,10 +39,6 @@
+     if (path==Path::acquiring) settleChoice(kIOReturnAborted);
+     else retirePort();
+ 
+-    // The next permit needs a new scan even if both APs have the same
+-    // name. Drain the old scan with its normal, bounded END handling.
+-    session->menu.clear();
+-    session->scanned = 0;
+-    session->lastScan = {};
++    // Drain an old scan with its normal, bounded END handling.
+     if (session->accepted && !session->joining) finish(kIOReturnAborted);
+ }
+--- a/skywalk-workloop.inc
++++ b/skywalk-workloop.inc
+@@ -15,9 +15,16 @@
+     // A new selection may follow a deregistration. Never reuse stale
+     // packet queues across associations, even on the same station.
+     if (!network.holder) {
++        // bindInterface checks this again after provisioning. If BSD
++        // still exposes the previous endpoint, avoid building two pools
++        // and three queues that cannot be registered. Never force detach.
++        if (bsdInterface()) {
++            IOLog("YudiWifi: join stage=previous-bsd\n");
++            return kIOReturnNotReady;
++        }
+         yw_transfer r{};
+         IOReturn rc = provision(r);
+         if (rc) return rc;
+     }
+     if (network.holder != this || !submit || disabled || !bsdInterface() || !stackEnabled())
+         return kIOReturnNotReady;
+@@ -51,6 +58,8 @@
+     if (!status) {
+         path = Path::online;
+         missed = 0;
++        session->rxStatus = kIOReturnSuccess;
++        session->rxStep = 0;
+     } else {
+         retirePort();
+     }
+@@ -119,7 +128,9 @@
+     IOReturn rc = kIOReturnSuccess;
+     while (delivered < 8) {
+         claim.op = yw_io::pump;
++        session->rxStep = 1; // station, attachment or link check
+         rc = doTransfer(claim);
++        session->rxStatus = rc;
+         if (rc) break;
+         ++delivered;
+     }
+@@ -134,7 +145,23 @@
+ void YudiStationProbe::retirePort()
+ {
+     if (path == Path::retiring || path == Path::idle) return;
++    // A local failure can precede WCL's LEAVE. Save the acknowledged
++    // choice before withdrawing the link. REC validates this ticket against
++    // its own station generation and the sole owned, temporary profile.
++    const bool local = path == Path::online && !departure.abi && choice.serial &&
++        session->accepting && !isInactive() && matched &&
++        choice.boot == session->identity.generation.boot;
++    if (local) {
++        departure = {choice, session->identity, YW_DEPART_ABI, YW_PENDING};
++        departureUntil = mach_continuous_time() + 3 * leaseTicks;
++        IOLog("YudiWifi: port retired rx_step=%u rc=%#x missed=%u disabled=%u token=%u link=%u expired=%u\n",
++              session->rxStep, (unsigned)session->rxStatus, missed, (unsigned)disabled,
++              (unsigned)(netService && netToken && netToken == claim.lease),
++              (unsigned)observedLink, (unsigned)(mach_continuous_time() >= until));
++    }
+     path = Path::retiring;
++    session->bssMHz = 0;
++    __builtin_memset(&session->currentBss, 0, sizeof session->currentBss);
+     closeAttempts = 0;
+     disabled = true;
+     if (wakeTimer) wakeTimer->cancelTimeout();
+@@ -155,6 +182,9 @@
+     claim = {};
+     choice = {};
+     attemptRelease();
++    // A deferred close polls in attemptRelease(). Start the same bounded
++    // ticket here even if the family needs more time to drain its queues.
++    if (local) pollDeparture();
+ }
+ 
+ void YudiStationProbe::attemptRelease()
+--- a/skywalk-family.h
++++ b/skywalk-family.h
+@@ -21,6 +21,7 @@
+ class IOSkywalkPacket {
+ public:
++    IOReturn prepare(IOSkywalkPacketQueue *, unsigned long long, unsigned);
+     unsigned getPacketBufferCount() const;
+     unsigned getBufferSize() const;
+     unsigned getDataLength() const;
+     unsigned short getDataOffset() const;
+--- a/skywalk-port.inc
++++ b/skywalk-port.inc
+@@ -91,8 +91,9 @@
+         auto *base = p->getDataVirtualAddress();
+         if (!base || length < 14 || length > YW_FRAME_BYTES ||
+             capacity < length || offset > capacity-length) break;
++        __builtin_memcpy(s->session->netFrame, base+offset, length);
+         yw_transfer tx{yw_io::transmit,nullptr,s,s->session->identity.generation,s->attachment,
+-                       base+offset,length,s->netToken};
++                       s->session->netFrame,length,s->netToken};
+         if (s->doTransfer(tx)) break;
+         // Consumed even if the completion FIFO is busy. Retry only that
+         // completion, never retransmit or free a stack-owned TX packet.
+@@ -105,20 +106,43 @@
+ 
+ IOReturn YudiStationProbe::pump()
+ {
++    session->rxStep = 2; // receive pool / outstanding TX completion
+     if (!rxPool || pumping) return kIOReturnBusy;
+     pumping = true;
+     IOReturn rc = kIOReturnBusy;
+     IOSkywalkPacket *p = nullptr;
+-    if (completeTx()) rc = rxPool->allocatePacket(&p, 1); // kern_pbufpool_alloc_nosleep
++    if (completeTx()) {
++        session->rxStep = 3;
++        rc = rxPool->allocatePacket(&p, 1); // kern_pbufpool_alloc_nosleep
++    }
+     if (!rc) {
+         rc = kIOReturnError;
+-        if (p && p->getPacketBufferPool() == rxPool && p->getPacketBufferCount() == 1 &&
+-            p->getBufferSize() >= YW_FRAME_BYTES && p->getDataVirtualAddress()) {
++        if (!p || p->getPacketBufferPool() != rxPool) session->rxStep = 4;
++        // The pool gives us a handle without a submission queue. Bind
++        // its buflets with no source callback. Passing the destination
++        // here would call its default packetCompletion on return.
++        else if (const IOReturn prepared = p->prepare(nullptr, 0, 0)) {
++            session->rxStep = 13;
++            rc = prepared;
++        }
++        else if (p->getPacketBufferCount() != 1) session->rxStep = 5;
++        else if (p->getBufferSize() < YW_FRAME_BYTES) session->rxStep = 6;
++        else if (!p->getDataVirtualAddress()) session->rxStep = 7;
++        else {
++            session->rxStep = 8;
+             yw_transfer rx{yw_io::receive,nullptr,this,session->identity.generation,attachment,
+-                           p->getDataVirtualAddress(),YW_FRAME_BYTES,netToken};
++                           session->netFrame,YW_FRAME_BYTES,netToken};
+             rc = doTransfer(rx);
+-            if (!rc) rc = p->setDataOffsetAndLength(0, rx.count);
+-            if (!rc) rc = rxComplete->enqueuePackets(&p, 1, 0);
++            if (!rc) {
++                session->rxStep = 11;
++                // doTransfer validated the count and destination in guest memory.
++                __builtin_memcpy(p->getDataVirtualAddress(), session->netFrame, rx.count);
++                rc = p->setDataOffsetAndLength(0, rx.count);
++            }
++            if (!rc) {
++                session->rxStep = 12;
++                rc = rxComplete->enqueuePackets(&p, 1, 0);
++            }
+         }
+         // Only a successful enqueue transfers ownership to the stack.
+         if (p && rc) rxPool->deallocatePacket(p);
+--- a/wifi-interface.inc
++++ b/wifi-interface.inc
+@@ -237,7 +237,13 @@
+     }
+     if (r.op != yw_io::receive || r.count < YW_FRAME_BYTES) return kIOReturnBadArgument;
+ #ifdef YUDI_WIFI_HANDOFF
++#ifdef YUDI_WIFI_SKYWALK
++    session->rxStep = 9;
++#endif
+     status = yw_wifi_route(netService, yw_route::receive, netToken, r.bytes, &r.count);
++#ifdef YUDI_WIFI_SKYWALK
++    if (!status) session->rxStep = 10; // frame validation
++#endif
+     if (status != kIOReturnSuccess) return status;
+     long n = r.count;
+ #else
+--- a/controller-abi.py
++++ b/controller-abi.py
+@@ -67,7 +67,9 @@
+     handled = {484: 'getCHANNEL', 524: 'getHW_ADDR', 609: 'setWCL_SCAN_ABORT', 614: 'setWCL_SCAN_REQ',
+                615: 'setWCL_ASSOCIATE'}
+     if skywalk:
+-        handled.update({488:'getOP_MODE', 490:'getSUPPORTED_CHANNELS', 603:'setWCL_LEAVE_NETWORK', 612:'setWCL_JOIN_ABORT'})
++        handled.update({488:'getOP_MODE', 490:'getSUPPORTED_CHANNELS', 537:'getWCL_BSS_INFO',
++                        544:'getWCL_EXTENDED_BSS_INFO', 603:'setWCL_LEAVE_NETWORK',
++                        612:'setWCL_JOIN_ABORT', 646:'setWCL_UPDATE_FAST_LANE'})
+     declined = [] if skywalk else ['IOReturn setMacAddress(mloAddrArray&) override { return kIOReturnUnsupported; }']
+     require(names([protocol[366]]) == [
+         'IO80211InfraInterface::postMessage(unsigned int, void*, unsigned long, bool)'],
+@@ -102,7 +104,7 @@
+             require(handled[i] == name, f'unreviewed station operation {i}')
+         else:
+             declined.append(f'IOReturn {name}({kind}*) override {{ return kIOReturnUnsupported; }}')
+-    require(len(declined) == (191 if skywalk else 196), 'unreviewed station coverage')
++    require(len(declined) == (188 if skywalk else 196), 'unreviewed station coverage')
+     (out/'station-decline.inc').write_text('\n'.join(declined)+'\n')
+     (out/'station-abi.inc').write_text('\n'.join(declarations)+'\n')
+     (out/'station-types.inc').write_text(''.join(f'struct {t};\n' for t in sorted(types)))
+@@ -410,3 +412,3 @@
+     return dict(**info, stage=stage,
+-                station_handlers=(10 if skywalk else 5), station_unimplemented=(191 if skywalk else 196),
++                station_handlers=(13 if skywalk else 5), station_unimplemented=(188 if skywalk else 196),
+                 objects={Path(o).name: digest(Path(o)) for o in json.loads(objects.read_text())})

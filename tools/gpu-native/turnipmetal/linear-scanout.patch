@@ -1,0 +1,26 @@
+Subject: [PATCH] TurnipMetal: use linear BGRA for XnuDisplay IOSurfaces
+
+Apply after a730.patch, local-compiler.patch and a730-packets.patch on
+9800a18bd7751120d14d04333ea1735c7b4d87b3. Unlike the Qualcomm display
+controller, XnuDisplay's shared scanout reads the plane as plain rows.
+Keep UBWC selection for unrelated formats and device-private textures.
+
+diff --git a/driver/Texture.mm b/driver/Texture.mm
+--- a/driver/Texture.mm
++++ b/driver/Texture.mm
+@@ -78,4 +78,8 @@
+ 
+ SurfacePixels pixelsOf(IOSurfaceRef surface, NSUInteger plane) {
++    // XnuDisplay maps the BGRA plane directly. Both producers and consumers
++    // must use its original offset and row stride, with no UBWC metadata.
++    const bool linearBGRA = IOSurfaceGetPixelFormat(surface) == '&BGA' && IOSurfaceGetPlaneCount(surface) == 1 &&
++                            IOSurfaceGetBytesPerElementOfPlane(surface, plane) == 4;
+     return surfacePixels({
+         .offset = IOSurfaceGetOffsetOfPlane(surface, plane),
+@@ -85,5 +89,5 @@
+         .bytesPerElement = uint32_t(IOSurfaceGetBytesPerElementOfPlane(surface, plane)),
+         .elementPixels = uint32_t(IOSurfaceGetElementWidthOfPlane(surface, plane) * IOSurfaceGetElementHeightOfPlane(surface, plane)),
+-        .compressionType = IOSurfaceGetPlaneCount(surface) ? IOSurfaceGetCompressionTypeOfPlane(surface, plane) : 0,
++        .compressionType = !linearBGRA && IOSurfaceGetPlaneCount(surface) ? IOSurfaceGetCompressionTypeOfPlane(surface, plane) : 0,
+         .planes = uint32_t(IOSurfaceGetPlaneCount(surface)),
+         .surfaceBytes = IOSurfaceGetAllocSize(surface),

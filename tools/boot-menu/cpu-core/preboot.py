@@ -112,5 +112,4 @@ def build(output):
 
 
 if __name__=='__main__':
-    os.umask(0o077)
-    build(Path(sys.argv[1]).resolve())
+    raise SystemExit('Build only via wifi/native/pair.py --nfs --gpu TURNIPMETAL')

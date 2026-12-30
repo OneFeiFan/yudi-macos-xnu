@@ -1,121 +1,42 @@
-name: Build public components
-
-on:
-  workflow_call:
-  pull_request:
-  push:
-    paths:
-      - '.github/**'
-      - 'source/**'
-      - 'docs/**'
-      - 'LICENSE'
-      - 'README.md'
-      - 'CONTRIBUTING.md'
-      - '.gitignore'
-      - '.gitattributes'
-      - 'tools/**'
-      - 'tests/**'
-      - 'magisk/**'
-      - 'manifests/**'
-      - 'vendor/**'
-  workflow_dispatch:
-
+name: Native REC payload checks
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
-
 jobs:
-  # Manual upstream compatibility replay stays independent of the install kit.
-  audio-source:
-    if: github.event_name == 'workflow_dispatch'
+  native:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
         with:
-          repository: AFK-surf/xnulinux
-          ref: e1aacf6ce3018139ac3457b0e540056818fd3af1
-          path: out/upstream/xnu-sound
-          sparse-checkout: tools/hosted/xnu-sound
-          persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y libdrm-dev
-      - run: python3 -B tests/test_fox_audio_source.py out/upstream/xnu-sound
-      - run: python3 -IB tests/test_fox_audio_arc.py -v
-      - run: python3 -B tests/test_fox_audio_flow.py out/upstream/xnu-sound/tools/hosted/xnu-sound
-  first-use-mac:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Compile first-use dialogs without opening an interactive window
+          go-version: '1.25.0'
+          cache: false
+      - name: Validate export and native-only assembly
         run: |
-          /usr/bin/osacompile -o "$RUNNER_TEMP/FirstUse.scpt" tools/boot-menu/locale/FirstUse.applescript
-          /bin/sh -n tools/boot-menu/locale/Start.command
-          /bin/sh -n tools/boot-menu/locale/user-language.sh
-  components:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: Check source inputs and create an archive from this commit
-        run: |
-          python3 -B tools/export-source.py "$RUNNER_TEMP/yudi-source"
-          cd "$RUNNER_TEMP/yudi-source"
-          sha256sum -c SHA256SUMS
-          mkdir "$RUNNER_TEMP/yudi-check"
-          tar -xzf yudi-source.tar.gz -C "$RUNNER_TEMP/yudi-check"
-      - name: Install cross compiler
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y python3-yaml gcc-aarch64-linux-gnu libc6-dev-arm64-cross clang libobjc-13-dev liblz4-1 libvulkan-dev libdrm-dev libegl-dev libgl-dev libslirp-dev libssl-dev perl
-      - name: Cross-compile the optional recovery display from the export
-        working-directory: ${{ runner.temp }}/yudi-check
-        run: |
-          bash tools/boot-native/build.sh "$RUNNER_TEMP/yudi-native-display"
-          YUDI_REC_KEYBOARD=1 YUDI_REC_PEN=1 bash tools/boot-native/build.sh "$RUNNER_TEMP/yudi-native-inputs"
-          YUDI_REC_ACCESSIBILITY=1 YUDI_REC_KEYBOARD=1 YUDI_REC_PEN=1 bash tools/boot-native/build.sh "$RUNNER_TEMP/yudi-native-shortcut"
-          grep -aqF YUDI_REC_ACCESSIBILITY=1 "$RUNNER_TEMP/yudi-native-shortcut/yudi-native-display"
-          if grep -aqF YUDI_REC_ACCESSIBILITY=1 "$RUNNER_TEMP/yudi-native-inputs/yudi-native-display"; then exit 1; fi
-          YUDI_REC_AUDIO=1 YUDI_REC_KEYBOARD=1 YUDI_REC_PEN=1 bash tools/boot-native/build.sh "$RUNNER_TEMP/yudi-native-usb-audio"
-      - name: Pack the offline first-use helper from the export
-        working-directory: ${{ runner.temp }}/yudi-check
-        run: |
-          python3 -IB tools/boot-menu/locale/pack.py "$RUNNER_TEMP/Yudi-Start.zip"
-          cd "$RUNNER_TEMP"
-          sha256sum Yudi-Start.zip > Yudi-Start.sha256
-      - name: Validate the module from the exported source
-        working-directory: ${{ runner.temp }}/yudi-check
-        run: python3 -B tools/build.py verify
-      - name: Test packaging, guest cache and base disk assembly
-        working-directory: ${{ runner.temp }}/yudi-check
-        run: python3 -B -m unittest discover -s tests -v
-      - name: Check the shared command encoding and bounded scanout retry
-        working-directory: ${{ runner.temp }}/yudi-check
-        run: bash tools/gpu-b13/check.sh
-      - name: Check B13, OpenGL and network models without a tablet
-        working-directory: ${{ runner.temp }}/yudi-check
-        run: bash tools/check-reproduction.sh
-      - name: Build redistributable components from the exported source
-        working-directory: ${{ runner.temp }}/yudi-check
-        run: python3 -B tools/build.py components --output "$GITHUB_WORKSPACE/out"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: yudi-first-use
-          path: |
-            ${{ runner.temp }}/Yudi-Start.zip
-            ${{ runner.temp }}/Yudi-Start.sha256
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: yudi-source
-          path: ${{ runner.temp }}/yudi-source
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: yudi-open-components
-          path: |
-            out/yudi-macos-magisk.zip
-            out/anland-daemon-linux-arm64.tar.gz
-          if-no-files-found: error
+          python3 -IB tools/export-source.py "$RUNNER_TEMP/source"
+          bash -n tools/gpu-native/build/payload.sh
+          python3 -IB tests/test_rec_native_receipt.py
+          python3 -IB tests/test_gpu_native_kit.py
+          python3 -IB tests/test_gpu_native_launch.py
+          python3 -IB tests/test_gpu_native_air.py
+          python3 -IB tests/test_gpu_native_packets.py
+          python3 -IB tests/test_gpu_migration.py
+          python3 -IB tests/test_gpu_console.py
+          python3 -IB tests/test_gpu_rec_console.py
+          python3 -IB -m unittest discover -s tests -p test_gpu_first_frame.py
+          python3 -IB -m unittest discover -s tests -p test_gpu_delivery.py
+          cc -O2 -Wall -Wextra -Werror -ffunction-sections -Wl,--gc-sections tools/gpu-native/tests/channel.c -o "$RUNNER_TEMP/channel"
+          "$RUNNER_TEMP/channel"
+          for script in tools/gpu-native/launch/*.sh tools/gpu-native/launch/start.sh.in; do sh -n "$script"; done
+          bash -n tools/gpu-native/build/metal-local.sh
+          bash -n tools/gpu-native/build/metal.sh
+          bash -n tools/gpu-native/build/diagnostics.sh
+          bash -n tools/guest-tests/accept/build-player.sh
+          sh -n tools/guest-tests/accept/session.sh
+          python3 -IB tests/test_guest_accept_stage.py
+          python3 -IB tests/test_rec_host_capture.py
+          sh -n tools/guest-tests/accept/watch-rec.sh
+          cd tools/boot-menu/rec-tools/host
+          go test -run '^TestDerive' .

@@ -1,0 +1,20 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: MIT
+# Root is the build host, read-only over 9p, with a RAM overlay on top.
+/bin/busybox mkdir -p /usr/bin; /bin/busybox --install -s /bin
+mount -t proc p /proc; mount -t devtmpfs d /dev
+for m in netfs 9pnet 9pnet_virtio 9p overlay; do insmod /mods/$m.ko; done
+mount -t 9p -o trans=virtio,version=9p2000.L,msize=262144,ro,cache=loose host /host || exec poweroff -f
+mount -t tmpfs -o size=1g t /rw; mkdir /rw/u /rw/w
+mount -t overlay -o lowerdir=/host,upperdir=/rw/u,workdir=/rw/w o /new
+mkdir -p /new/mods; cp /mods/*.ko /new/mods/
+exec switch_root /new /usr/bin/busybox sh -c '
+b=/usr/bin/busybox; export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TMPDIR=/tmp
+for d in proc sys dev; do $b mkdir -p /$d; done
+$b mount -t proc p /proc; $b mount -t sysfs s /sys; $b mount -t devtmpfs d /dev
+$b mount -t tmpfs t /tmp; $b mount -t tmpfs t /run
+for m in libarc4 cfg80211 mac80211 ccm cmac veth llc stp bridge; do $b insmod /mods/$m.ko; done
+$b insmod /mods/mac80211_hwsim.ko radios=2
+arg() { for a in $($b cat /proc/cmdline); do case $a in "$1"=*) echo "${a#*=}";; esac; done; }
+python3 -IB "$(arg yudi.test)" "$(arg yudi.build)" $(arg yudi.only) 2>&1
+echo "VM_EXIT $?"; $b poweroff -f'

@@ -1,0 +1,22 @@
+Subject: [PATCH] TurnipMetal: use the A730 timestamp sequence
+
+Apply after a730.patch and local-compiler.patch on 9800a18bd7751120d14d04333ea1735c7b4d87b3.
+Mesa 410402205e4a54f6b596f30afbfa48903b2a574b, tu_query_pool.cc
+emit_counter_barrier<A7XX> waits for idle before reading the counter.
+The extra Gen8 opcode 0x59 caused a command processor fault on A730.
+
+diff --git a/backend/record.cc b/backend/record.cc
+--- a/backend/record.cc
++++ b/backend/record.cc
+@@ -130,9 +130,6 @@
+     tu_cmd_buffer *cmd = tu_cmd_buffer_from_handle(commands);
+     tu_cs *cs = cmd->state.pass ? &cmd->draw_cs : &cmd->cs;
+-    if (afterWork) {
+-        tu_cs_emit_wfi(cs);
+-        tu_cs_emit_pkt7(cs, CP_BARRIER, 1);
+-        tu_cs_emit(cs, 1);
+-    }
++    // Same as Mesa's emit_counter_barrier<A7XX>. The additional packet starts on Gen8.
++    if (afterWork) tu_cs_emit_wfi(cs);
+     cs->reg_to_mem(to, CP_ALWAYS_ON_COUNTER(A7XX));
+ }

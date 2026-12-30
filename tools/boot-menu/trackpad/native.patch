@@ -1,0 +1,144 @@
+--- a/tools/boot-native/native.c
++++ b/tools/boot-native/native.c
+@@ -45,6 +45,18 @@
+ #error YUDI_REC_PEN must be 0 or 1
+ #endif
+ 
++#if YUDI_REC_POINTER == 1
++#if YUDI_REC_KEYBOARD != 1
++#error YUDI_REC_POINTER needs the keyboard reader
++#endif
++#include "trackpad.h"
++enum { POINTER_FDS = YT_POLL_COUNT };
++#elif YUDI_REC_POINTER == 0
++enum { POINTER_FDS = 0 };
++#else
++#error YUDI_REC_POINTER must be 0 or 1
++#endif
++
+ #ifndef YUDI_REC_AUDIO
+ #define YUDI_REC_AUDIO 0
+ #endif
+@@ -350,7 +362,10 @@
+ #if YUDI_REC_PEN
+     struct yp_reader pens={0};
+ #endif
+-    struct pollfd pf[3+1+MAX_KEYS+ACCESSORY_FDS+PEN_FDS];
++#if YUDI_REC_POINTER
++    struct yt_reader mice={0};
++#endif
++    struct pollfd pf[3+1+MAX_KEYS+ACCESSORY_FDS+PEN_FDS+POINTER_FDS];
+     for (unsigned i=0;i<COUNT(pf);++i) pf[i]=(struct pollfd){-1,POLLIN,0};
+     int lfd=-1, control=-1, fence=-1;
+     int n=open_input(&input,pf+3,touch);
+@@ -364,7 +379,13 @@
+         pf[1].fd=fence<0 ? cl.fd[FENCE] : fence;
+         pf[2].fd=cl.fd[DATA];
+         // Keep evdev live during guest boot, idle, and render-fence waits.
+-        int ready=poll(pf,3+n+ACCESSORY_FDS+PEN_FDS,250);
++#if YUDI_REC_POINTER
++        struct pollfd *const mouse=pf+3+n+ACCESSORY_FDS+PEN_FDS;
++        const int wait=mice.dir ? yt_wait(&mice) : 250;
++#else
++        const int wait=250;
++#endif
++        int ready=poll(pf,3+n+ACCESSORY_FDS+PEN_FDS+POINTER_FDS,wait);
+         if (stopping) break;
+         if (ready<0 && errno==EINTR) continue;
+         if (ready<0) goto out;
+@@ -374,6 +395,13 @@
+             goto out;
+         }
+ #endif
++#if YUDI_REC_POINTER
++        // Inertia continues without any new event.
++        if (mice.dir && yt_tick(&mice.pad,cl.fd[DATA],yt_now())) {
++            close_fd(&cl.fd[DATA]);
++            goto out;
++        }
++#endif
+         if (!ready) continue;
+         if (pf[0].revents) {
+             if (control>=0) {puts("YUDI_NATIVE_BRIDGE_CLOSED");goto out;}
+@@ -386,6 +414,9 @@
+ #if YUDI_REC_KEYBOARD
+             if (yk_start(&hub,pf+3+n,cl.fd[DATA],"/dev/input")) goto out;
+ #endif
++#if YUDI_REC_POINTER
++            if (yt_start(&mice,mouse,"/dev/input",WIDTH,HEIGHT)) goto out;
++#endif
+ #if YUDI_REC_PEN
+             bool shared_watch=false;
+ #if YUDI_REC_KEYBOARD
+@@ -429,6 +460,15 @@
+                 goto out;
+             }
+         }
++#if YUDI_REC_POINTER
++        // The finger on the screen and the trackpad move one pointer.
++        if (input.down) {
++            mice.at.x=normalize(input.y)*(WIDTH-1);
++            mice.at.y=(1-normalize(input.x))*(HEIGHT-1);
++        }
++        const bool arrived=(pf[3+n+YK_WATCH].revents&(POLLIN|POLLHUP))!=0;
++        const bool typed=(pf[3+n+YK_DEVICE].revents&POLLIN)!=0;
++#endif
+ #if YUDI_REC_PEN
+         bool changed=false;
+ #if YUDI_REC_KEYBOARD
+@@ -445,6 +485,24 @@
+             close_fd(&cl.fd[DATA]);
+             goto out;
+         }
++#if YUDI_REC_POINTER
++        if (typed && hub.keys.regular) yt_typing(&mice);
++        if (mice.dir && yt_dispatch(&mice,mouse,cl.fd[DATA],arrived)) {
++            close_fd(&cl.fd[DATA]);
++            goto out;
++        }
++        if (mice.pad.swipe) {
++            const unsigned key=(unsigned)mice.pad.swipe;
++            mice.pad.swipe=0;
++            // Never mix with keys that are really held down.
++            if (!hub.keys.held && !hub.keys.count &&
++                (yk_emit(&hub.keys,cl.fd[DATA],KEY_LEFTCTRL,true) || yk_emit(&hub.keys,cl.fd[DATA],key,true) ||
++                 yk_emit(&hub.keys,cl.fd[DATA],key,false) || yk_emit(&hub.keys,cl.fd[DATA],KEY_LEFTCTRL,false))) {
++                close_fd(&cl.fd[DATA]);
++                goto out;
++            }
++        }
++#endif
+ #if YUDI_REC_ACCESSIBILITY
+         bool busy=input.request || input.down || input.downkey || input.drop ||
+                   pf[3].revents || pf[3+n+YK_DEVICE].revents || pf[3+n+YK_WATCH].revents;
+@@ -459,6 +517,10 @@
+ #endif
+     }
+ out:
++#if YUDI_REC_POINTER
++    for (int i=0; mice.dir && i<YT_POLL_COUNT; ++i)
++        if (yt_close(&mice,pf+3+n+ACCESSORY_FDS+PEN_FDS,i,cl.fd[DATA])) close_fd(&cl.fd[DATA]);
++#endif
+ #if YUDI_REC_PEN
+     if (pens.dir && yp_stop(&pens,pf+3+n+ACCESSORY_FDS,cl.fd[DATA])) close_fd(&cl.fd[DATA]);
+ #endif
+--- a/tools/boot-native/build.sh
++++ b/tools/boot-native/build.sh
+@@ -5,7 +5,7 @@
+ out=${1:?usage: bash tools/boot-native/build.sh NEW_DIR}
+ common=$here/../../vendor/anland/common
+ flags=()
+-for name in YUDI_REC_KEYBOARD YUDI_REC_PEN YUDI_REC_AUDIO YUDI_REC_ACCESSIBILITY; do
++for name in YUDI_REC_KEYBOARD YUDI_REC_PEN YUDI_REC_AUDIO YUDI_REC_ACCESSIBILITY YUDI_REC_POINTER; do
+     case "${!name-0}" in
+         0) ;;
+         1) flags+=("-D$name=1") ;;
+@@ -17,7 +17,7 @@
+ bin=$out/yudi-native-display
+ nice -n 15 aarch64-linux-gnu-gcc "${flags[@]}" -std=gnu11 -O2 -Wall -Wextra -Werror -fstack-protector-strong \
+     -static -Wl,-z,noexecstack -I"$common" -I/usr/include/libdrm \
+-    "$here/native.c" "$common/socket_utils.c" -o "$bin"
++    "$here/native.c" "$common/socket_utils.c" -lm -o "$bin"
+ aarch64-linux-gnu-strip "$bin"
+ aarch64-linux-gnu-readelf -h "$bin" | grep -q 'Machine:.*AArch64'
+ if aarch64-linux-gnu-readelf -l "$bin" | grep -q INTERP; then exit 1; fi
