@@ -1,0 +1,65 @@
+From: xnulinux
+Subject: [PATCH] linux64: NECP matches a signing identifier in a policy that names no application
+
+macOS 27.2's nesessionmanager installs local-network policies that carry a signing identifier and no
+application UUID; one of them names the placeholder of the default rule for non-system applications.
+xnu-12377 compares the signing identifier only after the application matched, so such a policy has no
+condition: the default rule's policy matches every flow, skips the platform-binary exemption, and
+system daemons are dropped on local networks and prompt for access. Darwin 27.2 compares the signing
+identifier whether or not the policy names an application; so does this.
+
+---
+--- a/bsd/net/necp.c
++++ b/bsd/net/necp.c
+@@ -9203,30 +9203,30 @@
+ 				return FALSE;
+ 			}
+ 		}
++	}
+ 
+-		// Check signing identifier only after APP ID matched
+-		if (kernel_policy->condition_negated_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER ||
+-		    kernel_policy->condition_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER) {
+-			u_int8_t matched = necp_boolean_state_false;
+-			const char *signing_id __null_terminated = cs_identity_get(proc ? proc : current_proc());
+-			NECP_DATA_TRACE_LOG_CONDITION_SOCKET_STR(debug, socket, "SOCKET", kernel_policy->condition_negated_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER,
+-			    "NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER",
+-			    kernel_policy->cond_signing_identifier ? kernel_policy->cond_signing_identifier : "<n/a>",
+-			    signing_id ? signing_id : "<n/a>");
+-			if (signing_id != NULL) {
+-				if (strcmp(signing_id, kernel_policy->cond_signing_identifier) == 0) {
+-					matched = necp_boolean_state_true;
+-				}
++	// a policy may name a signing identifier and no application
++	if (kernel_policy->condition_negated_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER ||
++	    kernel_policy->condition_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER) {
++		u_int8_t matched = necp_boolean_state_false;
++		const char *signing_id __null_terminated = cs_identity_get(proc ? proc : current_proc());
++		NECP_DATA_TRACE_LOG_CONDITION_SOCKET_STR(debug, socket, "SOCKET", kernel_policy->condition_negated_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER,
++		    "NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER",
++		    kernel_policy->cond_signing_identifier ? kernel_policy->cond_signing_identifier : "<n/a>",
++		    signing_id ? signing_id : "<n/a>");
++		if (signing_id != NULL) {
++			if (strcmp(signing_id, kernel_policy->cond_signing_identifier) == 0) {
++				matched = necp_boolean_state_true;
+ 			}
++		}
+ 
+-			if (kernel_policy->condition_negated_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER) {
+-				if (matched == necp_boolean_state_true) {
+-					return FALSE;
+-				}
+-			} else {
+-				if (matched != necp_boolean_state_true) {
+-					return FALSE;
+-				}
++		if (kernel_policy->condition_negated_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER) {
++			if (matched == necp_boolean_state_true) {
++				return FALSE;
++			}
++		} else {
++			if (matched != necp_boolean_state_true) {
++				return FALSE;
+ 			}
+ 		}
+ 	}

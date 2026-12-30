@@ -1,5 +1,14 @@
 # yudi 上游移植清单
 
+## 2026-12-30 XNULinux 主分支复核
+
+将 `1b3b8f8` 至 `e1aacf6` 的 13 个提交与当前 yudi 源码核对。采用 `e5dd545` 的 [NECP 策略匹配修复](../source/xnulinux/xnu-patches/0033-linux64-necp-signing-identifier-without-an-application.patch)。策略只提供签名标识时也核对该标识，应用 UUID 与签名标识同时存在时仍逐项匹配。用固定 XNU 源码验证了补丁重放和 13 组匹配条件。本次校验范围是源码，设备和配套 KC 沿用实装版本。[上游提交](https://github.com/AFK-surf/xnulinux/commit/e5dd545f0ff7456d614d237709841d855dbf0a63)
+
+- `88decfe` 的断言构建选项已在仓内。
+- `d307e0f`、`ec49a11` 面向其他 FKI 页表布局。yudi 实装配置为 39 位、三级页表。
+- `1a2a246` 处理 Aff2 编号冲突，当前八核的低 16 位已经各不相同。`e1aacf6` 处理在 EL0 运行的内核，当前托管内核运行在 EL1。
+- `41e8e90` 涉及上游 free-kc 和 Venus 的编译入口。`4c58c38`、`4dd4027` 涉及不同的访客配套和受保护媒体。`3d2b818`、`ed27e1a`、`3230df3`、`dd27824` 依赖上游显示、音频或 USB 接口，yudi 现有运行链保持当前配套。
+
 ## 2026-12-27 FKI 访客分段内存
 
 [本轮实现与限制](FKI-EXTENTS.md)移植了[一加平板项目的 XNU 空洞排除补丁](https://github.com/yzddmr6/onepluspad-2pro-macos/blob/8ba1bacd308cd8c9f370867ffa0f331450a854c4/kernel/patches/xnu-12377.121.6/local/feat-macos-memory-window-kernel-policy-and-GPU-stack-work-fo.patch)，保留原补丁的作者、APSL 和 UniXNU 来源。yudi 的物理页由 Linux 分配，移植时增加配套加载器校验、显式空洞列表及 DMA 导入检查，去掉裸机物理内存探测。

@@ -212,6 +212,7 @@
       "source/xnulinux/xnu-patches/0029-linux64-vfork-as-fork.patch",
       "source/xnulinux/xnu-patches/0030-linux64-native-cryptex-lookup.patch",
       "source/xnulinux/xnu-patches/0031-linux64-decline-shutdown-stackshots.patch",
+      "source/xnulinux/xnu-patches/0033-linux64-necp-signing-identifier-without-an-application.patch",
       "source/xnulinux/xnu-patches/include/linux64.h",
       "source/xnulinux/xnu-patches/include/linux64_abi.h",
       "source/xnulinux/xnu-patches/kc-keep-extra.txt",
