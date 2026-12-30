@@ -12,7 +12,8 @@ case "$#:${1:-}" in
 esac
 p=$root/proc
 s=$root/sys
-r=$root/data/adb/yudi-macos
+r=$root/data/adb/yudi-native
+old=$root/data/adb/yudi-macos
 rec=$r/.recovery-result
 num() { case "$1" in ''|0*|*[!0-9]*) return 1 ;; esac; }
 get() { cat "$1" 2>/dev/null || printf 'NA'; }
@@ -41,7 +42,7 @@ b=$root$disk.yudi/visible-ab/$tag
 [ "$(get "$b.boot-id")" = "$boot" ] || fail session
 read -r now rest <"$p/uptime"
 echo "REC_EXIT_V1 session=$session launcher=$sha step=$4 status=$5 reason=$6 uptime=$now"
-for m in xnu yudi_scanout yudi_dma16; do
+for m in xnu yudi_gpu yudi_scanout yudi_dma16; do
     d=$s/module/$m
     if [ -d "$d" ]; then
         echo "MODULE $m $(get "$d/initstate") $(get "$d/refcnt")"
@@ -54,8 +55,14 @@ if [ -d "$x" ]; then
     echo "LOAN $(get "$x/fki_loan_status")"
 fi
 fw=$(get "$s/module/firmware_class/parameters/path")
-case "$fw" in NA) fail firmware ;; /data/adb/yudi-macos/releases/*/firmware) echo FIRMWARE selected ;; *) echo FIRMWARE detached ;; esac
-for path in "$root/tmp/yudi-recovery-live" "$r/.upgrade-pending" "$r/.fox-next" "$s/kernel/tracing/instances/$tag"; do
+case "$fw" in
+    NA) fail firmware ;;
+    "/data/adb/yudi-native/releases/$kit/firmware") echo FIRMWARE selected ;;
+    /data/adb/yudi-native/*|/data/adb/yudi-macos/*) echo FIRMWARE residual ;;
+    *) echo FIRMWARE detached ;;
+esac
+for path in "$root/tmp/yudi-recovery-live" "$r/.upgrade-pending" "$r/.fox-next" \
+            "$old/.upgrade-pending" "$old/.fox-next" "$s/kernel/tracing/instances/$tag"; do
     if [ -e "$path" ] || [ -L "$path" ]; then echo "BUSY ${path##*/}"; fi
 done
 if [ -d "$p/$owner" ]; then echo 'BUSY owner'; fi

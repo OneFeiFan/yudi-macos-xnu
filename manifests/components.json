@@ -1,0 +1,405 @@
+{
+  "schema": 1,
+  "components": {
+    "management": {
+      "state": "active",
+      "label": "开发与交付检查",
+      "required": [
+        "tools/verify.py",
+        "tests/test_verify.py",
+        "manifests/components.json",
+        "docs/CURRENT.md",
+        "tools/export-source.py",
+        ".github/workflows/ci.yml",
+        "tests/test_rec_native_receipt.py"
+      ],
+      "watch": [
+        "manifests/source-inputs.json"
+      ],
+      "checks": [
+        "management"
+      ]
+    },
+    "fki": {
+      "state": "active",
+      "label": "固定的 FKI 内核与宿主模块接口",
+      "required": [
+        "tools/boot-menu/memory/fit/host.py"
+      ],
+      "watch": [
+        "source/xnulinux/fki-*",
+        "tools/boot-menu/memory/fit/*",
+        ".github/abi/*"
+      ]
+    },
+    "recovery": {
+      "state": "active",
+      "label": "OrangeFox 镜像构建和原菜单配套",
+      "required": [
+        "tools/boot-menu/build-recovery.sh",
+        "tools/boot-menu/recovery-kit.py",
+        "tools/reproduce/fox/build.sh",
+        "tools/reproduce/fox/recipe.sha256",
+        "tools/boot-menu/fox16.refs"
+      ],
+      "watch": [
+        "tools/reproduce/fox/*",
+        "tools/boot-menu/wifi/approve/*",
+        "tools/boot-menu/fox16.refs",
+        "tools/boot-menu/prepare.py",
+        "tools/boot-menu/fox-inputs.py",
+        "tools/boot-menu/check-ramdisk.py",
+        "tools/boot-menu/rec-radio.py",
+        "tools/boot-menu/rec-wlan.py"
+      ]
+    },
+    "anland": {
+      "state": "dependency",
+      "label": "Anland 共用协议和显示桥生产端",
+      "required": [
+        "vendor/anland/common/socket_utils.h",
+        "source/graphics/display-bridge/mac-anland-fixed-shared.c"
+      ],
+      "watch": [
+        "vendor/anland/common/*",
+        "source/graphics/display-bridge/*"
+      ],
+      "until": "显示、输入、音频均不再引用协议，显示桥已改用经验证的生产端。"
+    },
+    "gpu": {
+      "state": "active",
+      "label": "YudiGpu、TurnipMetal 与原生显示",
+      "needs": [
+        "fki",
+        "anland"
+      ],
+      "required": [
+        "tools/gpu-native/guest/YudiGpu.cpp",
+        "tools/gpu-native/host/main.c",
+        "tools/gpu-native/build/metal.sh",
+        "source/xnulinux/kexts/XnuDisplay/XnuDisplay.cpp"
+      ],
+      "watch": [
+        "tools/gpu-native/guest/*",
+        "tools/gpu-native/host/*",
+        "tools/gpu-native/wire.h",
+        "tools/gpu-native/turnipmetal/*",
+        "tools/gpu-native/build/metal*",
+        "tools/gpu-native/build/service.sh",
+        "tools/gpu-native/launch/metal-lock.json",
+        "source/graphics/scanout-provider/*",
+        "source/xnulinux/kexts/XnuDisplay/*"
+      ]
+    },
+    "network": {
+      "state": "active",
+      "label": "原生 Wi-Fi、共享网络与 NFS",
+      "required": [
+        "tools/boot-menu/wifi/native/link.py",
+        "tools/boot-menu/wifi/native/pair.py",
+        "tools/boot-menu/share/build.sh"
+      ],
+      "watch": [
+        "tools/boot-menu/wifi/*",
+        "tools/boot-menu/share/*",
+        "tools/reproduce/wifi/*",
+        "tools/installer/network/*",
+        "source/xnulinux/kexts/XnuEthernet/*"
+      ]
+    },
+    "input": {
+      "state": "active",
+      "label": "键盘、触控板和笔",
+      "needs": [
+        "anland"
+      ],
+      "required": [
+        "tools/boot-menu/trackpad/stage.py",
+        "tools/boot-menu/trackpad/bridge.py"
+      ],
+      "watch": [
+        "source/xnulinux/kexts/XnuInput/*",
+        "tools/boot-menu/trackpad/*",
+        "tools/boot-menu/keyboard-*",
+        "tools/boot-menu/input-*",
+        "tools/boot-menu/build-input-bridge.py",
+        "tools/boot-menu/power-wake/*",
+        "tools/boot-menu/clock-*"
+      ]
+    },
+    "host": {
+      "state": "active",
+      "label": "蓝牙、文件助手和维护工具",
+      "required": [
+        "tools/boot-menu/rec-tools/pack.py",
+        "tools/reproduce/host/build.py"
+      ],
+      "watch": [
+        "tools/boot-menu/rec-tools/*",
+        "tools/boot-menu/bluetooth/*",
+        "tools/boot-menu/files/*",
+        "tools/boot-menu/storage/*",
+        "tools/reproduce/host/*",
+        "tools/reproduce/isolated.sh",
+        "tools/boot-menu/locale/*",
+        "docs/REC-LOCALE.md",
+        "tools/boot-menu/rec-files.py",
+        "tools/boot-menu/rec-local.py",
+        "tools/boot-menu/rec-memory.py",
+        "vendor/anland/SOURCE.md",
+        "tools/boot-menu/rebuild/layout.json"
+      ]
+    },
+    "kernel": {
+      "state": "active",
+      "label": "访客内核集合与宿主接口",
+      "needs": [
+        "fki",
+        "network",
+        "input",
+        "gpu"
+      ],
+      "required": [
+        "tools/gpu-native/build/collection.py"
+      ],
+      "watch": [
+        "source/xnulinux/xnu-ko/*",
+        "source/xnulinux/xnu-patches/*",
+        "source/xnulinux/kexts/XnuDisk/*",
+        "source/xnulinux/kexts/XnuCPU/*",
+        "tools/boot-menu/cpu-core/*",
+        "tools/reproduce/check-drivers.sh",
+        "tools/boot-menu/read-cpu.sh",
+        "tools/boot-menu/memory/*"
+      ]
+    },
+    "payload": {
+      "state": "active",
+      "label": "17 项原生组件装配",
+      "needs": [
+        "host",
+        "kernel"
+      ],
+      "required": [
+        "tools/gpu-native/build/payload.sh",
+        "tools/gpu-native/build/kit.py",
+        "manifests/native-components.json"
+      ],
+      "watch": [
+        "manifests/rec-inputs.json",
+        "tools/gpu-native/build/*"
+      ]
+    },
+    "shared-rec": {
+      "state": "retiring",
+      "label": "固定旧 REC 归档中的共享输入",
+      "required": [
+        "tools/gpu-native/launch/package.py"
+      ],
+      "replacement": "payload",
+      "until": "共享库、固件、探针和基础输入全部有独立来源，隔离装配不再打开旧归档，整包内容和权限通过比对。"
+    },
+    "desktop": {
+      "state": "active",
+      "label": "REC 临时菜单、启动、显示与正常停机",
+      "needs": [
+        "recovery",
+        "payload",
+        "shared-rec"
+      ],
+      "required": [
+        "tools/gpu-native/launch/package.py",
+        "tools/gpu-native/launch/menu.sh",
+        "tools/gpu-native/launch/yudi-stop.sh",
+        "tools/gpu-native/launch/yudi-frames.sh",
+        "tools/gpu-native/launch/start-main.sh"
+      ],
+      "watch": [
+        "tools/gpu-native/launch/*.sh",
+        "tools/gpu-native/launch/start.sh.in",
+        "tools/gpu-native/launch/*.go",
+        "tools/gpu-native/launch/*.c",
+        "tools/gpu-native/launch/migration.py",
+        "tools/boot-menu/yudi-recovery.sh"
+      ]
+    },
+    "pair": {
+      "state": "active",
+      "label": "三仓版本和实装清单配套",
+      "needs": [
+        "desktop"
+      ],
+      "required": [
+        "tools/gpu-native/launch/verify-rec.py",
+        "manifests/native-rec.json",
+        "tests/test_gpu_native_rec.py"
+      ],
+      "checks": [
+        "pair"
+      ]
+    },
+    "capture": {
+      "state": "active",
+      "label": "首故障与组合验收采集",
+      "required": [
+        "source/yudi-integration/diagnostics/arm-gpu-diagnostics.sh",
+        "source/yudi-integration/diagnostics/capture-gpu-first-fault.sh",
+        "tools/guest-tests/accept/record-rec.py",
+        "tools/guest-tests/accept/watch-rec.sh",
+        "tests/test_rec_host_capture.py"
+      ],
+      "watch": [
+        "source/yudi-integration/diagnostics/*",
+        "tools/guest-tests/accept/*",
+        "tools/guest-tests/safari/*",
+        "tools/device-launch/capture-startup-kernel.sh",
+        "tools/device-launch/pool-watch.sh",
+        "tools/device-launch/watch-iosurface-import.sh",
+        "tools/device-launch/run-startup-worker.sh"
+      ],
+      "checks": [
+        "capture"
+      ]
+    },
+    "audio-lab": {
+      "state": "experiment",
+      "label": "独立音频实验",
+      "required": [
+        ".github/workflows/audio-hal.yml"
+      ],
+      "until": "有实装入口及验收记录后转为现役，放弃时移除独立工作流。"
+    },
+    "android-desktop": {
+      "state": "retired",
+      "label": "Android 桌面入口和 Anland 守护进程",
+      "replacement": "desktop",
+      "absent": [
+        "magisk",
+        "source/anland",
+        "source/yudi-integration/anland",
+        "source/yudi-integration/guest",
+        "source/yudi-integration/host",
+        "source/yudi-integration/tools",
+        "tests/test_runtime_update.py",
+        "tests/test_update_channel.js",
+        "tools/device-launch/bridge.sh",
+        "tools/device-launch/enter-desktop-ns.sh",
+        "tools/device-launch/host-runtime.sh",
+        "tools/device-launch/start-network.sh",
+        "tools/device-launch/start.sh",
+        "tools/device-launch/stop-iosurface-import.sh",
+        "tools/installer/stop-guest.sh",
+        "tools/on-device/start-desktop.sh",
+        "vendor/anland/daemon",
+        "vendor/anland/libdisplay_daemon"
+      ]
+    },
+    "legacy-render": {
+      "state": "retired",
+      "label": "B13 旧渲染服务与 Venus 跑分入口",
+      "replacement": "gpu",
+      "absent": [
+        "source/graphics/metal2vulkan",
+        "source/graphics/turnip",
+        "source/xnulinux/gpu",
+        "source/xnulinux/kexts/XnuCpuMetal",
+        "source/xnulinux/kexts/XnuDrm",
+        "source/yudi-integration/bench",
+        "tests/test_host_receipt.py",
+        "tools/build-guest-metal.sh",
+        "tools/build-host-display.sh",
+        "tools/gpu-b13",
+        "tools/guest-tests/context33.py",
+        "tools/guest-tests/verify-host-receipt.py",
+        "tools/guest-tests/vk-map-check.c"
+      ]
+    },
+    "legacy-menu": {
+      "state": "retired",
+      "label": "主仓旧 REC 菜单及特定故障包的退出脚本",
+      "replacement": "desktop",
+      "absent": [
+        "tests/test_rec_rx_exit.py",
+        "tools/boot-menu/cpu-core/fault-release.sh",
+        "tools/boot-menu/cpu-core/preboot-kit.py",
+        "tools/boot-menu/frames.sh",
+        "tools/boot-menu/host.sh",
+        "tools/boot-menu/offline-kit.py",
+        "tools/boot-menu/service.sh",
+        "tools/boot-menu/storage/resize/gate.sh.in",
+        "tools/boot-menu/storage/resize/pair.py",
+        "tools/boot-menu/wifi/native/ledger-exit.sh",
+        "tools/boot-menu/wifi/native/rx-exit.sh",
+        "tools/boot-menu/wifi/switch/menu"
+      ]
+    },
+    "audit-tests": {
+      "state": "active",
+      "label": "REC 专项回放与离线用例",
+      "required": [
+        "tests/test_fox_status.py"
+      ],
+      "watch": [
+        "tests/test_fox_*",
+        "tests/test_rec_*",
+        "tests/test_gpu_*"
+      ]
+    }
+  },
+  "documents": [
+    "README.md",
+    "CONTRIBUTING.md",
+    "docs/SOURCE-RELEASE.md",
+    "docs/REC-AI-GUIDE.md",
+    "tools/gpu-native/launch/README.md",
+    "docs/DUAL-BOOT-STUDY.md",
+    "docs/KERNEL.md",
+    "docs/REC-CPU-EXIT.md",
+    "docs/REC-CPU.md",
+    "docs/REC-GROW.md",
+    "docs/REC-HOST-RELEASE.md",
+    "docs/REC-OFFLINE-RECOVERY.md",
+    "docs/REC-RESIZE.md",
+    "source/README.md",
+    "source/yudi-integration/README.md",
+    "tools/device-launch/README.md",
+    "tools/guest-tests/README.md"
+  ],
+  "review_groups": [
+    {
+      "reason": "旧组合菜单及音频、文件回放。先核对仍需的行为，迁移用例后再撤旧入口。",
+      "callers": [
+        "tests/run_fox_combined_flow.sh",
+        "tests/test_fox_audio_menu.py",
+        "tests/test_fox_onboard.py",
+        "tests/test_fox_switch_delivery.py"
+      ],
+      "removed": [
+        "tests/test_fox_combined_flow.py",
+        "tests/test_fox_combined_menu.py",
+        "tests/test_fox_wifi_switch_menu.py"
+      ]
+    },
+    {
+      "reason": "旧 FIT 启动记录读取器。先查依赖该读取器的回放是否已迁移。",
+      "callers": [
+        "tools/boot-menu/memory/fit/start/read.py"
+      ],
+      "removed": [
+        "tools/boot-menu/memory/fit/start/kit.py"
+      ]
+    },
+    {
+      "reason": "旧 Wi-Fi 菜单分支。配对和重打包脚本仍有其他调用方，先拆分旧分支并复核固定摘要与脚本行号依赖。",
+      "callers": [
+        "tools/boot-menu/input-pair.py",
+        "tools/boot-menu/relink-mtp.sh",
+        "tools/boot-menu/repack-panel.sh"
+      ],
+      "removed": [
+        "tools/boot-menu/wifi/approve/overlay.py",
+        "tools/boot-menu/wifi/switch/menu/release.py"
+      ]
+    }
+  ]
+}

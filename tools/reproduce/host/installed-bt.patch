@@ -1,0 +1,39 @@
+diff --git a/tools/boot-menu/bluetooth/bt_test.go b/tools/boot-menu/bluetooth/bt_test.go
+index 80106e6..0f37f2b 100644
+--- a/tools/boot-menu/bluetooth/bt_test.go
++++ b/tools/boot-menu/bluetooth/bt_test.go
+@@ -9 +8,0 @@ import (
+-	"slices"
+@@ -74,9 +72,0 @@ func TestBonds(t *testing.T) {
+-func TestBootRates(t *testing.T) {
+-	if got := bootRates(false); !slices.Equal(got, []bool{true, false}) {
+-		t.Fatalf("default must try fast then slow, got %v", got)
+-	}
+-	if got := bootRates(true); !slices.Equal(got, []bool{false}) {
+-		t.Fatalf("diagnostic must only try 115200, got %v", got)
+-	}
+-}
+-
+diff --git a/tools/boot-menu/bluetooth/main.go b/tools/boot-menu/bluetooth/main.go
+index fae1da0..f910285 100644
+--- a/tools/boot-menu/bluetooth/main.go
++++ b/tools/boot-menu/bluetooth/main.go
+@@ -58,11 +58,2 @@ func penMode(node string, model string, on bool) error {
+-// The fast path can finish before an H4 transport error becomes visible.
+-// Allow a diagnostic run that never switches the controller to 3 Mbaud.
+-func bootRates(slowOnly bool) []bool {
+-	if slowOnly {
+-		return []bool{false}
+-	}
+-	return []bool{true, false}
+-}
+-
+-func start(port, node, firmware string, address []byte, slowOnly bool) (u *uart, r result, err error) {
+-	for _, fast := range bootRates(slowOnly) {
++func start(port, node, firmware string, address []byte) (u *uart, r result, err error) {
++	for _, fast := range []bool{true, false} {
+@@ -90 +80,0 @@ func up(args []string) error {
+-	slowOnly := f.Bool("slow-only", false, "仅以 115200 启动，用于排查内核接管后的串口超时")
+@@ -114 +104 @@ func up(args []string) error {
+-	u, r, err := start(*port, *node, *firmware, address, *slowOnly)
++	u, r, err := start(*port, *node, *firmware, address)

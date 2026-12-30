@@ -30,7 +30,7 @@ def put(root,name,body):
 
 
 def fixture(root,n,live):
-    r = root/'data/adb/yudi-macos'
+    r = root/'data/adb/yudi-native'
     put(r,'.recovery-result',READY+'step=monitor\nstatus=presented\nreason=none' if live else DONE)
     put(r,'active.conf',f'revision={RELEASE}\nlauncher_sha256={SHA}')
     put(r,'releases/'+RELEASE+'/WORK-DISK','/data/local/work.img')
@@ -39,7 +39,7 @@ def fixture(root,n,live):
     put(root,'proc/meminfo','MemAvailable: 2400 kB\nMemFree: 1800 kB')
     put(root,'proc/1/stat','1 (init) S 0')
     put(root,'sys/module/firmware_class/parameters/path',
-        '/data/adb/yudi-macos/releases/'+RELEASE+'/firmware' if live else '')
+        '/data/adb/yudi-native/releases/'+RELEASE+'/firmware' if live else '')
     if live:
         for name in API['MODULES']:
             put(root,'sys/module/'+name+'/initstate','coming' if name=='xnu' else 'live')
@@ -129,6 +129,7 @@ class Exit(unittest.TestCase):
         for key,repl,expected in (
                 ('KTHREADS 0','KTHREADS 1','partial_exit'),
                 ('MODULE xnu absent -','MODULE xnu live 1','residual'),
+                ('MODULE yudi_gpu absent -','MODULE yudi_gpu live 0','residual'),
                 ('MODULE yudi_dma16 absent -','MODULE yudi_dma16 live 0','residual'),
                 ('bridge absent','bridge present','residual'),
                 ('FIRMWARE detached','FIRMWARE selected','residual'),
@@ -137,6 +138,24 @@ class Exit(unittest.TestCase):
             got = classify(sample(b),sample(a.replace(key,repl)))
             self.assertEqual(got['state'],expected)
             self.assertEqual(got['restart'],'blocked')
+
+    def test_native_module_required(self):
+        b,a = self.pair()
+        with self.assertRaises(ValueError):
+            sample(a.replace('MODULE yudi_gpu absent -\n',''))
+        for live in (b.replace('MODULE yudi_gpu live 1','MODULE yudi_gpu absent -'),
+                     b.replace('FIRMWARE selected','FIRMWARE residual')):
+            self.assertEqual(classify(sample(live),sample(a))['state'],'missing_baseline')
+
+    def test_old_and_current_firmware_still_attached(self):
+        b,_ = self.pair()
+        for directory in ('yudi-native/releases/'+RELEASE, 'yudi-native/releases/kit-other',
+                          'yudi-macos/releases/'+RELEASE):
+            put(self.root/'after','sys/module/firmware_class/parameters/path',
+                '/data/adb/'+directory+'/firmware')
+            result = classify(sample(b),sample(self.capture(self.root/'after')))
+            self.assertEqual(result['state'],'residual',directory)
+            self.assertEqual(result['restart'],'blocked')
 
     def test_missing_reboot_changed_worker_or_receipt(self):
         b,a = self.pair()

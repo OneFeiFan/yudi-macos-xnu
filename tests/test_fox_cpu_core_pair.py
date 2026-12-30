@@ -52,7 +52,7 @@ class CPUCorePair(unittest.TestCase):
             tools = self.home/'bin'
             tools.mkdir(exist_ok=True)
             # No sleep, external monitoring tool or system property service.
-            for app in ('awk','cat','tr','grep'):
+            for app in ('awk','cat','tr','grep','readlink','dd'):
                 if not (tools/app).exists():
                     (tools/app).symlink_to(binary)
             env['PATH'] = str(tools)

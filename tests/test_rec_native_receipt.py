@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Native profile and repository regression checks. No firmware or device."""
 from pathlib import Path
+import json
 import runpy
 import subprocess
 import sys
@@ -41,13 +42,9 @@ class NativeReceipt(unittest.TestCase):
             self.assertEqual(result.returncode, 2, (script, result.stderr))
 
     def test_retired_packagers_are_absent(self):
-        retired = ['magisk', 'tools/gpu-b13', 'tools/build-guest-metal.sh',
-                   'tools/build-host-display.sh', 'tools/device-launch/start.sh',
-                   'tools/device-launch/host-runtime.sh', 'tools/boot-menu/offline-kit.py',
-                   'tools/boot-menu/cpu-core/preboot-kit.py', 'tools/boot-menu/wifi/switch/menu',
-                   'source/xnulinux/gpu', 'source/graphics/turnip', 'source/yudi-integration/host',
-                   'source/graphics/metal2vulkan', 'source/xnulinux/kexts/XnuCpuMetal',
-                   'source/xnulinux/kexts/XnuDrm']
+        config = json.loads((ROOT/'manifests/components.json').read_bytes())
+        retired = [p for row in config['components'].values() for p in row.get('absent', [])]
+        self.assertTrue(retired)
         for name in retired:
             path = ROOT/name
             self.assertFalse(path.is_file() or any(p.is_file() and '__pycache__' not in p.parts

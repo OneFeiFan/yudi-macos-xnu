@@ -2,6 +2,9 @@ name: Native REC payload checks
 on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
+concurrency:
+  group: native-check-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/')) }}
 jobs:
   native:
     runs-on: ubuntu-24.04
@@ -9,6 +12,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Check component entry points and lifecycle rules
+        run: |
+          if git rev-parse --quiet --verify HEAD^1 >/dev/null; then
+            python3 -IB tools/verify.py sync --base HEAD^1
+          else
+            python3 -IB tools/verify.py sync
+          fi
+          python3 -IB tests/test_verify.py
       - uses: actions/setup-go@v5
         with:
           go-version: '1.25.0'

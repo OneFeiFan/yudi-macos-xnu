@@ -45,6 +45,8 @@ python3 -IB tests/test_fox_cpu_core_exit.py -v
 | `missing_baseline`、`incomplete`、`unpaired_history` | 缺少完整前后证据或身份不一致。采集器达到日志上限时可能只保存 HALT，缺少后续 hook 也按证据不足处理 |
 | `exit_complete` | 同一启动、版本和工作进程的前后记录完整，主动退出路径已结束。仍要通过原始启动检查 |
 
-[判读器](../tools/boot-menu/cpu-core/exit.py) 仅对 `exit_complete` 返回 0，其他结果返回 2。该检查只覆盖既有会话的工作进程、三类已知内核线程和模块等可见状态，不证明磁盘完整、独立进程没有持有其他文件，或未来会话一定能启动。原有[清理流程](../tools/boot-menu/yudi-recovery.sh)与[停机命令](../tools/installer/stop-guest.sh)均未更改。
+[判读器](../tools/boot-menu/cpu-core/exit.py) 仅对 `exit_complete` 返回 0，其他结果返回 2。现版[采集脚本](../tools/boot-menu/cpu-core/read-exit.sh)读取 `/data/adb/yudi-native` 下的回执并核对四个模块。旧三模块采样缺少 `yudi_gpu`，不能据此判定本轮已退出。新旧目录下的固件路径或切换标记仍在时，也不能判定退出完成。
+
+这项检查只覆盖已观测到的模块、工作进程、内核线程和会话状态。磁盘完整性需要另行核对。实际[清理流程](../tools/gpu-native/launch/yudi-recovery.sh)与[停机命令](../tools/gpu-native/launch/yudi-stop.sh)由当前运行包提供。
 
 离线结果保存在 `out/rec-cpu-exit/`。`control-verified.json` 是本次四核成对结论，`history-fault.json`、`history-halt.json` 是历史证据边界。五组[测试](../tests/test_fox_cpu_core_exit.py)覆盖四核、八核 BusyBox、PID 与启动身份不符、半退出和借页残留，使用合成文件并自动清理。

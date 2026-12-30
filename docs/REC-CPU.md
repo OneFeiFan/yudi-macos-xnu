@@ -20,7 +20,7 @@
 
 本次未观察到线程增减。`last_cpu` 只代表最后一次调度的位置，即使本段没有获得 CPU 时间也可能仍为 7。四个访客线程都有执行增量，无法从两个采样点判断它们同时执行多久。设备的 `schedstats=0`，排队时间缺失。不能推算压力下的争用比例、帧率影响或分核收益。
 
-渲染主线程各获得 1,703–1,713 个调度片，合计 30,758 个。按采样间隔折算，每个主线程平均约 1.38 ms 获得一次调度。[解码入口](../source/xnulinux/gpu/xnu-m2v-remote/server.c#L169-L176)在共享环为空时调用[退避等待](../source/xnulinux/gpu/xnu-m2v-remote/ring.h#L115-L131)，从 10 µs 开始，每次翻倍，最后稳定在 1.28 ms。该周期和观察值接近，尚未证明这些调度片全部来自空环。下一次有负载采集时先对齐现有 `xt_idle`、发布和消费记录。只有渲染线程已可运行却被推迟执行，才值得单独实验宿主绑核。
+旧 B13 各渲染主线程获得 1,703–1,713 个调度片，合计 30,758 个。按采样间隔折算，每个主线程平均约 1.38 ms 获得一次调度。这接近旧共享环为空时 1.28 ms 的最长退避时间，不能据此判断调度原因。
 
 ## 如何只读核对
 
@@ -36,11 +36,11 @@ adb -s "$ANDROID_SERIAL" exec-out sh -s 2 < tools/boot-menu/read-cpu.sh
 * `binding=0,1,2,3,4,5,6,7` 对应八核候选。`progressed` 统计两次快照间有执行增量的访客线程数，不能证明同时执行。
 * `allowed` 是线程可用的 CPU 范围。`overlap=yes` 仅表示第二次快照中允许使用访客所绑定核心中的至少一颗。`main=1` 为进程主线程。其他线程仅在计数增加或掩码变化时列出。
 * `run_ns` 为执行时间增量，`wait_ns` 为可运行队列等待增量，`slices` 为调度片增量。统计不可用时为 `NA`。`ticks` 保留用户态和内核态时钟节拍增量。各线程等待时间会重叠，不能直接相加当成一帧的延迟。
-* `renderers` 仅统计两次均存在、身份匹配的渲染主线程。`new_tasks` 和 `gone_tasks` 标记两次快照间的变化。仅匹配 PID、TID 与启动时刻一致的任务。两次采样之间创建又退出的线程无法观测。
+* `gpu_threads` 统计两次均在 `yudi-gpu` 进程中、TID 与启动时刻一致的非主线程。它与上表旧 B13 的渲染子进程数量不能直接比较。`new_tasks` 和 `gone_tasks` 记录两次快照间的变化，在间隔内创建又退出的线程无法观测。
 
 ## 与启动实现的关系
 
 * [启动前检查](../tools/device-launch/fki-budget.sh)已覆盖八核在线条件。只在开机时检查无法发现后续热插拔。[访客启动命令](../tools/device-launch/boot-probe.sh)选择四个虚拟核，从 CPU 4 起。
 * [XNU 装载器](../source/xnulinux/xnu-ko/xnu_main.c#L790-L810)把加载模块的线程绑定至启动核，在线核数量或 MPIDR 异常可缩减核数。[辅助线程创建](../source/xnulinux/xnu-ko/xnu_main.c#L1818-L1823)使用 `lcpu(c)`。早期日志 [XNU CPU starts on Linux CPU](../source/xnulinux/xnu-ko/xnu_main.c#L462)打印的是局部编号 `c`，不能把 1、2、3 当成物理核编号。
-* 检查沿用[独立会话的进程身份](../tools/boot-menu/frames.sh)和[既有四核探针](../tools/gpu-b13/combo/abc/diag/vcpu.sh)的计数方式，加入 `Cpus_allowed_list` 和各线程的 `schedstat`。依据[实际子进程参数](../source/xnulinux/gpu/xnu-m2v-remote/hostcall.c#L141-L149)识别渲染器，无需 Android 应用或根据动态加载器名称猜测。B13 的 [coop](GPU-B13.md#四核解码调度与偏移更新实验) 仅临时提示算力需求，本次未核实其是否触发。
-* 现场使用首版脚本 SHA-256 `a9d1541027ea5526a7a43c03009f7db2f9aaec6460e234e0246d08d297d0a20e`。当前[工具](../tools/boot-menu/read-cpu.sh)另核对原生显示程序路径、渲染器父 PID 参数及计数格式。新增条件仅通过离线模拟，未重跑实机。运行 `python3 -B tests/test_fox_cpu.py` 可执行 12 个用例，含 BusyBox 环境、旧会话、缺核、错绑、PID 复用和缺失统计。BusyBox 未安装时会跳过对应两项。
+* [采样脚本](../tools/boot-menu/read-cpu.sh)参照[原生会话检查](../tools/gpu-native/launch/yudi-frames.sh)核对工作进程及 GPU 可执行文件路径，读取本轮 `rec/yudi-native-display` 的身份和套接字。
+* 现场使用首版脚本 SHA-256 `a9d1541027ea5526a7a43c03009f7db2f9aaec6460e234e0246d08d297d0a20e`。原生路径适配已用模拟 procfs 做离线检查，未重跑实机。见[线程测试](../tests/test_fox_cpu.py)与[中断配对测试](../tests/test_fox_cpu_core_pair.py)。

@@ -12,7 +12,7 @@
 
 ## 如何选择内核
 
-内核仓库的 `source/` 已包含 [FKI 补充分配](REC-FIT.md)。使用该仓库 `tools/prepare-build.sh` 的 fki 入口。构建时保留原始工具链及时间戳。普通 Android 分支和其他 FKI 开发分支有自己的源码树。内核版本号相同也不能互换。历史启动镜像的差异可查[旧版对照](https://github.com/OneFeiFan/yudi-macos-xnu/blob/be90c1b58316bc69a10f0e45b5b19731025ee909/docs/KERNEL.md)。
+内核仓库的 `source/` 已包含 [FKI 补充分配](REC-FIT.md)。使用该仓库 `tools/reproduce-fki.sh` 和[主仓的本地构建说明](../tools/reproduce/host/README.md)。它从 Git 导出配套源码，固定工具链和时间戳，在隔离挂载中重现编译路径。五项产物核对通过后可分别构建 Boot 与显示模块。普通 Android 分支和其他 FKI 开发分支有自己的源码树。内核版本号相同也不能互换。历史启动镜像的差异可查[旧版对照](https://github.com/OneFeiFan/yudi-macos-xnu/blob/be90c1b58316bc69a10f0e45b5b19731025ee909/docs/KERNEL.md)。
 
 ## 核对三个仓库
 

@@ -1,20 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Build only the opt-in yudi pair, with no writes to the recovery checkout."""
-import argparse
-import hashlib
+"""Read and validate the pinned recovery GUI sources for offline checks."""
 import os
 from pathlib import Path
-import runpy
 import subprocess
-import tempfile
 from xml.etree import ElementTree as ET
-import zipfile
 
 HERE = Path(__file__).resolve().parent
 FOX = "0f7831d3240f4c3925a0b5fd7d2c907ddf8704c2"
 PATCH = "yudi-orangefox-once.patch"
-MODULE = "yudi-macos-fox-experimental.zip"
 FILES = ("gui/action.cpp", "gui/theme/portrait_hdpi/pages/reboot.xml",
          "gui/theme/common/languages/en.xml", "gui/theme/extra-languages/languages/zh_CN.xml",
          "gui/gui.cpp", "gui/objects.hpp", "startupArgs.cpp", "twrp.cpp",
@@ -158,47 +152,5 @@ def replay(fox, dest, patch):
         check_translations((dest / name).read_text(), guided)
 
 
-def module(base, out):
-    runpy.run_path(str(HERE.parent / "build.py"))["build_module"](base)
-    with zipfile.ZipFile(base) as src, zipfile.ZipFile(out, "x") as dst:
-        for item in src.infolist():
-            data = src.read(item)
-            if item.filename == "module.prop":
-                data = b"".join(
-                    b"name=Yudi macOS Launcher (OrangeFox experiment)\n" if line.startswith(b"name=")
-                    else b"description=Manual launch or a single OrangeFox request after Android unlock.\n"
-                    if line.startswith(b"description=") else line for line in data.splitlines(keepends=True))
-            dst.writestr(item, data)
-        for name in ("service.sh", "host.sh", "frames.sh"):
-            script = HERE / name
-            subprocess.run(["sh", "-n", script], check=True)
-            item = zipfile.ZipInfo(name)
-            item.create_system = 3
-            item.external_attr = 0o100755 << 16
-            dst.writestr(item, script.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
-
-
-def main():
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--fox", type=Path, required=True, help=f"Recovery git repo containing {FOX}")
-    ap.add_argument("--output", type=Path, required=True)
-    args = ap.parse_args()
-    out = args.output.absolute()
-    if out.exists() or out.is_symlink():
-        ap.error("Provide a new output directory")
-    with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
-        stage = Path(tmp) / "pair"
-        stage.mkdir()
-        patch = source_patch()
-        replay(args.fox, Path(tmp) / "recovery", patch)
-        (stage / PATCH).write_bytes(patch)
-        module(Path(tmp) / "manual.zip", stage / MODULE)
-        (stage / "SHA256SUMS").write_text("".join(
-            f"{hashlib.sha256((stage / file).read_bytes()).hexdigest()}  {file}\n"
-            for file in (PATCH, MODULE)))
-        stage.rename(out)
-    print("Recovery source patch and opt-in module only", FOX, out)
-
-
 if __name__ == "__main__":
-    main()
+    raise SystemExit("For the standalone recovery build use tools/reproduce/fox/build.sh")

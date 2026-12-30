@@ -6,12 +6,14 @@
 
 ## 开始
 
+- [当前架构、组件状态与增量检查](docs/CURRENT.md)说明哪些入口仍在用、旧依赖何时能移除，以及同步前需要查什么。
+
 - [核对橙狐、FKI 与运行包](docs/KERNEL.md)列出三仓版本、源码检查和实物校验命令。
 - [构建和验收](docs/REC-AI-GUIDE.md)列出输入、命令与未完成项。
 - [原生显卡](tools/gpu-native/README.md)、[Wi‑Fi](docs/REC-WIFI-NATIVE.md)、[共享文件夹](docs/REC-SHARE.md)、[触控板](docs/REC-TRACKPAD.md)、[蓝牙](docs/REC-BLUETOOTH.md)与[维护工具](docs/REC-TOOLS.md)分别说明机制及诊断方法。
 - [组件摘要](manifests/native-components.json)约束离线成品。[源码清单](manifests/source-inputs.json)与 [导出检查器](tools/export-source.py)约束源码交付。Apple SDK、原厂固件、配套内核输入、磁盘镜像和用户资料需要单独保管。
 
-新包从空目录装配。打包器不接受旧运行包、旧启动器、组件覆盖参数或不完整的组合。新内核集合必须包含 YudiGpu 和 NFS，必须排除 XnuCpuMetal 与 XnuDrm。旧版本的构建输入只用于重现固定的基线，不能用它们派生或选择运行包。旧实验文档仅供追溯。
+当前运行包从空目录装配。[打包器](tools/gpu-native/launch/package.py)仍从固定摘要的 REC 归档读取显示依赖、固件、采集脚本等共享输入。这项依赖尚未消除。原生路径使用 YudiGpu 和 NFS，不接受旧图形服务、XnuCpuMetal 或 XnuDrm。
 
 ## 本地检查
 

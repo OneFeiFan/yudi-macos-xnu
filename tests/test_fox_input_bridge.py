@@ -37,6 +37,32 @@ class LinkGuard(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'missing bridge calls'):
             B['verify_bridge'](DSOS, IN-{'vkCmdBlitImage'}, b''.join(LABELS))
 
+    def test_isolated_sdk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lib = root/'lib'
+            lib.mkdir()
+            for name in B['LIBS']:
+                (lib/name).write_bytes(name.encode())
+            manifest = root/'bridge-sdk.sha256'
+            manifest.write_text(''.join(B['sha'](p)+'  lib/'+p.name+'\n' for p in sorted(lib.iterdir())))
+            out = root/'ok'
+            out.mkdir()
+            self.assertEqual(B['runtime'](root, out), B['sha'](manifest))
+            self.assertFalse((out/B['ORIGINAL']).exists())
+            self.assertEqual({p.name for p in (out/'lib').iterdir()}, B['LIBS'])
+            dest = root/'failed'
+            dest.mkdir()
+            sample = lib/'libc.so.6'
+            sample.write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'changed library'):
+                B['runtime'](root, dest)
+            sample.rename(root/'other')
+            sample.symlink_to(root/'other')
+            with self.assertRaisesRegex(ValueError, 'invalid library'):
+                B['runtime'](root, dest)
+            self.assertEqual(list(dest.iterdir()), [])
+
     def test_duplicate_runtime_member(self):
         with tempfile.TemporaryDirectory() as tmp:
             kit = Path(tmp)/'kit'

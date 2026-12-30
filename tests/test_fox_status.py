@@ -200,10 +200,19 @@ class StatusKit(unittest.TestCase):
                 bind(check["PREFIX"] + name, data)
             for name in ("fsync", "ln", "printf"):
                 put("system/bin/"+name, b"tool", True)
-            for name, source in (("yudi-select.sh", MENU.parent / "installer/select-kit.sh"),
-                                 ("yudi-storage.sh", MENU / "storage/preflight.sh")):
-                put("system/bin/"+name, source.read_bytes(), True)
-                bind(check["PREFIX"]+name, source.read_bytes())
+            # Like the recovery binary below, use a marker in the standalone fixture.
+            # With the device tree, test the actual selector against its ramdisk lock.
+            selector_data = b"restore-reviewed"
+            if device := os.getenv("YUDI_FOX_DEVICE"):
+                macos = Path(device) / "macos"
+                rel = "system/bin/yudi-select.sh"
+                selector_data = (macos / "ramdisk" / rel).read_bytes()
+                digest = hashlib.sha256(selector_data).hexdigest()
+                self.assertIn(f"{digest}  {rel}", (macos / "ramdisk.sha256").read_text().splitlines())
+            for name, data in (("yudi-select.sh", selector_data),
+                               ("yudi-storage.sh", (MENU / "storage/preflight.sh").read_bytes())):
+                put("system/bin/" + name, data, True)
+                bind(check["PREFIX"] + name, data)
             (kit / "SHA256SUMS").write_text("".join(sums))
             binary = put("system/bin/recovery", b"yudiHost /system/bin/yudi-recovery.sh tw_yudi_automated "
                          b"yudiStatus .recovery-result YUDI_REC1 yudiRestore "

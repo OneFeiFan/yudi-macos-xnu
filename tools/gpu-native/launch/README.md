@@ -1,5 +1,11 @@
 # 原生桌面试验入口
 
+## 橙狐和运行包的分工
+
+[橙狐镜像](../../reproduce/fox/README.md)提供原菜单、选包和存储检查。启用原生入口时，[activate.sh](activate.sh) 先确认原菜单及 `rec/stock.sha256` 中的文件与镜像相符，再将运行包的 [menu.sh](menu.sh) 临时绑定到 `/system/bin/yudi-recovery.sh`。解除绑定后，原菜单重新可见。这个操作不改写恢复分区。
+
+菜单检查当前选择后转交同一运行包的 [yudi-recovery.sh](yudi-recovery.sh)。该脚本读取同目录的 [yudi-frames.sh](yudi-frames.sh) 核对出帧，收到停机请求后才调用 [yudi-stop.sh](yudi-stop.sh)。橙狐镜像中同名文件属于原始镜像清单，缺失时入口校验会失败。
+
 ## 实机边界
 
 在 26B123 的工作盘上，宿主能等到 XNU 注册 GPU，访客报告 Adreno 730，共享显示池已建立。首次运行没有产生有效的桌面帧。系统拒绝 `MTLCompilerService` 读取 `/Library/GPUBundles/TurnipMetal.bundle/Contents/Resources/libAdrenoCompiler.dylib`，随后 WindowServer 退出。主驱动和编译插件均通过签名检查，两个 CDHash 也已存在于实机加载的信任缓存中。

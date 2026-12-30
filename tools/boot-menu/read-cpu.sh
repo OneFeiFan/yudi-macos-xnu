@@ -4,8 +4,8 @@
 set -eu
 fail() { echo "REC_CPU_INCOMPLETE reason=$1" >&2; exit 2; }
 number() { case "$1" in ''|0*|*[!0-9]*) return 1 ;; esac; }
-has_arg() { tr '\000' '\n' < "$proc/$1/cmdline" | grep -Fxq -- "$2"; }
-# Same session identity as frames.sh. insmod stays inside the boot vCPU.
+has_arg() { dd if="$proc/$1/cmdline" bs=16384 count=1 2>/dev/null | tr '\000' '\n' | grep -Fxq -- "$2"; }
+# Use the native REC session recorded by yudi-frames.sh. insmod stays inside the boot vCPU.
 worker() {
     id=$(cat "$base.$1.pid") && number "$id" &&
     born=$(cat "$base.$1.starttime") && number "$born" &&
@@ -22,7 +22,8 @@ sample() (
     case "$disk" in /data/*) ;; *) fail disk ;; esac
     fw=$(cat "$root/sys/module/firmware_class/parameters/path") || fail firmware
     release=${fw%/firmware}
-    case "$fw" in /data/adb/yudi-macos/releases/kit-*/firmware) ;; *) fail firmware ;; esac
+    case "$fw" in /data/adb/yudi-native/releases/kit-????????????????/firmware) ;; *) fail firmware ;; esac
+    case "${release##*kit-}" in *[!0-9a-f]*) fail firmware ;; esac
     chosen=
     for entry in "$root$disk.yudi/visible-ab/zero-diag-recovery-$boot-"*.insmod.pid; do
         [ -f "$entry" ] || continue
@@ -35,24 +36,23 @@ sample() (
     done
     [ -n "$chosen" ] || fail no-live-recovery-session
     base=$chosen
-    worker host bin/xm2v-hostcall || fail host-identity
+    worker host bin/yudi-gpu &&
+        [ "$(readlink "$proc/$id/exe")" = "$release/bin/yudi-gpu" ] || fail host-identity
     host=$id
     worker bridge bin/display-bridge || fail bridge-identity
     bridge=$id
     native=$(cat "$root/tmp/yudi-recovery-live/native.pid") && number "$native" &&
-        has_arg "$native" /system/bin/yudi-native-display &&
+        has_arg "$native" "$release/rec/yudi-native-display" &&
         has_arg "$native" /tmp/yudi-recovery-live/display.sock || fail native-identity
 
-    # Match the secondary kthreads, and only renderers spawned by
-    # this hostcall endpoint. A glibc loader name alone is not an identity.
-    peers=$(awk -v owner="$host" 'BEGIN {
+    # The native GPU runs threads in the host process. Only discover XNU kthreads here.
+    peers=$(awk 'BEGIN {
         for (i=1; i<ARGC; i++) {
             f=ARGV[i]; if ((getline line < f)>0) {
                 pid=line+0; name=line; sub(/^[0-9]+ [(]/,"",name); sub(/[)] [^ ].*$/,"",name)
                 sub(/^[0-9]+ [(].*[)] /,"",line); split(line,v," ")
                 if (v[2]==2 && name=="xnu-cpu") print "secondary:"pid
                 if (v[2]==2 && (name=="xnu-monitor" || name=="xnu-fb")) print name":"pid
-                if (v[2]==owner) print "renderer:"pid
             }
             close(f)
         }
@@ -61,14 +61,6 @@ sample() (
     set --
     for peer in "boot:$launch" "host:$host" "bridge:$bridge" "native:$native" $peers; do
         pid=${peer#*:}
-        if [ "${peer%:*}" = renderer ]; then
-            tr '\000' '\n' < "$proc/$pid/cmdline" |
-                awk -v binary="$release/bin/xm2v-hostcall" -v owner="$host" '
-                    prev=="--renderer" && $0==owner {child=1}
-                    $0==binary {path=1}
-                    {prev=$0}
-                    END {exit !(child && path)}' || continue
-        fi
         for td in "$proc/$pid/task/"[0-9]*; do
             [ -d "$td" ] || continue
             set -- "$@" "$peer:${td##*/}"
@@ -148,7 +140,7 @@ $1=="task" {
     if(!(id in before)) { new_tasks++; if(main && fixed) bad=1; next }
     after[id]=1
     if(guest && main && $6!=before[id]) bad=1
-    if(role=="renderer" && main) renderers++
+    if(role=="host" && !main) gpu_threads++
     dt=diff($8,ticks[id]); dr=diff($9,run[id]); dw=no_wait?"NA":diff($10,wait[id]); ds=diff($11,slices[id])
     if(guest && main && (dt+0>0 || dr+0>0)) progressed++
     if (main || dt+0>0 || dr+0>0 || dw+0>0 || $6!=before[id]) {
@@ -163,6 +155,6 @@ END {
         binding=binding c
     }
     for(id in before) if(!(id in after)) gone++
-    print "REC_CPU_RESULT binding="(bad?"unconfirmed":binding),"renderers="renderers+0,"new_tasks="new_tasks+0,"gone_tasks="gone+0,"fixed="required[1]+0"->"required[2]+0,"progressed="progressed+0
+    print "REC_CPU_RESULT binding="(bad?"unconfirmed":binding),"gpu_threads="gpu_threads+0,"new_tasks="new_tasks+0,"gone_tasks="gone+0,"fixed="required[1]+0"->"required[2]+0,"progressed="progressed+0
     if(bad) exit 2
 }'

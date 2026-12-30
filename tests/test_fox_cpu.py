@@ -9,7 +9,7 @@ import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "tools/boot-menu/read-cpu.sh"
 BOOT = "12345678-abcd-abcd-abcd-0123456789ab"
-KIT = "/data/adb/yudi-macos/releases/kit-1234567890abcdef"
+KIT = "/data/adb/yudi-native/releases/kit-1234567890abcdef"
 BASE = f"data/test.img.yudi/visible-ab/zero-diag-recovery-{BOOT}-201"
 LIVE = "tmp/yudi-recovery-live"
 
@@ -44,19 +44,20 @@ def tree(root, step, first=4):
     for key, value in dict(cpus=8-first, cpu_first=first, park_secondaries=0, disk="/data/test.img").items():
         put(root, f"sys/module/xnu/parameters/{key}", value)
     put(root, BASE+".boot-id", BOOT)
-    for role, pid, name in (("insmod", 30, "modules/xnu.ko"), ("host", 40, "bin/xm2v-hostcall"),
+    for role, pid, name in (("insmod", 30, "modules/xnu.ko"), ("host", 40, "bin/yudi-gpu"),
                             ("bridge", 50, "bin/display-bridge")):
         put(root, BASE+f".{role}.pid", pid)
         put(root, BASE+f".{role}.starttime", pid+100)
         task(root, step, pid, "test ) worker", 1, first, str(first) if role == "insmod" else "0-7",
              f"loader\0{KIT}/{name}")
     put(root, f"{LIVE}/native.pid", 60)
-    task(root, step, 60, "yudi-native-dis", 1, 2, "0-3", f"/system/bin/yudi-native-display\0/{LIVE}/display.sock")
+    task(root, step, 60, "yudi-native-dis", 1, 2, "0-3", f"{KIT}/rec/yudi-native-display\0/{LIVE}/display.sock")
     for cpu in range(first+1, 8):
         task(root, step, 30+cpu, "xnu-cpu", 2, cpu, str(cpu))
-    task(root, step, 70, "ld-linux", 40, 1+step, "0-2,4-7",
-         f"ld-linux\0{KIT}/bin/xm2v-hostcall\0--renderer\0" + "40")
-    task(root, step, 70, "gpu worker", 40, 6, "4-7", tid=71)
+    host_exe = root / "proc/40/exe"
+    if not host_exe.is_symlink():
+        host_exe.symlink_to(f"{KIT}/bin/yudi-gpu")
+    task(root, step, 40, "gpu worker", 1, 1+step, "0-2,4-7", tid=71)
     task(root, step, 72, "ld-linux", 40, 7, "0-7", "unrelated")
 
 
@@ -77,7 +78,7 @@ class RecoveryCpu(unittest.TestCase):
                 self.skipTest("no BusyBox")
             tools = self.a.parent / "tools"
             tools.mkdir()
-            for name in ("awk", "cat", "tr", "grep"):
+            for name in ("awk", "cat", "tr", "grep", "readlink", "dd"):
                 (tools / name).symlink_to(binary)
             env["PATH"] = str(tools)
             command = [binary, "sh"]
@@ -90,17 +91,17 @@ class RecoveryCpu(unittest.TestCase):
 
     def test_cpu_and_workers(self):
         output = self.run_tool()
-        self.assertIn("binding=4,5,6,7 renderers=1", output)
+        self.assertIn("binding=4,5,6,7 gpu_threads=1", output)
         self.assertIn("allowed=0-3->0-3 overlap=no", output)
         self.assertIn("last_cpu=1->2 ticks=4 run_ns=5100 wait_ns=1200 slices=1", output)
-        self.assertIn("role=renderer pid=70 tid=71 main=0", output)
+        self.assertIn("role=host pid=40 tid=71 main=0", output)
         self.assertNotIn("pid=72", output)
 
     def test_all_cpus(self):
         tree(self.a, 0, first=0)
         tree(self.b, 1, first=0)
         out = self.run_tool()
-        self.assertIn("binding=0,1,2,3,4,5,6,7 renderers=1", out)
+        self.assertIn("binding=0,1,2,3,4,5,6,7 gpu_threads=1", out)
         self.assertIn("fixed=11->11 progressed=8", out)
         self.assertIn("allowed=0-3->0-3 overlap=yes", out)
         self.assertIn("progressed=8", self.run_tool(busy=True))
@@ -127,7 +128,7 @@ class RecoveryCpu(unittest.TestCase):
         self.assertIn("binding=4,5,6,7", self.run_tool(busy=True))
 
     def test_missing_schedstat_is_not_zero(self):
-        (self.b / "proc/70/task/70/schedstat").unlink()
+        (self.b / "proc/40/task/40/schedstat").unlink()
         put(self.b, "proc/sys/kernel/sched_schedstats", 0)
         output = self.run_tool()
         self.assertIn("ticks=4 run_ns=NA wait_ns=NA slices=NA", output)
@@ -165,20 +166,28 @@ class RecoveryCpu(unittest.TestCase):
             f"display-bridge\0/{LIVE}/display.sock\0".encode())
         self.assertIn("native-identity", self.run_tool(False))
 
-    def test_renderer_must_name_current_host(self):
-        (self.b / "proc/70/cmdline").write_bytes(
-            f"{KIT}/bin/xm2v-hostcall\0--renderer\0".encode() + b"49\0")
-        output = self.run_tool()
-        self.assertIn("renderers=0", output)
-        self.assertNotIn("pid=70", output)
+    def test_legacy_host_not_accepted(self):
+        (self.b / "proc/40/cmdline").write_bytes(f"{KIT}/bin/xm2v-hostcall\0".encode())
+        self.assertIn("host-identity", self.run_tool(False))
+
+    def test_wrong_gpu_executable(self):
+        path = self.b / "proc/40/exe"
+        path.unlink()
+        path.symlink_to("/tmp/other/bin/yudi-gpu")
+        self.assertIn("host-identity", self.run_tool(False))
+
+    def test_legacy_firmware_root(self):
+        put(self.b, "sys/module/firmware_class/parameters/path",
+            KIT.replace("yudi-native", "yudi-macos") + "/firmware")
+        self.assertIn("reason=firmware", self.run_tool(False))
 
     def test_busybox_missing_stats(self):
-        (self.a / "proc/70/task/70/schedstat").unlink()
+        (self.a / "proc/40/task/40/schedstat").unlink()
         (self.b / "proc/sys/kernel/sched_schedstats").unlink()
         self.assertIn("run_ns=NA wait_ns=NA slices=NA", self.run_tool(busy=True))
 
     def test_thread_reuse(self):
-        path = self.b / "proc/70/task/71/stat"
+        path = self.b / "proc/40/task/71/stat"
         path.write_text(path.read_text().replace(" 171 ", " 818 "))
         output = self.run_tool()
         self.assertNotIn("tid=71 ", output)

@@ -6,19 +6,19 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 LAUNCH = ROOT / 'tools/device-launch'
-MENU = ROOT / 'tools/boot-menu'
+MENU = ROOT / 'tools/gpu-native/launch'
 
 
 class RecoveryWorkers(unittest.TestCase):
     def test_monitor_pipeline_does_not_keep_next_launch_locked(self):
-        start = (LAUNCH / "start.sh").read_text()
+        start = (MENU / "start-main.sh").read_text()
         host = (MENU / "yudi-recovery.sh").read_text()
         with tempfile.TemporaryDirectory() as t:
             session = pathlib.Path(t)
             # GNU timeout creates another group, as Android's toybox can.
             (session / "capture-startup-kernel.sh").write_text(
                 'timeout 7 sh -c \'echo ready; sleep 6\' | cat\n')
-            helper = (start[start.index('launch() {'):start.index('start_host() {')]
+            helper = (start[start.index('launch() {'):start.index('trap finish EXIT')]
                       + host[host.index('stop_worker() {'):host.index('halt_receipt() {')])
             script = helper + r"""
 set -eu
@@ -26,7 +26,7 @@ release=$1
 repair=$2
 base=$release/run
 recovery=1
-. "$3/frames.sh"
+. "$3/yudi-frames.sh"
 require() { shift; "$@"; }
 record() { :; }
 exec 9>"$base.lock"
@@ -41,7 +41,8 @@ grep -q ready "$base.kernel.log"
 worker kernel capture-startup-kernel.sh
 member "$pid"
 test "$(pgrep -s "$pid" '.*' | wc -l)" -ge 3
-if flock -n "$base.lock" true; then exit 29; fi
+# REC closes fd 9 in the worker at launch. The monitor must not retain the lock.
+flock -n "$base.lock" true
 stop_worker kernel capture-startup-kernel.sh
 flock -w 2 "$base.lock" true
 wait "$supervisor" || :
@@ -57,7 +58,7 @@ wait "$supervisor" || :
         host = (MENU / "yudi-recovery.sh").read_text()
         halt = host[host.index('halt_receipt() {'):host.index('cleanup() {')]
         capture = (LAUNCH / 'capture-startup-kernel.sh').read_text()
-        self.assertIn('capture-startup-kernel.sh" recovery "$tag"', (LAUNCH / "start.sh").read_text())
+        self.assertIn('capture-startup-kernel.sh" recovery "$tag"', (MENU / "start-main.sh").read_text())
         capture = capture.replace('budget=67108864', 'budget=10')
         tag = "zero-diag-recovery-abc-456"
         announce = "YUDI_STARTUP_CAPTURE_READY " + tag

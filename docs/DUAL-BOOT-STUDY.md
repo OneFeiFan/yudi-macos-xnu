@@ -1,5 +1,7 @@
 # yudi 共用内核的双启动可行性
 
+本文记录双启动实验。Android 兼容启动和 B13 图形路径已退役。当前入口见[原生桌面](../tools/gpu-native/launch/README.md)。
+
 2026-12-27 · 已在实机通过橙狐独立启动到 Finder，并正常关机返回橙狐。初版实体屏花屏，复用双路显示配置后已在同机确认全屏正常。适用基线为小米平板 6 Max 14（yudi，2307BRPDCC），16 GB + 1 TB，HyperOS OS3.0.306.4.WMHCNXM，Android 16。其他内存容量和固件需要另行核对。
 
 **建议保留 Android 的分区布局和硬件驱动，给同一份 Linux 内核提供两种启动配置。** 正常开机默认进入 Android，不为 XNU 留出大块物理内存。选择 macOS 时才启用 FKI 内存配置，启动精简宿主，从现有 `/data` 文件启动 XNU。切换模式需要重启。两种模式可以共用同一个 Linux `Image`，macOS 仍运行自己的 XNU 内核。
@@ -285,7 +287,7 @@ bash tests/test_fox_blueprint.sh "$FOX16"
 ### 启动和退出边界
 
 * [入口](../tools/boot-menu/orangefox.patch)仅允许手动、空闲、主用户已解密的主界面。OTA、队列未清、升级中、已有访客或待处理的 `.fox-next` 会挡住独立启动。预检是 `sh /system/bin/yudi-recovery.sh check`。只在检查通过后让出屏幕，原生程序通过 KMS TEST_ONLY 且 socket 就绪后才允许启动。
-* [前台会话](../tools/boot-menu/yudi-recovery.sh)使用 `zero-diag-recovery-` 前缀。证据在工作盘旁的 `<disk>.yudi/visible-ab/`。`YUDI_NATIVE_READY` 表示可以握手，`YUDI_NATIVE_FLIP` 包含初始化和空闲翻转。`YUDI_RECOVERY_PRESENTED` 还要求[共享帧检查](../tools/boot-menu/frames.sh)得到当前会话两张不同的有围栏共享帧和匹配的显示桥序号。显示端须在对应共享帧的发送时间之后完成一次同步 KMS 提交。两端使用 `CLOCK_BOOTTIME`，旧清屏记录不能单独满足条件。后续提交可能是心跳，仍需现场核对实际像素、桌面交互与单拷贝。
+* [前台会话](../tools/boot-menu/yudi-recovery.sh)使用 `zero-diag-recovery-` 前缀。证据在工作盘旁的 `<disk>.yudi/visible-ab/`。`YUDI_NATIVE_READY` 表示可以握手，`YUDI_NATIVE_FLIP` 包含初始化和空闲翻转。`YUDI_RECOVERY_PRESENTED` 还要求当时的共享帧检查得到当前会话两张不同的有围栏共享帧和匹配的显示桥序号。显示端须在对应共享帧的发送时间之后完成一次同步 KMS 提交。两端使用 `CLOCK_BOOTTIME`，旧清屏记录不能单独满足条件。后续提交可能是心跳，仍需现场核对实际像素、桌面交互与单拷贝。
 * 同时按下两枚音量键请求正常关机。若显示进程丢失，保留访客，记录 `YUDI_RECOVERY_LOST_DISPLAY`。在本次恢复环境已获授权的 root 终端可执行 `touch /tmp/yudi-recovery-live/stop` 请求同一停机流程。无明确停机回执时禁止强退访客、卸载正在使用的盘或自动重启。完成回收后才恢复橙狐。原来的采集器在一小时或 64 MiB 后退出。请用新版安装包重新绑定工作盘。恢复环境将普通内核日志限制在 64 MiB，继续等待本次启动标记和关机回执。采集脚本按独立会话启动，退出时按身份清理本轮采集子进程，避免继续持有启动锁。普通 Android 入口保持原样。
 * [流程测试](../tests/test_fox_recovery.py)使用模拟设备、访客和帧数据。[显示测试](../tests/test_boot_native.sh)用真实生产端和模拟 KMS。还缺整机解密、KGSL、内存借还、实际面板、桌面交互、温控、停机和原系统返回验证。通过后再跑[组合压力验收](DEVICE-20261212.md)。
 
@@ -296,8 +298,8 @@ bash tests/test_fox_blueprint.sh "$FOX16"
 | 阶段 | 实现和失败处理 |
 | --- | --- |
 | 橙狐 | [写入器](../tools/boot-menu/yudi-once.hpp)只接受已挂载的私有运行目录和启用的实验模块。将操作、时间、槽位、当前启动器 SHA-256 写入临时文件，落盘后重命名为 `.fox-next`。不传递命令、密码或任意磁盘路径。系统菜单原有动作保留 |
-| Android | [实验模块](../tools/boot-menu/service.sh)通过 [Magisk late_start 服务脚本](https://topjohnwu.github.io/Magisk/guides.html#boot-scripts)接手。无请求立即退出。有请求先移入私有目录消费，再做验证。若请求早于当前时间超过 300 秒、来自未来、系统运行超过 300 秒、槽位变化、显式特殊启动模式、升级未结束或已有访客，直接结束 |
-| 最小宿主条件 | [host.sh](../tools/boot-menu/host.sh)等主用户处于前台且 `RUNNING_UNLOCKED`，核对 activity、package、window、input、display、power、thermalservice、SurfaceFlinger、KGSL 和系统 DMA 堆。使用 [Android 16 的用户状态命令](https://android.googlesource.com/platform/frameworks/base/+/android-16.0.0_r1/services/core/java/com/android/server/am/ActivityManagerShellCommand.java#2780)。凭据数据可访问与当前屏幕是否锁定是两个状态 |
+| Android | 已退役的实验模块通过 [Magisk late_start 服务脚本](https://topjohnwu.github.io/Magisk/guides.html#boot-scripts)接手。无请求立即退出。有请求先移入私有目录消费，再做验证。若请求早于当前时间超过 300 秒、来自未来、系统运行超过 300 秒、槽位变化、显式特殊启动模式、升级未结束或已有访客，直接结束 |
+| 最小宿主条件 | 旧宿主脚本等主用户处于前台且 `RUNNING_UNLOCKED`，核对 activity、package、window、input、display、power、thermalservice、SurfaceFlinger、KGSL 和系统 DMA 堆。使用 [Android 16 的用户状态命令](https://android.googlesource.com/platform/frameworks/base/+/android-16.0.0_r1/services/core/java/com/android/server/am/ActivityManagerShellCommand.java#2780)。凭据数据可访问与当前屏幕是否锁定是两个状态 |
 | 只读预检 | 复用选择锁和原启动器。只接受重新绑定的分段 B13 包。`--check host` 要同时通过文件校验、八核在线、无固定预留、桌面内存预算、工作盘身份、KC 和模块配对检查。核对绑定的 Anland 包已安装。预检在写工作盘状态目录和加载模块之前结束 |
 | 一次启动 | 交接前再次检查解锁、设备、服务和时限。启动一次才调用原 `launch.sh --start`，交给原有启动锁、采集、显示和回收流程。无自动重试。`/data/adb/yudi-macos/.fox-result` 保留最近一次请求结果，`checked` 表示通过预检，`shared` 表示本次会话已收到不同的共享帧。桌面仍需独立验收 |
 
@@ -419,7 +421,7 @@ macOS 配置先沿用本机已验证的内存边界和 [4 个虚拟核、6000 Mi
 | 当前窗口 | Zygote、system_server 的包管理、活动、窗口和输入服务，Anland APK，首版保留 SystemUI 与锁屏 | 先不进入普通桌面，不启动无关应用。后续用原生显示消费者接替 Activity，再评估移除 Java 框架 |
 | 本项目 | FKI、xnu.ko、yudi_dma16、yudi_scanout、访客 KC 及配套文件、xm2v-hostcall、M2V、Turnip、display-bridge、运行时库、启动与异常采集 | 相机、定位、蓝牙、媒体应用、云同步、联网和音频均可后接。调试期保留受控的 ADB 恢复通道 |
 
-[启动器](../tools/device-launch/start.sh)用 `am start` 拉起 Anland，并通过 `dumpsys SurfaceFlinger` 等待其 SurfaceView。即便[宿主渲染](../tools/device-launch/host-runtime.sh)可自行启动，[显示桥](../tools/device-launch/bridge-runtime.sh)仍依赖消费者。[已有原生消费者代码](../source/anland/0002-android-consumer-acquire-fence.patch)可复用缓冲和围栏处理。要去掉 Java 框架，下一步是让原生进程直接创建图层、接收输入、处理旋转和屏幕休眠后的重建，沿用 SurfaceFlinger/HWC。只替换窗口所有者，不再增加一层画面转发。参见 [Android 图形架构](https://source.android.com/docs/core/graphics/architecture)。
+早期 Android 实验通过 Anland 的 SurfaceView 接收缓冲和围栏，依赖 APK 和 SurfaceFlinger。参见 [Android 图形架构](https://source.android.com/docs/core/graphics/architecture)。后续独立 REC 方案使用[原生显示端](../tools/boot-native/native.c)。
 
 [本机 OrangeFox 资料](https://github.com/OneFeiFan/device_xiaomi_yudi/blob/ea948e195f842f20c39ee0cc8a1327058ae668b7/docs/features.md)提供触摸、ADSP 和认证依赖。系统的 `/data` 是启用 [FBE](https://source.android.com/docs/security/features/encryption/file-based) 和[元数据加密](https://source.android.com/docs/security/features/encryption/metadata)的 F2FS。设备加密文件可在设备密钥就绪后读取，凭据加密文件仍需正常解锁。实际检查需覆盖工作盘、状态目录、`/data/adb/yudi-macos`、运行库和 Anland 应用数据，不能单凭路径推断。只向 XNU 提供绑定的工作盘，禁止并发写入或把整个 Android 数据分区交给访客。
 

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import re
 
-MODULES = {'xnu','yudi_scanout','yudi_dma16'}
+MODULES = {'xnu','yudi_gpu','yudi_scanout','yudi_dma16'}
 WORKERS = {'insmod','bridge','host','pool','watch','kernel'}
 FAULTS = ('XNU took a fault','XNU panic:', 'guest requested restart','CPU did not leave XNU',
           'linux64_cpu_entry returned','arm_init returned')
@@ -60,7 +60,7 @@ def sample(raw):
             require(tag in ('KTHREADS','LOAN','GUEST','FIRMWARE') and tag not in one,'ambiguous sample')
             one[tag] = row
     require(set(modules)==MODULES and set(workers)==WORKERS and armed,'missing modules, workers or capture')
-    require(one['FIRMWARE'] in ('detached','selected') and one['KTHREADS'].isdigit(),'incomplete residuals')
+    require(one['FIRMWARE'] in ('detached','selected','residual') and one['KTHREADS'].isdigit(),'incomplete residuals')
     require(all(len(items)==2 and (items==['absent','-'] or items[0] in ('coming','live','going','NA'))
                 for items in modules.values()),'invalid module state')
     require(events['supervisor_start']['boot_id']==h['session'].rsplit('-',1)[0],'different boot')
@@ -137,7 +137,8 @@ def classify(before,after=None):
     elif not (returned and loader and supervisor and joined) or unknown:
         state = 'incomplete'
     elif after is None or not (b['profile'] and b['workers']['insmod'][0]=='present'
-                               and b['modules']['xnu'][0] in ('coming','live') and
+                               and b['fw']=='selected' and
+                               all(b['modules'][m][0] in ('coming','live') for m in MODULES) and
                                b['h']['status']=='presented' and HALT not in b['notes'] and
                                not b['events'].get('worker_exit') and b['threads']>=b['cpus']-1):
         state = 'missing_baseline'

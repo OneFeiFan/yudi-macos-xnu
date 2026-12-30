@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Link the opt-in pen bridge against a local B13 runtime without changing the kit."""
+"""Link the pen bridge against the isolated SDK or a local runtime archive."""
 import argparse
 import hashlib
 import json
@@ -48,6 +48,27 @@ def run(*args, cwd=None):
 
 def runtime(kit, work):
     """Read only the regular files in the bridge dependency closure."""
+    # A source build supplies just the six ARM64 libraries. The deployed
+    # DT_NEEDED set is part of DIRECT, so no old executable is needed.
+    manifest = kit/'bridge-sdk.sha256'
+    if manifest.exists() or manifest.is_symlink():
+        require(manifest.is_file() and not manifest.is_symlink(), 'invalid bridge SDK manifest')
+        lib = kit/'lib'
+        require(lib.is_dir() and not lib.is_symlink(), 'invalid bridge SDK directory')
+        require({p.name for p in lib.iterdir()} == LIBS, 'unexpected bridge SDK file set')
+        raw = manifest.read_bytes()
+        contents = {}
+        for n in sorted(LIBS):
+            path = lib/n
+            require(not path.is_symlink() and path.is_file(), 'invalid library: '+n)
+            contents[n] = path.read_bytes()
+        expected = [hashlib.sha256(data).hexdigest()+'  lib/'+n for n, data in contents.items()]
+        require(raw.decode().splitlines() == expected, 'incomplete bridge SDK or changed library')
+        (work/'lib').mkdir()
+        for n, data in contents.items():
+            (work/'lib'/n).write_bytes(data)
+        (work/'bridge-sdk.sha256').write_bytes(raw)
+        return hashlib.sha256(raw).hexdigest()
     archive = kit/'host'/HOST
     digest = sha(archive)
     for folder, name in ((kit, 'host/'+HOST), (kit/'host', HOST)):
@@ -113,7 +134,8 @@ def verify_abi(work, binary):
     paths = {lib: work/'lib'/lib for lib in LIBS}
     paths[binary.name] = binary
     needed = dependencies(binary)
-    require(needed == dependencies(work/ORIGINAL), 'direct dependencies changed from original')
+    baseline = DIRECT if (work/'bridge-sdk.sha256').is_file() else dependencies(work/ORIGINAL)
+    require(needed == baseline, 'direct dependencies changed from original')
     tables = {name: symbols(path) for name, path in paths.items()}
     verify_bridge(needed, tables[binary.name][0], binary.read_bytes())
     for lib in LIBS:
@@ -203,12 +225,13 @@ def build(kit, repo, vulkan, out):
                 'protocol': {'tablet_events': [13, 14, 15, 16], 'record_bytes': 8,
                              'records_per_sample': 3, 'type': 0x5950},
                 'cc': run(CC, '-dumpfullversion').strip(), 'runtime_sha256': runtime(kit, work)}
-        meta['original_sha256'] = sha(work/ORIGINAL)
+        meta['original_sha256'] = None if (work/'bridge-sdk.sha256').exists() else sha(work/ORIGINAL)
         meta['libs'] = {'lib/'+f: sha(work/'lib'/f) for f in sorted(LIBS)}
         meta.update(compile_bridge(work, vulkan, binary))
         meta.update(verify_abi(work, binary))
         meta['bridge_sha256'] = sha(binary)
-        require(meta['bridge_sha256'] != meta['original_sha256'], 'unchanged original bridge')
+        if meta['original_sha256'] is not None:
+            require(meta['bridge_sha256'] != meta['original_sha256'], 'unchanged original bridge')
         (result/'bridge.json').write_text(json.dumps(meta, indent=2, sort_keys=True)+'\n')
         result.rename(out)
         print('pen bridge', meta['bridge_sha256'], 'verified ARM64 link; no deployment')

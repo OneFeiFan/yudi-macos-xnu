@@ -3,8 +3,7 @@
 """Exercise the opt-in copy and guest probe, using generated small fixtures."""
 import errno
 import json
-from contextlib import redirect_stdout
-from io import StringIO
+from uuid import UUID
 import hashlib
 import os
 from pathlib import Path
@@ -19,12 +18,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'tools/boot-menu/storage/resize'))
 import grow
 import maintenance
-import pair
 
-PREVIOUS = runpy.run_path(str(ROOT/'tests/test_rec_resize_pair.py'))
-SAMPLE = PREVIOUS['fixture']['synthetic']
+FIXTURE = runpy.run_path(str(ROOT/'tests/test_rec_resize.py'))
+SAMPLE = FIXTURE['synthetic']
 DATA = SAMPLE()  # existing unmounted 201 KiB fixture; no APFS changes here
-GIB = grow.M*1024
 SHA = hashlib.sha256(DATA).hexdigest()
 
 
@@ -51,7 +48,7 @@ class Copy(Temporary):
         self.assertEqual(self.new.stat().st_nlink,1)
         raw = self.new.read_bytes()
         self.assertEqual(hashlib.sha256(raw).hexdigest(), result['sha256'])
-        self.assertEqual(raw,PREVIOUS['fixture']['blank_copy']())
+        self.assertEqual(raw,FIXTURE['blank_copy']())
         self.assertIn(b'No problems found', subprocess.run(
             ['sgdisk','--verify',self.new],check=True,capture_output=True,env=dict(os.environ,LC_ALL='C')).stdout)
 
@@ -103,44 +100,32 @@ class Copy(Temporary):
         real = os.write
         with patch.object(os,'write',lambda fd,b: real(fd,b[:2048])):
             grow.prepare(self.source,self.new,SHA,1,0)
-        self.assertEqual(self.new.read_bytes(),PREVIOUS['fixture']['blank_copy']())
+        self.assertEqual(self.new.read_bytes(),FIXTURE['blank_copy']())
 
 
-class Handoff(Temporary):
-    choose = PREVIOUS['Switch'].choose
-
+class Capacity(Temporary):
     def setUp(self):
         super().setUp()
         grow.prepare(self.source,self.new,SHA,1,0)
-        self.runtime = self.tmp/'runtime'
-        self.runtime.mkdir(mode=0o700)
-        (self.runtime/'releases').mkdir(mode=0o700)
-        fake = PREVIOUS['fake_release']
-        self.prev, _, a = fake(self.tmp,self.runtime,'c',DATA)
-        self.ready, _, b = fake(self.tmp,self.runtime,'d',self.new.read_bytes())
-        self.bindings = a,b
-        left,right,self.params = maintenance.compare(a,b,self.source,self.new)
-        self.orig,self.next = left['launcher'],right['launcher']
-        self.selector = maintenance.selector(left,right)
-        self.active = self.runtime/'active.conf'
-        self.active.write_text(PREVIOUS['conf'](self.orig))
-        self.active.chmod(0o600)
+        def binding(path, letter):
+            group = UUID(int=10)
+            return dict(launcher=letter*64, disk=str(path), inode=path.stat().st_ino,
+                        length=path.stat().st_size, normalized='fixture',
+                        uuids=(UUID(int=1), group, group))
+        self.bindings = binding(self.source,'c'), binding(self.new,'d')
 
-    def test_explicit_mode_only(self):
-        with self.assertRaisesRegex(ValueError,'incomplete'):
-            pair.bind_cold(self.bindings[1],self.new)
-        self.choose('select-resized',ok=False)
-        self.choose('select-maintenance')
-        self.assertEqual(self.active.read_text(),PREVIOUS['conf'](self.next))
-        self.ready.unlink()
-        self.choose('restore-original')
-        self.assertEqual(self.active.read_text(),PREVIOUS['conf'](self.orig))
+    def test_different_software_or_same_copy_rejected(self):
+        before,after = self.bindings
+        for key,value in [('normalized','other'), ('inode',before['inode']),
+                          ('disk',before['disk']), ('launcher',before['launcher'])]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                maintenance.compare(before,dict(after, **{key:value}),self.source,self.new)
 
     def test_private_bound_plan_and_probe_no_host_paths(self):
         before, after, params = maintenance.compare(*self.bindings,self.source,self.new)
         data = maintenance.capacity_plan(before,after,params)
         self.assertEqual(data['candidate']['checksum'], hashlib.sha256(self.new.read_bytes()).hexdigest())
-        self.assertEqual(data['candidate']['inode'], self.ready.stat().st_ino)
+        self.assertEqual(data['candidate']['inode'], self.new.stat().st_ino)
         self.assertEqual(data['new_unallocated_bytes'],grow.M)
         self.assertEqual(data['recovery_lba'],272+grow.M//512)
         self.assertFalse(data['grow_authorized'])
@@ -153,32 +138,12 @@ class Handoff(Temporary):
         with self.assertRaisesRegex(ValueError,'capacity plan'):
             maintenance.capacity_plan(before,after,dict(params,maximum=params['maximum']+1))
 
-    def test_private_bundle_cli(self):
+    def test_copy_cli(self):
         trial = self.tmp/'new.raw'
         result = subprocess.run([sys.executable,'-IB',grow.HERE/'grow.py',self.source,
             '--new-copy',trial,'--cold-sha256',SHA,'--add-mib','1','--reserve-mib','0'],
             capture_output=True,text=True,check=True)
         self.assertEqual(json.loads(result.stdout)['phase'],'gpt_only')
-        target = self.tmp/'private-pair'
-        calls = []
-        argv=['maintenance.py','--image',str(self.tmp/'mock-recovery'),
-              '--old-kit',str(self.tmp/'c'),'--new-kit',str(self.tmp/'d'),
-              '--old-raw',str(self.source),'--new-raw',str(trial),'--output',str(target)]
-        # Only the image checker is a stand-in. No real image, kit or state.
-        previous = os.umask(0o077)
-        try:
-            with patch.object(pair,'checker',return_value=lambda img,kit:calls.append(kit)), \
-                 patch.object(sys,'argv',argv), redirect_stdout(StringIO()) as output:
-                maintenance.main()
-        finally:
-            os.umask(previous)
-        self.assertEqual(calls,[self.tmp/'c',self.tmp/'d'])
-        self.assertIn('YUDI_MAINTENANCE_ONLY',output.getvalue())
-        self.assertNotIn('/data/',output.getvalue())
-        for name in ('SHA256SUMS','capacity.json','guest-probe.sh','select-maintenance.sh'):
-            self.assertEqual((target/name).stat().st_mode&0o777,0o600)
-        subprocess.run(['sha256sum','--quiet','-c','SHA256SUMS'],cwd=target,check=True)
-        self.assertFalse(json.loads((target/'capacity.json').read_text())['grow_authorized'])
 
     def test_mismatched_maintenance_copy(self):
         with self.new.open('r+b') as f:
