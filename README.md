@@ -2,7 +2,7 @@
 
 小米 Pad 6 Max 14（yudi）的 macOS 26B123 实验环境。当前主线使用 OrangeFox、YudiGpu、TurnipMetal、macOS 原生 Wi‑Fi 和 NFS。
 
-**原生显卡已在平板注册，桌面验收尚未通过。** 内核集合、两个宿主模块、显卡服务、触控板显示端、显示桥、Wi‑Fi、共享网络、蓝牙和维护工具按同一份清单验收。另有[独立启动试验包](tools/gpu-native/launch/README.md)，首次实机验证在编译服务加载插件时失败。不要把离线目录装入平板的 releases，也不要把历史记录当作安装说明。
+**原生显卡已在平板上驱动 macOS 桌面。** [独立启动试验包](tools/gpu-native/launch/README.md)已完成 Safari 多窗口负载和 4K Main10 前台播放。锁屏、唤醒、解锁和解锁后的组合负载仍待验证。内核集合、两个宿主模块、显卡服务、触控板显示端、显示桥、Wi‑Fi、共享网络、蓝牙和维护工具按同一份清单核对。不要把离线目录装入平板的 releases，也不要把历史记录当作安装说明。
 
 ## 开始
 

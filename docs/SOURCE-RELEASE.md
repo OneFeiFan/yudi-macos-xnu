@@ -2,11 +2,15 @@
 
 原生组件的构建和验收以 [REC-AI-GUIDE.md](REC-AI-GUIDE.md) 为准。源码清单在 [source-inputs.json](../manifests/source-inputs.json)，二进制核对值在 [native-components.json](../manifests/native-components.json)。源码和私有构建输入分开保管。导出后先检查文件清单和摘要，再用固定输入在新目录装配并对照 NATIVE-INPUT.json。可恢复的历史记录不属于当前的安装候选。
 
+## 何时归档
+
+正式里程碑交付、准备发布或明确要求交付时，集中核对下列材料。日常修复按[日常排障](REC-AI-GUIDE.md#日常排障)处理。单项验证、失败、暂停和交接只保留必要的改动、证据与恢复信息。已有备份覆盖本次风险时直接复用。唯一数据或故障现场有丢失风险时立即保全。
+
 ## 历史版本的归档记录
 
 下文保留旧版本的配套和恢复说明。旧显卡、启动及发布工作流已撤出当前源码，请勿对当前工作区执行历史操作。
 
-每轮结束时分别留下可公开的源码、与实测对应的组件清单，以及仅供本机恢复的历史。把新设备需要的步骤写进构建和安装说明。已有工作盘上能运行，只能说明该组合在原环境中可用。
+旧版曾在每轮结束时分别留下可公开的源码、与实测对应的组件清单，以及仅供本机恢复的历史。把新设备需要的步骤写进构建和安装说明。已有工作盘上能运行，只能说明该组合在原环境中可用。
 
 ## 发布前检查
 
@@ -44,12 +48,12 @@ printf '导出和构建目录 %s\n' "$work"
 
 ## B13 候选
 
-请从[直接渲染构建说明](GPU-B13.md)选择普通或诊断源码。两端使用同一提交、同一种模式。保留 A5 对照，不沿用其插件或宿主摘要。[B13 交付清单](B13-DELIVERY.md)说明可选套件、首装、升级与验收依赖。请从干净导出运行 `python3 -B -m unittest discover -s tests -p 'test_b13_delivery.py'`。回环测试需要 Ruby，缺少时会标记为跳过。使用 `python3 -B -m unittest discover -s tests -p test_b13_helpers.py` 验证采样、视频回执、工具包和传输。Android 和 macOS 原生构建分别由 B13 工作流的 Linux 和 macOS 作业负责。
+请从[直接渲染构建说明](https://github.com/OneFeiFan/yudi-macos-xnu/blob/be90c1b58316bc69a10f0e45b5b19731025ee909/docs/GPU-B13.md)选择普通或诊断源码。两端使用同一提交、同一种模式。保留 A5 对照，不沿用其插件或宿主摘要。[B13 交付清单](https://github.com/OneFeiFan/yudi-macos-xnu/blob/be90c1b58316bc69a10f0e45b5b19731025ee909/docs/B13-DELIVERY.md)说明可选套件、首装、升级与验收依赖。请从干净导出运行 `python3 -B -m unittest discover -s tests -p 'test_b13_delivery.py'`。回环测试需要 Ruby，缺少时会标记为跳过。使用 `python3 -B -m unittest discover -s tests -p test_b13_helpers.py` 验证采样、视频回执、工具包和传输。Android 和 macOS 原生构建分别由 B13 工作流的 Linux 和 macOS 作业负责。
 
 ## A5 的边界
 
-- [A5 实测清单](../manifests/host-m2v-a5-20261219.json)对应试验工作盘。[直接通信工作流](../.github/workflows/m2v-ring-probes.yml)需单独手动运行，同一提交构建 arm64e Metal 插件和 ARM64 宿主。[访客内核工作流](../.github/workflows/hosted-kernel.yml)另行处理八个驱动和 KC。详见[构建说明](BUILD-RUNTIME.md)。
-- [默认安装套件](../.github/workflows/install-kit.yml)仍选择原来的图形组件。当前源码包不能证明在空白设备上可自动安装 A5。默认安装器接入、采样工具、自动播放程序和完整压力编排仍需补齐。原始磁盘、设备身份、固件、SDK 和测试现场均不随源码分发。
+- [A5 实测清单](https://github.com/OneFeiFan/yudi-macos-xnu/blob/be90c1b58316bc69a10f0e45b5b19731025ee909/manifests/host-m2v-a5-20261219.json)对应试验工作盘。[直接通信工作流](https://github.com/OneFeiFan/yudi-macos-xnu/blob/be90c1b58316bc69a10f0e45b5b19731025ee909/.github/workflows/m2v-ring-probes.yml)需单独手动运行，同一提交构建 arm64e Metal 插件和 ARM64 宿主。[访客内核工作流](https://github.com/OneFeiFan/yudi-macos-xnu/blob/be90c1b58316bc69a10f0e45b5b19731025ee909/.github/workflows/hosted-kernel.yml)另行处理八个驱动和 KC。详见[构建说明](https://github.com/OneFeiFan/yudi-macos-xnu/blob/be90c1b58316bc69a10f0e45b5b19731025ee909/docs/BUILD-RUNTIME.md)。
+- [默认安装套件](https://github.com/OneFeiFan/yudi-macos-xnu/blob/be90c1b58316bc69a10f0e45b5b19731025ee909/.github/workflows/install-kit.yml)仍选择原来的图形组件。当前源码包不能证明在空白设备上可自动安装 A5。默认安装器接入、采样工具、自动播放程序和完整压力编排仍需补齐。原始磁盘、设备身份、固件、SDK 和测试现场均不随源码分发。
 
 ## 私有恢复演练
 
