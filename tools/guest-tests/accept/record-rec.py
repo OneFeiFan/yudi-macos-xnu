@@ -29,7 +29,7 @@ test "$(cat /sys/module/xnu/parameters/disk)" = "$disk"
 test "$(cat /sys/module/firmware_class/parameters/path)" = "$slot/firmware"
 base="$disk.yudi/visible-ab/zero-diag-recovery-$session"
 test "$(head -n 1 "$out/frame-source")" = "$base"
-test -s "$out/ready"
+test -f "$out/ready"
 for f in finished incident guest-fault; do test ! -e "$out/$f"; done
 test -r "$base.frames.csv"
 test -r /sys/class/kgsl/kgsl-3d0/snapshot/faultcount

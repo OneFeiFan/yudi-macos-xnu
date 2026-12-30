@@ -36,7 +36,7 @@ bound() {
  test "$(head -n 1 "$out/frame-source")" = "$b"
 }
 bound
-test -s "$out/ready"
+test -f "$out/ready"
 grep -q ' stream_ready source=' "$out/guest-events.log"
 for f in finished incident guest-fault; do test ! -e "$out/$f"; done
 H=$(cat "$b.host.pid"); B=$(cat "$b.bridge.pid"); I=$(cat "$b.insmod.pid")

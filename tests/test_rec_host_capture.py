@@ -20,6 +20,19 @@ class Monitor(unittest.TestCase):
             with self.assertRaises(ValueError):
                 tool['command'](*(args[:i]+['a;bad']+args[i+1:]))
 
+    def test_empty_ready_marker(self):
+        watch = (Path(__file__).resolve().parents[1]/'tools/guest-tests/accept/watch-rec.sh').read_text()
+        with tempfile.TemporaryDirectory() as out:
+            marker = Path(out)/'ready'
+            for script in (tool['REMOTE'], watch):
+                line, = (line for line in script.splitlines() if '"$out/ready"' in line)
+                def ready():
+                    return subprocess.run(['sh', '-c', 'out=$1; '+line, 'marker', out]).returncode == 0
+                self.assertFalse(ready())
+                marker.touch()
+                self.assertTrue(ready())
+                marker.unlink()
+
     def test_loss(self):
         for suffix,result in [(b'',1),(b'FINISHED 13.44\n',0), (b'FINISHED \n',1),
                               (b'INCIDENT 13.12 scanout_incomplete\nFINISHED 13.44\n',1)]:
