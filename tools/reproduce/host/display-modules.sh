@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Offline ARM64 external display modules. No installation or guest build.
+# Offline ARM64 display modules and optional native XNU host. No installation or guest build.
 set -euo pipefail
 umask 077
-[[ $# == 2 ]] || { echo "usage: $0 FKI_OUTPUT NEW_DIRECTORY" >&2; exit 2; }
+native=0
+if [[ ${1-} == --native ]]; then native=1; shift; fi
+[[ $# == 2 ]] || { echo "usage: $0 [--native] FKI_OUTPUT NEW_DIRECTORY" >&2; exit 2; }
 here=$(dirname "$(realpath -e "$0")")
 project=$(realpath -e "$here/../../..")
 ack=$(realpath -e "$1")
@@ -39,7 +41,44 @@ for m in graphics/host graphics/scanout-provider/yudi-scanout; do
     printf '%s\n' '-gfc82a10560ea-dirty' >"$scratch/$m/.scmversion"
 done
 printf '%s\n' '-gbe90c1b58316-dirty' >"$scratch/yudi-gpu/.scmversion"
-(cd "$scratch"; find graphics yudi-gpu -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) >"$scratch/results/source.sha256"
+
+if (( native )); then
+    # Prepare the native FKI host module strictly from the pinned source checkout.
+    x="$project/source/xnulinux"
+    wifi="$project/tools/boot-menu/wifi"
+    mkdir -p "$scratch/xnulinux/xnu-patches"
+    cp -R "$x"/{xnu-ko,iosurface_import.h,shared_scanout.h} "$scratch/xnulinux/"
+    cp -R "$x/xnu-patches/include" "$scratch/xnulinux/xnu-patches/"
+    module="$scratch/xnulinux/xnu-ko"
+    for patchfile in "$x/fki-memory/xnu-ko.patch" "$x/fki-memory/host-service.patch" "$wifi/scan-host.patch"; do
+        patch -s --batch --forward --fuzz=0 -d "$module" -p1 < "$patchfile"
+    done
+    cp "$x/fki-memory"/{loan,host-loan,host-exchange,host-service}.h "$module/"
+    python3 -IB - "$project" "$scratch" "$module" <<'PY_MODULE'
+from pathlib import Path
+import runpy
+import shutil
+import sys
+
+project, stage, module = map(Path, sys.argv[1:])
+menu = project / "tools/boot-menu"
+fit = runpy.run_path(str(menu / "memory/fit/project.py"))
+fit["project"](stage / "fit")
+shutil.copyfile(stage / "fit/fki_extents.h", module / "fki_extents.h")
+leave = runpy.run_path(str(menu / "wifi/leave-stage.py"))["stage"](stage / "leave")
+shutil.copyfile(leave / "leave-slot.h", module / "leave-slot.h")
+native = runpy.run_path(str(menu / "wifi/native/stage.py"))["rec"](stage / "radio")
+for f in ("scan-abi.h", "scan-host.h", "scan-slot.h"):
+    shutil.copyfile(native / f, module / f)
+PY_MODULE
+    patch -s --batch --forward --fuzz=0 -d "$module" -p1 < "$wifi/after-disk.patch"
+    cp "$gpu/host/gpu-link.h" "$gpu/wire.h" "$module/"
+    patch -s --batch --forward --fuzz=0 -d "$module" -p1 < "$gpu/host/xnu-ko.patch"
+    cp "$scratch/yudi-gpu/.scmversion" "$module/.scmversion"
+fi
+inputs=(graphics yudi-gpu)
+if (( native )); then inputs+=(xnulinux); fi
+(cd "$scratch"; find "${inputs[@]}" -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) >"$scratch/results/source.sha256"
 
 # These absolute strings occur in the deployed DWARF. Never open a previous
 # build tree. The two views are read-only mounts of the same new FKI export.
@@ -58,7 +97,7 @@ bwrap --die-with-parent --unshare-net --unshare-pid --clearenv \
     --ro-bind "$ack/out/common" "$a/build-out/common" --ro-bind "$ack/out/common" "$b/out/common" \
     --ro-bind "$scratch/display.mk" "$a/build-out/common/Makefile" \
     --ro-bind "$scratch/native.mk" "$b/out/common/Makefile" \
-    --bind "$scratch" "$src" --chdir "$src" bash -seu -- "$a/build-out/common" "$b/out/common" <<'BUILD'
+    --bind "$scratch" "$src" --chdir "$src" bash -seu -- "$a/build-out/common" "$b/out/common" "$native" <<'BUILD'
 dma=$PWD/graphics/host
 scan=$PWD/graphics/scanout-provider/yudi-scanout
 gpu=$PWD/yudi-gpu
@@ -67,6 +106,13 @@ PATH=/clang/bin:$PATH make -j1 -C "$1" "${args[@]}" M="$dma" KCFLAGS=-DYUDI_SCAN
 PATH=/clang/bin:$PATH make -j1 -C "$1" "${args[@]}" M="$scan" KBUILD_EXTRA_SYMBOLS="$dma/Module.symvers" modules
 PATH=/usr/lib/llvm-14/bin:$PATH make -j1 -C "$2" "${args[@]}" M="$gpu" CC=clang AS=clang GCC_TOOLCHAIN=/ ccflags-remove-y= \
     "KCFLAGS=-ffile-prefix-map=$gpu=yudi-gpu" modules
+if [[ $3 == 1 ]]; then
+    module=$PWD/xnulinux/xnu-ko
+    PATH=/usr/lib/llvm-14/bin:$PATH make -j12 -C "$2" "${args[@]}" M="$module" CC=clang AS=clang GCC_TOOLCHAIN=/ ccflags-remove-y= \
+        "KCFLAGS=-Wno-unused-but-set-variable -ffile-prefix-map=$module=xnulinux/xnu-ko" AFLAGS_world.o=-g0 \
+        "KBUILD_EXTRA_SYMBOLS=$dma/Module.symvers $scan/Module.symvers $gpu/Module.symvers" modules
+    cp "$module/xnu.ko" results/
+fi
 cp "$dma/yudi_dma16.ko" "$scan/yudi_scanout.ko" "$gpu/yudi_gpu.ko" results/
 BUILD
 (
@@ -77,7 +123,17 @@ BUILD
 c07dad8d08975767ab54b54f8d9273b97dc680d2b133e599f89baf089f6cc2be  yudi_scanout.ko
 322cd227e3583041c470163045bb899d1907fd8dd8545162cf16ac96a5627d2a  yudi_gpu.ko
 EOF
+    if (( native )); then
+        python3 -IB - "$project/manifests/native-components.json" <<'CHECK' | sha256sum -c -
+import json, sys
+from pathlib import Path
+
+expected = json.loads(Path(sys.argv[1]).read_bytes())["files"]["modules/xnu.ko"]
+print(expected, " xnu.ko")
+CHECK
+    fi
 )
 mv -Tn "$scratch/results" "$target"
 test ! -e "$scratch/results"
 echo DISPLAY_MODULES_EXACT
+if (( native )); then echo NATIVE_HOST_MODULE_EXACT; fi

@@ -42,7 +42,22 @@ def names(group):
     return sorted(result)
 
 
+def normalize_concurrency(name, data, expected):
+    # Soong embeds a host-dependent per-package Go compiler setting. Only
+    # accept the observed variant when the entire result matches the lock.
+    if name == 'soong/build.twrp_yudi.ninja':
+        key = b'\ng.bootstrap.parallelCompile = -c 8\n'
+        if data.count(key) == 1:
+            candidate = data.replace(key, b'\ng.bootstrap.parallelCompile = -c 2\n')
+            if sha256(candidate).hexdigest() == expected:
+                print('Matched locked Go compile concurrency in', name)
+                return candidate
+    return data
+
+
 def freeze(group, target):
+    pinned = {name: digest for digest, name in
+              (line.split('  ', 1) for line in LOCK.read_text().splitlines())}
     target.mkdir()
     rows = []
     for name in names(group):
@@ -50,6 +65,7 @@ def freeze(group, target):
         need(src.is_file() and not src.is_symlink(), 'expected regular text: '+name)
         raw = src.read_bytes()
         check_text(name, raw)
+        raw = normalize_concurrency(name, raw, pinned.get(name))
         dst = target / (name + '.gz')
         dst.parent.mkdir(parents=True, exist_ok=True)
         with dst.open('xb') as f:

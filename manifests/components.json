@@ -142,7 +142,8 @@
       "label": "蓝牙、文件助手和维护工具",
       "required": [
         "tools/boot-menu/rec-tools/pack.py",
-        "tools/reproduce/host/build.py"
+        "tools/reproduce/host/build.py",
+        "tools/reproduce/host/display-modules.sh"
       ],
       "watch": [
         "tools/boot-menu/rec-tools/*",
@@ -195,21 +196,30 @@
       "required": [
         "tools/gpu-native/build/payload.sh",
         "tools/gpu-native/build/kit.py",
+        "tools/gpu-native/launch/shared.py",
+        "tools/gpu-native/launch/shared-lock.json",
+        "tools/reproduce/host/freedreno_icd.json",
+        "tools/reproduce/host/producer.py",
+        "tools/reproduce/host/producer.sha256",
+        "tools/reproduce/host/runtime-scripts.patch",
+        "tools/reproduce/host/runtime-ubuntu.json",
+        "tools/reproduce/host/shared.py",
         "manifests/native-components.json"
       ],
       "watch": [
         "manifests/rec-inputs.json",
-        "tools/gpu-native/build/*"
+        "tools/gpu-native/build/*",
+        "tests/test_gpu_native_shared.py"
       ]
     },
     "shared-rec": {
       "state": "retiring",
-      "label": "固定旧 REC 归档中的共享输入",
+      "label": "启动包对固定 REC 归档的依赖",
       "required": [
         "tools/gpu-native/launch/package.py"
       ],
       "replacement": "payload",
-      "until": "共享库、固件、探针和基础输入全部有独立来源，隔离装配不再打开旧归档，整包内容和权限通过比对。"
+      "until": "55 项共享文件已经独立复现。等启动所需的固件、探针和基础输入均有独立来源，完整启动包装配不再打开旧归档且内容、权限通过核对后退役。"
     },
     "desktop": {
       "state": "active",

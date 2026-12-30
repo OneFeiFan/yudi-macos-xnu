@@ -32,7 +32,13 @@
 
 首次播放时 Safari 遮挡了播放器。用系统 `open -n` 把播放器带到前台后，22 秒的 3840×2160 Main10 片段输出 528 帧 x420 IOSurface，两次面板采样均显示视频且画面有变化。片尾回到静止桌面时，采集器仍处于 active，触发一次 `presentation_stalled`。重新采集时，窗口能放大和恢复，WindowServer 进程未变。后续测试应核对前台窗口与屏幕画面，确认所有动态负载结束后及时切到 idle。锁屏和解锁后的组合负载仍待验证。
 
+## 独立核对运行文件
+
+[共享文件构建和装配](../../reproduce/host/README.md#独立装配-rec-数据)只使用本轮输出、源码和固定上游输入。[数据装配器](shared.py)分开核对 55 项共享文件和 [17 项原生组件](../../../manifests/native-components.json)。[共享清单](shared-lock.json)中 53 项固定，另两项为恢复镜像输入清单和显式指定的工作盘路径。该入口不打开旧 REC 归档或目标磁盘，也不生成启动器。回执始终标明 `bootable=false`。
+
 ## 离线复现
+
+下列步骤描述有完整配套材料时的原启动包流程。独立重建时不从旧归档或设备补件。
 
 先按[组件说明](../../../docs/REC-AI-GUIDE.md)生成 `WORK/native` 及其输入。此处所有命令都从源码根目录执行，输出留在私有目录。
 
@@ -50,6 +56,8 @@ python3.11 -IB "$G/launch/migration.py" "$BUILD/metal.tgz" "$PREVIOUS_METAL_SHA2
 bash "$G/build/diagnostics.sh" "$DIAG"
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags='-s -w' -o "$BUILD/deliver" "$G/launch/deliver.go"
 ```
+
+传送工具也已使用 OrangeFox 16 源码所带的 Linux Go 1.23.4 从空缓存构建。系统 PATH 没有 Go 时，将上面传送工具行中的 `go` 改为 `"$FOX16/prebuilts/go/linux-x86/bin/go"` 即可。宿主蓝牙仍使用其锁定工具链。
 
 用短命令 `bash tools/gpu-native/build/metal.sh "$SDK" "$WORK"` 时使用同一套工具和补丁。预先将源码和已校验的依赖放在 `$WORK/TurnipMetal` 与 `$WORK/inputs`。输出目录 `$WORK/release` 必须尚不存在。
 

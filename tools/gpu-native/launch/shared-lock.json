@@ -1,0 +1,214 @@
+{
+  "MACOS-BUILD": {
+    "sha256": "ab18153e7f8e2357719ab452b2aca4b8b37842e34ad871a8c96f524b34ec2561",
+    "mode": "0600"
+  },
+  "bin/yudi-rec-mem": {
+    "sha256": "efcde944c6551d36753915ce6bb6f93ef162e82cdba3826da35102ecae975707",
+    "mode": "0700"
+  },
+  "capture-startup-kernel.sh": {
+    "sha256": "890e1c219e8a548a6756c06b887a22dcfa99fdb27500b3518bd4bb41d3d59f65",
+    "mode": "0700"
+  },
+  "lib/ld-linux-aarch64.so.1": {
+    "sha256": "acdf33063ca493829e874f3f458e6f4f7d5fbb7ced05837a10a09d246a277455",
+    "mode": "0700"
+  },
+  "lib/libX11-xcb.so.1": {
+    "sha256": "184488e82500e347251f9c31c4a9535b828e669208976c8f8bda6926bc977f7d",
+    "mode": "0600"
+  },
+  "lib/libXau.so.6": {
+    "sha256": "6fff1a9d4b5bc4d91df752b12600f8aedcd8ac33ea01a48295326675243d68c0",
+    "mode": "0600"
+  },
+  "lib/libXdmcp.so.6": {
+    "sha256": "84b6623297efd8eb43f98af678acbb68ca31de7617dab042a1dcc7c6feb8a2ea",
+    "mode": "0600"
+  },
+  "lib/libbsd.so.0": {
+    "sha256": "6c5348ee0e1777f13e148b7492fa311b6f65adb0dc21a001a67ebc18948e6b3e",
+    "mode": "0600"
+  },
+  "lib/libc.so.6": {
+    "sha256": "6eed7e5389a9d692988c624d153b1b963a3d4a8759985b0d6db215c7514f7c4e",
+    "mode": "0700"
+  },
+  "lib/libdisplay_producer.so": {
+    "sha256": "3eb7b2a888a9431870c513d87cda17fe500867326a12ab5a970181e0b015f6e8",
+    "mode": "0600"
+  },
+  "lib/libdrm.so.2": {
+    "sha256": "efa8992c21c657acb37e3fa63653161b53a9d73a0828851c9b725fa5e35cadf3",
+    "mode": "0600"
+  },
+  "lib/libexpat.so.1": {
+    "sha256": "598f7d8ae4cbb6cf5b7a0971808658e6f4427f0314782a0dd1b1ba8b13d22984",
+    "mode": "0600"
+  },
+  "lib/libffi.so.8": {
+    "sha256": "9dd873a938c4d7df76912d01f6a28aa4aa73d583bd20485a0dbfe5aa9673a191",
+    "mode": "0600"
+  },
+  "lib/libgcc_s.so.1": {
+    "sha256": "4b1fc3679b4d1a1881b53e8f86c68c204f36964719676f9caf367b44da547926",
+    "mode": "0600"
+  },
+  "lib/libm.so.6": {
+    "sha256": "5324b340093a58cb069cc81fca712b2c4adf8e18925b2839c507338f46a3df47",
+    "mode": "0600"
+  },
+  "lib/libmd.so.0": {
+    "sha256": "30d117046ce9405745e0d0d4722cff121f532913180bbb9425b38d076319ac08",
+    "mode": "0600"
+  },
+  "lib/libpipewire-0.3.so.0": {
+    "sha256": "fd8c3425b8e0598a872707b1eb2b2f58671be9903fe48ed1ac89b6f8ba2ef921",
+    "mode": "0600"
+  },
+  "lib/libstdc++.so.6": {
+    "sha256": "d7f319713aa3467b5692f82173ef1e3c79c5a797baad6cdd093e65cf880b0621",
+    "mode": "0600"
+  },
+  "lib/libvulkan.so.1": {
+    "sha256": "1384294a60185c780fb324dfa87fc3367bdd6e4f71a8307a52c329ca2bcafe0a",
+    "mode": "0600"
+  },
+  "lib/libvulkan_freedreno.so": {
+    "sha256": "33b4acfbc04205d34e57178301b32f06df1539568fcb1e9b37688a3e777163ab",
+    "mode": "0600"
+  },
+  "lib/libwayland-client.so.0": {
+    "sha256": "71579a32aec5488db877ac97cef27b5e2abe5839c8aaba7747ea843d1bcdec11",
+    "mode": "0600"
+  },
+  "lib/libxcb-dri3.so.0": {
+    "sha256": "4570e7ca83e089c71372812b736b4af3a11dfe1921ed9e0226a2bc520dc953b9",
+    "mode": "0600"
+  },
+  "lib/libxcb-present.so.0": {
+    "sha256": "b0f5da60c75def9f56d66fbc471e6da0416679d3fb137774001c30d4f4b0c706",
+    "mode": "0600"
+  },
+  "lib/libxcb-randr.so.0": {
+    "sha256": "f5c3679dfa2a1b229a8e1cef50afc09e6c024fc91d272d2cc79bdaaa25498509",
+    "mode": "0600"
+  },
+  "lib/libxcb-shm.so.0": {
+    "sha256": "340bbe21b876a3900cf9ba0687b070765c166ce23e1e57b08e13fb15ad46fdc7",
+    "mode": "0600"
+  },
+  "lib/libxcb-sync.so.1": {
+    "sha256": "6041f3002eae7ea8275fa7edbe486452fbef8ba1b112607d8c7cf67a5bd020e6",
+    "mode": "0600"
+  },
+  "lib/libxcb-xfixes.so.0": {
+    "sha256": "9c9d5477f37dd0915e67ebd83b0c5654ead17abafff7b22108d0a9f799c9cdcf",
+    "mode": "0600"
+  },
+  "lib/libxcb.so.1": {
+    "sha256": "cc570b1aff9e2ffe32c1add5aa23cb65b041a3615810566bb32efcc0c3f83f28",
+    "mode": "0600"
+  },
+  "lib/libxshmfence.so.1": {
+    "sha256": "725dd805e1d7cfb7109905e10e659757155648fe1dbcd8450be47f90e6c5a48f",
+    "mode": "0600"
+  },
+  "lib/libz.so.1": {
+    "sha256": "52a1d5c0cbffb3596c7f0636cb1af8e131e00eb77ff92d1353057d5161d420d3",
+    "mode": "0600"
+  },
+  "lib/libzstd.so.1": {
+    "sha256": "94001e34823b1b1bdab34c1b55fdd4107c7e0190b700f536df2929028a37d8ce",
+    "mode": "0600"
+  },
+  "modules/yudi_dma16.ko": {
+    "sha256": "7d752265350da3032d66d0f5912fea31347a90f78130081016620c52e4e824df",
+    "mode": "0600"
+  },
+  "modules/yudi_scanout.ko": {
+    "sha256": "c07dad8d08975767ab54b54f8d9273b97dc680d2b133e599f89baf089f6cc2be",
+    "mode": "0600"
+  },
+  "pool-watch.sh": {
+    "sha256": "7224734098f3608dad2055e7c23c9a10a82f37bce24668287b6a2efd991cf94d",
+    "mode": "0700"
+  },
+  "rec-wifi/auto.sh": {
+    "sha256": "6da9ab6830409ddc1d6dfeef3731298de5fdb0455979b22a6c0261e6e26c5fde",
+    "mode": "0700"
+  },
+  "rec-wifi/busybox": {
+    "sha256": "52151e7f322f926b64049cdaa1410dc3ea6485525e0624b05813791c219ae933",
+    "mode": "0700"
+  },
+  "rec-wifi/ld-linux-aarch64.so.1": {
+    "sha256": "acdf33063ca493829e874f3f458e6f4f7d5fbb7ced05837a10a09d246a277455",
+    "mode": "0700"
+  },
+  "rec-wifi/libc.so.6": {
+    "sha256": "6eed7e5389a9d692988c624d153b1b963a3d4a8759985b0d6db215c7514f7c4e",
+    "mode": "0700"
+  },
+  "rec-wifi/libcrypto.so.3": {
+    "sha256": "dfcf0d909d6c3ea0ad05410d54504d2fb92a45a96d1d2918cd40f3e67b0a2ee4",
+    "mode": "0700"
+  },
+  "rec-wifi/libglib-2.0.so.0": {
+    "sha256": "1003d9edb8f9e860310b2c0ddaa1c29deb2fde3cf7268316fe655f4d44022187",
+    "mode": "0700"
+  },
+  "rec-wifi/libm.so.6": {
+    "sha256": "5324b340093a58cb069cc81fca712b2c4adf8e18925b2839c507338f46a3df47",
+    "mode": "0700"
+  },
+  "rec-wifi/libnl-3.so.200": {
+    "sha256": "a4e331c8189a300460ef3da8c3fc6e58e46787ce028775a93dd772514bfa1f89",
+    "mode": "0700"
+  },
+  "rec-wifi/libnl-genl-3.so.200": {
+    "sha256": "30c7635e9990975a7748a189cb622993e8c7f3426456bc3bf31dcf1c69fd00bc",
+    "mode": "0700"
+  },
+  "rec-wifi/libpcre2-8.so.0": {
+    "sha256": "127de4a771344c3fe17cfe896007d618e1fd904dd322a364698fea2d79d363a8",
+    "mode": "0700"
+  },
+  "rec-wifi/libslirp.so.0": {
+    "sha256": "8323b74b15d0636350d559cdbf38ad9b8460f20580c1a45e9cad02ffe1164e0e",
+    "mode": "0700"
+  },
+  "rec-wifi/radio.sh": {
+    "sha256": "51569da41b74b0599a77a3b451e2e7500b5e76616e7c181a4b898cfdeb032278",
+    "mode": "0700"
+  },
+  "rec-wifi/wpa_cli": {
+    "sha256": "010c2e613d2d3a0b35718c51c2337aaf4f0219188bb698254e96e25e97bb2723",
+    "mode": "0700"
+  },
+  "run-startup-worker.sh": {
+    "sha256": "b2e9d88398e5609afb4be5c2410b47f0473027c8bd44765a08d66b172286cc38",
+    "mode": "0700"
+  },
+  "share/freedreno_icd.json": {
+    "sha256": "c1627ae929634e8622bae2ae5a8a5d2efb575a9782e9013d9dada2438907d587",
+    "mode": "0600"
+  },
+  "share/licenses/libwayland-client.so.0/copyright": {
+    "sha256": "99ade79b69c41bfb14b8a0567e9c0acdd858d6d8ad7d3ca4f9da1cfd000954b1",
+    "mode": "0600"
+  },
+  "share/licenses/libxcb-dri3.so.0/copyright": {
+    "sha256": "4f7cb9db6bf6542f5417e3d674c780d3a5fd12291a54d63054fb576ee0cfae80",
+    "mode": "0600"
+  },
+  "share/licenses/libxcb-present.so.0/copyright": {
+    "sha256": "4f7cb9db6bf6542f5417e3d674c780d3a5fd12291a54d63054fb576ee0cfae80",
+    "mode": "0600"
+  },
+  "watch-iosurface-import.sh": {
+    "sha256": "e299e9afc8ec8404a8357042d6a3afa57741b757edf84cc40a166d1522fa2518",
+    "mode": "0700"
+  }
+}

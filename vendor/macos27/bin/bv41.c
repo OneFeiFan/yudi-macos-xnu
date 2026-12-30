@@ -35,6 +35,13 @@ int main(int argc, char **argv) {
   FILE *fo = fopen(argv[2], "wb");
   if (!fo) { perror("open out"); return 1; }
 
+
+  static char input_buffer[1 << 20], output_buffer[1 << 20];
+  if (setvbuf(fi, input_buffer, _IOFBF, sizeof(input_buffer)) != 0 ||
+      setvbuf(fo, output_buffer, _IOFBF, sizeof(output_buffer)) != 0) {
+    fprintf(stderr, "cannot set buffered layer I/O\n");
+    return 1;
+  }
   unsigned char hdr[12];
   unsigned char *src = malloc(64u << 20);
   unsigned char *dst = malloc(64u << 20);

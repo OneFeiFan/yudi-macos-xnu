@@ -38,10 +38,35 @@ bash tools/reproduce/isolated.sh wifi "$P" "$OUT/wifi"
 
 ~~~sh
 export ACK_ROOT
-JOBS=8 bash "$GKI/tools/reproduce-fki.sh" "$PWD" "$OUT/fki"
+JOBS=12 bash "$GKI/tools/reproduce-fki.sh" "$PWD" "$OUT/fki"
 "$P/tools/python/bin/python3" -IB tools/reproduce/host/boot.py \
     "$P/android.img" "$OUT/fki/out/dist/Image" "$OUT/boot.img"
-bash tools/reproduce/host/display-modules.sh "$OUT/fki" "$OUT/display"
+bash tools/reproduce/host/display-modules.sh --native "$OUT/fki" "$OUT/display"
 ~~~
 
 显示模块还需要 LLVM 14。模块的历史版本字符串由 Kbuild 的发布元数据文件提供，目的是复现已测字节。它不表示当前检出有未提交的同名修改。编译路径只在私有挂载空间中出现。当前源码的摘要另存为 `source.sha256`。输出须逐个匹配固定的完整文件摘要。
+
+默认只生成 DMA、Scanout、GPU 三个模块。示例中的 `--native` 同时从源码生成宿主 `xnu.ko`，只链接本轮内核及三个模块的符号表。访客的 `kc.bin` 是另一项输入。
+
+## 独立装配 REC 数据
+
+以下步骤只在需要独立重建时执行。先按上文构建本轮的宿主、Wi-Fi、FKI 与四个模块。`DEVICE` 指向配套的 macOS 橙狐设备仓。`WORK_DISK` 明确写成目标路径，如 `/data/local/tmp/yudi-test/work.img`。命令只生成该路径的文本行，不连接设备。
+
+- `$P/runtime/ubuntu` 按原文件名放置 [Ubuntu ARM64 依赖表](runtime-ubuntu.json)中的 21 个发行包。使用 Ubuntu Ports 的 noble 与 resolute，过期版本可在 [Ubuntu 快照](https://snapshot.ubuntu.com/)按日期取回。`libexpat1` 来自 `20261212T000000Z` 的 noble-updates。另放 [lfdevs 的 Turnip 上游包](https://github.com/lfdevs/mesa-for-android-container/releases/tag/mesa-27.0.0-devel-20261025-r2) `mesa-for-android-container_27.0.0-devel-20261025-r2_debian_trixie_arm64.tar.gz`。构建器核对归档和库文件，仅读取对应的动态库。
+- `$P/runtime/compiler` 按原文件名放置 [编译工具包清单](producer.sha256)中的 Ubuntu 发行包。amd64 来自 jammy，arm64 来自 noble。[生产端库构建器](producer.py)在临时目录解包，使用 QEMU 和 ARM64 GCC 13.3 编译固定 Anland 提交，不安装系统工具。链接显示桥用的临时库不可充当实装库。
+- [脚本补丁](runtime-scripts.patch)只保留 `be90c1b` 中内存回收、无线地址和待连接启动脚本的三处源码变换。[ICD 配置](freedreno_icd.json)沿用 `6241b5d` 的相对库路径。无线客户端 `wpa_cli` 从锁定的上游源码编译。
+
+~~~sh
+export PATH="$P/tools/python/bin:/usr/bin:/bin"
+python3 -IB tools/reproduce/host/shared.py \
+    --private "$P" --ubuntu "$P/runtime/ubuntu" --compiler "$P/runtime/compiler" \
+    --host "$OUT/host/files" --modules "$OUT/display" \
+    --ramdisk "$DEVICE/macos/ramdisk.sha256" --work-disk "$WORK_DISK" \
+    --output "$OUT/shared"
+python3 -IB tools/gpu-native/launch/shared.py \
+    --shared "$OUT/shared/files" --host "$OUT/host/files" \
+    --wifi "$OUT/wifi/files" --modules "$OUT/display" \
+    --work-disk "$WORK_DISK" --output "$OUT/data"
+~~~
+
+两步均输出 `files/` 和 `receipt.json`。第一步核对 55 项共享文件，摘要不符的来源只记录差异。第二步重新核对文件内容、权限、目标路径并合入 17 项原生组件。仅在有同轮独立生成的固件时为第二步指定 `--firmware` 目录。返回码 2 表示有缺项，其他错误看日志。当前结果为 55/55 与 71/72，后者缺 `firmware/kc.bin`。数据目录始终不可直接启动，不含启动探针或基础信任材料。

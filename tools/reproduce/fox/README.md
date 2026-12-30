@@ -33,7 +33,7 @@ FOX16=/home/test/projects/yudi-orangefox/orangefox_16
 DEVICE=/home/test/projects/yudi-orangefox/device-yudi-native
 PRIVATE="$PWD/private/native-26B123"
 WORK="$PWD/out/new-fox"
-YUDI_FOX_JOBS=4 bash tools/reproduce/fox/build.sh "$FOX16" "$DEVICE" "$PRIVATE" "$WORK"
+YUDI_FOX_JOBS=12 bash tools/reproduce/fox/build.sh "$FOX16" "$DEVICE" "$PRIVATE" "$WORK"
 sha256sum "$WORK/recovery.img"
 ~~~
 
@@ -63,6 +63,14 @@ bash tools/boot-menu/build-recovery.sh verify "$FOX16" "$WORK"
 ~~~bash
 GRAPH="$PWD/out/new-fox-graph"
 bash tools/reproduce/fox/configure.sh "$FOX16" "$DEVICE" "$GRAPH"
+FRESH="$GRAPH/private"
+mkdir "$FRESH"
+for name in tools wifi MacOSX26.1.sdk
+do
+    ln -s "$PRIVATE/$name" "$FRESH/$name"
+done
+ln -s "$GRAPH/new-recipe" "$FRESH/fox"
+YUDI_FOX_JOBS=12 bash tools/reproduce/fox/build.sh "$FOX16" "$DEVICE" "$FRESH" "$WORK"
 ~~~
 
-本轮复现采用已锁定的纯文本规则，从空产品树编译。未在本轮低内存环境重新运行完整 Soong 构图，更新配方的高内存入口尚待独立全程核对。
+本轮从源码重新构图，节点和外部输入均匹配。本机 Soong 将 Go 单包编译并发写为 `-c 8`。提取时只有将这一行恢复为 `-c 2` 后整个文件恰好匹配原摘要才会接受变化，其他差异仍由整表比较报告。211 项文本匹配后，使用本轮配方从空产品树编译，镜像通过上述校验。Ninja 的 `-j12` 独立于这个 Go 参数。

@@ -47,7 +47,7 @@ bash "$menu/blueprint-lowmem.sh" "$blueprint" "$w/blueprint"
 sed 's/env -i \$env /env -i GOGC=25 GOMEMLIMIT=2688MiB GOMAXPROCS=2 $env /' \
     "$blueprint/bootstrap/bootstrap.go" > "$w/blueprint/bootstrap/bootstrap.go"
 grep -Fq 'env -i GOGC=25 GOMEMLIMIT=2688MiB GOMAXPROCS=2 $env "$$BUILDER"' "$w/blueprint/bootstrap/bootstrap.go"
-cp "$here"/{recipe.py,order.py} "$w/"
+cp "$here"/{recipe.py,recipe.sha256,order.py} "$w/"
 printf '%s\n' "${BUILD_HOSTNAME:-$(hostname)}" > "$w/host"
 bash "$here/ninja.sh" "$base" "$w" --configure
 cmp "$here/recipe.sha256" "$w/new-recipe/recipe.sha256"

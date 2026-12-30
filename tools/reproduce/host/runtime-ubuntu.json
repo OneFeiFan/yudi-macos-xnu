@@ -1,0 +1,131 @@
+{
+  "pool/main/e/expat/libexpat1_2.6.1-2ubuntu0.9_arm64.deb": {
+    "files": {
+      "lib/libexpat.so.1": "usr/lib/aarch64-linux-gnu/libexpat.so.1.9.1"
+    },
+    "sha256": "347e373112ef9d55394e8cc260a2a0c10e869d85e213373e86e652e37f3fb39d"
+  },
+  "pool/main/g/gcc-14/libgcc-s1_14.2.0-4ubuntu2~24.04.2_arm64.deb": {
+    "files": {
+      "lib/libgcc_s.so.1": "usr/lib/aarch64-linux-gnu/libgcc_s.so.1"
+    },
+    "sha256": "4523d90c86019f5c8c2306694e9406af7e52c77b4ec49712e6a289206bbfd26f"
+  },
+  "pool/main/g/gcc-14/libstdc++6_14.2.0-4ubuntu2~24.04.2_arm64.deb": {
+    "files": {
+      "lib/libstdc++.so.6": "usr/lib/aarch64-linux-gnu/libstdc++.so.6.0.33"
+    },
+    "sha256": "6ddb542639adfbdc851585c20e6bf26c3df8ef5d05f250859fff0d2892348d20"
+  },
+  "pool/main/libb/libbsd/libbsd0_0.12.1-1build1.1_arm64.deb": {
+    "files": {
+      "lib/libbsd.so.0": "usr/lib/aarch64-linux-gnu/libbsd.so.0.12.1"
+    },
+    "sha256": "cdf9ff601244e64482584d9d9b98aa54a573c081ab5956227c737307196c1ce3"
+  },
+  "pool/main/libd/libdrm/libdrm2_2.4.125-1ubuntu0.1~24.04.2_arm64.deb": {
+    "files": {
+      "lib/libdrm.so.2": "usr/lib/aarch64-linux-gnu/libdrm.so.2.125.0"
+    },
+    "sha256": "6ed8a3f9da5fdc36a289503341a608c21fb33b77acf1604c83265c3f70ca9018"
+  },
+  "pool/main/libf/libffi/libffi8_3.4.6-1build1_arm64.deb": {
+    "files": {
+      "lib/libffi.so.8": "usr/lib/aarch64-linux-gnu/libffi.so.8.1.4"
+    },
+    "sha256": "a4d4607144bc599328a913d7312761fd8f4a650d67c7d5058f1f3667d771d37c"
+  },
+  "pool/main/libm/libmd/libmd0_1.1.0-2build1.1_arm64.deb": {
+    "files": {
+      "lib/libmd.so.0": "usr/lib/aarch64-linux-gnu/libmd.so.0.1.0"
+    },
+    "sha256": "c28583825f7191cdc8b6b71c6150e2cbfc29616d6570680e5284fabc19765ea5"
+  },
+  "pool/main/libx/libx11/libx11-xcb1_1.8.7-1ubuntu0.1_arm64.deb": {
+    "files": {
+      "lib/libX11-xcb.so.1": "usr/lib/aarch64-linux-gnu/libX11-xcb.so.1.0.0"
+    },
+    "sha256": "07eda00a142945e2da4e8e122323ec44c295588398657d1e26f9a1ee2817f5d9"
+  },
+  "pool/main/libx/libxau/libxau6_1.0.9-1build6_arm64.deb": {
+    "files": {
+      "lib/libXau.so.6": "usr/lib/aarch64-linux-gnu/libXau.so.6.0.0"
+    },
+    "sha256": "348d0732ff9571f95d6ff18373a93e827bfe00474d792ef5e9071e6dd618605c"
+  },
+  "pool/main/libx/libxcb/libxcb-dri3-0_1.17.0-2ubuntu1_arm64.deb": {
+    "files": {
+      "lib/libxcb-dri3.so.0": "usr/lib/aarch64-linux-gnu/libxcb-dri3.so.0.1.0",
+      "share/licenses/libxcb-dri3.so.0/copyright": "usr/share/doc/libxcb-dri3-0/copyright"
+    },
+    "sha256": "a3f538fb0f99824a36ce248d91d87bba985006cc19554c44eee214482c588368"
+  },
+  "pool/main/libx/libxcb/libxcb-present0_1.17.0-2ubuntu1_arm64.deb": {
+    "files": {
+      "lib/libxcb-present.so.0": "usr/lib/aarch64-linux-gnu/libxcb-present.so.0.0.0",
+      "share/licenses/libxcb-present.so.0/copyright": "usr/share/doc/libxcb-present0/copyright"
+    },
+    "sha256": "511b6c9afab2790d10f808c1bd1a24c81cedeb6600ed1ad517a17c8e9a5ef23b"
+  },
+  "pool/main/libx/libxcb/libxcb-randr0_1.15-1ubuntu2_arm64.deb": {
+    "files": {
+      "lib/libxcb-randr.so.0": "usr/lib/aarch64-linux-gnu/libxcb-randr.so.0.1.0"
+    },
+    "sha256": "d1dc1d06b42da9a332274e34121ff57c6f6c1c155e4fe726c652f80f392ed419"
+  },
+  "pool/main/libx/libxcb/libxcb-shm0_1.15-1ubuntu2_arm64.deb": {
+    "files": {
+      "lib/libxcb-shm.so.0": "usr/lib/aarch64-linux-gnu/libxcb-shm.so.0.0.0"
+    },
+    "sha256": "1d3f59159910a43ec798a0bf467ca2f78d1f9e1351ac04fb8d3db8469d4a516c"
+  },
+  "pool/main/libx/libxcb/libxcb-sync1_1.15-1ubuntu2_arm64.deb": {
+    "files": {
+      "lib/libxcb-sync.so.1": "usr/lib/aarch64-linux-gnu/libxcb-sync.so.1.0.0"
+    },
+    "sha256": "9886f3632d9242c0b5a0235e663455d8a25746b3006bd9f8b4d809f06d757515"
+  },
+  "pool/main/libx/libxcb/libxcb-xfixes0_1.15-1ubuntu2_arm64.deb": {
+    "files": {
+      "lib/libxcb-xfixes.so.0": "usr/lib/aarch64-linux-gnu/libxcb-xfixes.so.0.0.0"
+    },
+    "sha256": "c0842d78979b8c6b904f0fa2049647733a7da7985fbbc6825d0cc071804e4085"
+  },
+  "pool/main/libx/libxcb/libxcb1_1.15-1ubuntu2_arm64.deb": {
+    "files": {
+      "lib/libxcb.so.1": "usr/lib/aarch64-linux-gnu/libxcb.so.1.1.0"
+    },
+    "sha256": "5483e5d19bbfa28e961d951645944e7763e943262ac17e216b2870d83597f319"
+  },
+  "pool/main/libx/libxdmcp/libxdmcp6_1.1.3-0ubuntu6_arm64.deb": {
+    "files": {
+      "lib/libXdmcp.so.6": "usr/lib/aarch64-linux-gnu/libXdmcp.so.6.0.0"
+    },
+    "sha256": "6b96dbbae4e515ac8f32d6dacfcb6afd1266118400a85ae7cb3f887895017f53"
+  },
+  "pool/main/libx/libxshmfence/libxshmfence1_1.3-1build5_arm64.deb": {
+    "files": {
+      "lib/libxshmfence.so.1": "usr/lib/aarch64-linux-gnu/libxshmfence.so.1.0.0"
+    },
+    "sha256": "8764cf3566b060817cd4ad7dd367c45ca29d133d325c4145644cbcbd639830b2"
+  },
+  "pool/main/libz/libzstd/libzstd1_1.5.5+dfsg2-2ubuntu0.1_arm64.deb": {
+    "files": {
+      "lib/libzstd.so.1": "usr/lib/aarch64-linux-gnu/libzstd.so.1.5.5"
+    },
+    "sha256": "6d62f40da7c3602f0faf0d375954f4e18bdb99ce635943b5d7c664bec567fb19"
+  },
+  "pool/main/w/wayland/libwayland-client0_1.24.0-2_arm64.deb": {
+    "files": {
+      "lib/libwayland-client.so.0": "usr/lib/aarch64-linux-gnu/libwayland-client.so.0.24.0",
+      "share/licenses/libwayland-client.so.0/copyright": "usr/share/doc/libwayland-client0/copyright"
+    },
+    "sha256": "8459ccec5bdd6aa15dd1e75ea450d97e514f8448e529c4fd08cc036f23f4235a"
+  },
+  "pool/main/z/zlib/zlib1g_1.3.dfsg-3.1ubuntu2.3_arm64.deb": {
+    "files": {
+      "lib/libz.so.1": "usr/lib/aarch64-linux-gnu/libz.so.1.3"
+    },
+    "sha256": "84536bcf440cf0f988899b24b6c7df32cb9ff9f0dfa97d5e7efcc2dc088d15dc"
+  }
+}

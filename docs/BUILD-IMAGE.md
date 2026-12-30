@@ -14,7 +14,7 @@
 
 ## 1. 准备构建环境
 
-在 Linux 或 WSL2 的 Linux 目录中操作。安装 [ORAS](https://oras.land/docs/installation/)，确认在同一终端可运行 `oras version`。以下以 Ubuntu 为例。
+组装在 Linux 或 WSL2 中运行。分层也可以先用 Windows 上的 Python 3.10 或更新版本下载。使用原 `image --download` 入口时安装 [ORAS](https://oras.land/docs/installation/)。以下以 Ubuntu 为例。
 
 ```sh
 sudo apt update
@@ -28,17 +28,17 @@ python3 -m pip install dissect.hypervisor
 
 ## 2. 下载并校验
 
-在仓库根目录执行以下命令。中断后可重复执行，已校验的层会直接复用。
+在仓库根目录用[分层下载器](../tools/fetch_macos_layers.py)下载。默认直接从 GHCR 获取公开镜像层。
 
 ```sh
 build_dir="$HOME/yudi-build"
 mkdir -p "$build_dir"
-python3 tools/build.py image --download --check-only \
-  --inputs "$build_dir/cache" \
-  --output "$build_dir/base-26B123"
+python3 -IB tools/fetch_macos_layers.py --inputs "$build_dir/cache" --jobs 5
 ```
 
-看到 `Input check passed: 66 layers matched size and SHA-256` 后继续。缓存位于 `$build_dir/cache/layers/`。若有一层校验失败，只移开报错指明的文件再重试。
+直连慢时，在同一缓存改用 `--source nju`，对应[南京大学 GHCR 镜像](https://doc.nju.edu.cn/books/e1654/page/ghcr)。中断后重新运行会按 HTTP Range 继续已有的 `.part`。每层完成后先校验锁定尺寸和摘要，再生成 `.bin`。`Verified 66 public layers` 表示下载完成。若有一层摘要错误，移开日志指明的文件再重试。同一缓存只启动一个下载器，`--jobs` 指定并行层数。
+
+Windows 下载时将 `--inputs` 设为缓存目录。组装时使用该目录的 WSL 路径，例如 Windows 的 `D:\yudi-cache` 在 WSL 为 `/mnt/d/yudi-cache`。
 
 ## 3. 生成基础盘并安装
 

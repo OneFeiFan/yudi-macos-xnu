@@ -1,0 +1,137 @@
+# SPDX-License-Identifier: MIT
+# REC data projections from be90c1b58316bc69a10f0e45b5b19731025ee909
+--- a/radio.sh
++++ b/radio.sh
+@@ -84,5 +84,33 @@
+ echo 1 > /sys/kernel/cnss/fs_ready
+ for i in $(seq 1 35); do
+-    if test -d /sys/class/net/wlan0; then echo YUDI_WIFI_RADIO_READY; exit 0; fi
++    if test -d /sys/class/net/wlan0; then
++# SPDX-License-Identifier: MIT
++# Only run once after a clean REC radio probe, before wpa_supplicant and
++# before OrangeFox can pin a station. The firmware address stays untouched.
++yw_private_station() (
++    set -eu
++    dev=/sys/class/net/wlan0
++    test ! -e /tmp/yudi-wifi/wpa.pid && test ! -e /tmp/yudi-wifi/ctrl/wlan0 || exit 1
++    test ! -e /tmp/yudi-wifi/allow-once || exit 1
++    flags=$(cat "$dev/flags")
++    test "$((flags & 1))" = 0 || exit 1
++    initial=$(cat "$dev/address")
++    raw=$(./busybox od -An -N6 -tx1 /dev/urandom) || exit 1
++    set -- $raw
++    test "$#" = 6 || exit 1
++    for byte do case "$byte" in [0-9a-f][0-9a-f]) ;; *) exit 1 ;; esac; done
++    localmac=$(printf '%02x:%s:%s:%s:%s:%s' "$(((0x$1 & 252) | 2))" "$2" "$3" "$4" "$5" "$6")
++    test "$initial" != "$localmac" || exit 1
++    ./busybox ip link set dev wlan0 address "$localmac" >/dev/null 2>&1 || exit 1
++    test "$(cat "$dev/address")" = "$localmac" || exit 1
++)
++# Preserve discovery if this driver cannot set the address. The station
++# declines private-network confirmation over a universal radio address.
++if yw_private_station; then
++    echo YUDI_WIFI_REC_PRIVATE_READY
++else
++    echo YUDI_WIFI_REC_PRIVATE_UNAVAILABLE >&2
++fi
++echo YUDI_WIFI_RADIO_READY; exit 0; fi
+     sleep 1
+ done
+--- a/capture-startup-kernel.sh
++++ b/capture-startup-kernel.sh
+@@ -8,4 +8,52 @@
+     case "$2" in zero-diag-recovery-?*) ;; *) exit 2 ;; esac
+     case "$2" in *[!a-zA-Z0-9_-]*) exit 2 ;; esac
++# SPDX-License-Identifier: MIT
++# Inserted inside the REC-only lifetime kernel reader. It starts under the
++# selection lock before the ready marker. REC stops it after guest halt.
++rec_vm=/proc/sys/vm
++rec_lease=0
++rec_value() {
++    # REC mksh reads one byte at a time. A sysctl can return EOF at offset one.
++    cat "$rec_vm/$1"
++}
++rec_restore() {
++    [ "$rec_lease" = 1 ] || return 0
++    rec_lease=0
++    if [ "$(rec_value clean_min_ratio)" != 0 ]; then
++        echo 'FKI_REC_VM action=leave reason=changed' >&2
++        return 0
++    fi
++    if printf '%s\n' "$rec_saved" > "$rec_vm/clean_min_ratio" &&
++       [ "$(rec_value clean_min_ratio)" = "$rec_saved" ]; then
++        echo "FKI_REC_VM action=restore clean_min=$rec_saved" >&2
++    else
++        echo 'FKI_REC_VM action=restore-failed' >&2
++        return 1
++    fi
++}
++rec_acquire() {
++    [ "$(getprop init.svc.recovery)" = running ] &&
++        [ "$(getprop ro.product.device)" = yudi ] &&
++        [ "$(getprop twrp.user.0.decrypt)" = 1 ] &&
++        [ -S /tmp/yudi-recovery-live/display.sock ] || return 1
++    rec_enabled=$(rec_value workingset_protection) || return 1
++    rec_saved=$(rec_value clean_min_ratio) || return 1
++    rec_low=$(rec_value clean_low_ratio) || return 1
++    rec_anon=$(rec_value anon_min_ratio) || return 1
++    rec_swap=$(awk '$1=="SwapTotal:" {print $2}' /proc/meminfo) || return 1
++    echo "FKI_REC_VM action=before enabled=$rec_enabled clean_min=$rec_saved clean_low=$rec_low anon_min=$rec_anon swap_kb=$rec_swap" >&2
++    case "$rec_enabled:$rec_saved:$rec_low:$rec_anon:$rec_swap" in
++        1:15:0:15:0) ;;
++        1:0:0:15:0) echo 'FKI_REC_VM action=keep clean_min=0' >&2; return 0 ;;
++        *) echo 'FKI_REC_VM action=refuse reason=unknown-profile' >&2; return 1 ;;
++    esac
++    trap 'rec_restore' EXIT
++    trap 'exit 0' TERM INT
++    rec_lease=1
++    printf '0\n' > "$rec_vm/clean_min_ratio" || return 1
++    [ "$(rec_value clean_min_ratio)" = 0 ] || return 1
++    echo 'FKI_REC_VM action=apply clean_min=0' >&2
++}
++rec_acquire || exit 2
+     printf 'KERNEL_CAPTURE lifetime=recovery max_bytes=67108864 source=dmesg-follow\n' >&2
+     dmesg -w | LC_ALL=C awk -v marker="YUDI_STARTUP_CAPTURE_READY $2" -v budget=67108864 '
+--- a/auto.sh
++++ b/auto.sh
+@@ -9,5 +9,17 @@
+ test "$(getprop twrp.user.0.decrypt)" = 1
+ test ! -d /sys/module/xnu
+-test -S /tmp/yudi-recovery-live/display.sock
++if test "$#" = 1 && test "$1" = offers; then
++    test ! -e /tmp/yudi-recovery-live
++    test -x /system/bin/yudi-wifi-offers
++    # WPA is launched here before start.sh can set the mailbox flag.
++    # Only the checked diagnostic-paired runtime may start a producer.
++    test -s "$(dirname "$0")/../WIFI-ONCE"
++    export YUDI_REC_SCAN=1
++    # The pipe is for checked scanner rows only. Don't leak fd 5 to WPA.
++    exec 5>&1 >/dev/null
++else
++    test "$#" = 0
++    test -S /tmp/yudi-recovery-live/display.sock
++fi
+ here=$(cd "$(dirname "$0")" && pwd -P)
+ state=/tmp/yudi-wifi
+@@ -22,11 +34,18 @@
+ cd "$state/run"
+ if test ! -d /sys/class/net/wlan0; then
+-    sh radio.sh
++    sh radio.sh 5>&-
+ else
+     test -d /sys/module/qca6490
+ fi
+ # Clean only an interrupted lease in this ramdisk. Never signal by pidfile.
+-sh lease.sh recover
+-sh link.sh ready
++sh lease.sh recover 5>&-
++sh link.sh ready 5>&-
++if test "$#" = 1; then
++    test ! -e "$state/lease" && test ! -e "$state/lease.claim" || exit 2
++    test ! -e "$state/allow-once"
++    test -s "$state/wpa.pid"
++    test -S "$state/ctrl/wlan0"
++    exec /system/bin/yudi-wifi-offers >&5 5>&-
++fi
+ # Answer DHCP when en0 first comes up, even if the operator takes minutes
+ # to choose an AP. Early guest traffic is limited to DHCP and ARP by xnu-net.
