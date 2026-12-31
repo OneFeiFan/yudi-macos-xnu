@@ -219,6 +219,28 @@ verify_frames
                         'test',tag,str(len(old)+1)],cwd=tmp,capture_output=True,text=True,check=True)
                     self.assertEqual(result.stdout.strip(),expected,result.stderr)
 
+    def test_wifi_armed_before_firmware_switch(self):
+        text = PKG['launcher_script']('start-main.sh')
+        start = text.index('record event=native_consumer_ready')
+        end = text.index('stage=trace', start)
+        self.assertLess(end, text.index('launch insmod'))
+        block = text[start:end].split('# The keyboard cover', 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'rec-wifi').mkdir()
+            (root/'rec-wifi/auto.sh').write_text(
+                'test "$YUDI_REC_SCAN" = 1 && test "$#" = 0 || exit 3\n'
+                'test ! -e /proc/$$/fd/9 || exit 4\nexit "$RESULT"\n')
+            cmd = ('here=$1; base=$1/run; recovery=1; export RESULT=$2; exec 9>"$base.lock"\n'
+                   'record() { echo "$1"; }\n' + block + 'echo continuing')
+            def replay(rc):
+                return subprocess.run(['sh', '-eu', '-c', cmd, 'test', tmp, str(rc)],
+                                      capture_output=True, text=True, check=True).stdout.splitlines()
+            self.assertEqual(replay(0), ['event=native_consumer_ready', 'continuing'])
+            (root/'WIFI-ONCE').write_text('paired')
+            self.assertEqual(replay(0)[-2:], ['event=wifi_armed', 'continuing'])
+            self.assertEqual(replay(7)[-2:], ['event=wifi_unavailable status=7', 'continuing'])
+
     def test_lifecycle(self):
         s=(DIR/'start-main.sh').read_text()
         checkpoints=['event=capture_ready','insmod "$modules_dir/yudi_gpu.ko"','launch host',

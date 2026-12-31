@@ -1,3 +1,13 @@
+--- a/attach-port.inc
++++ b/attach-port.inc
+@@ -46,6 +46,7 @@
+                     if (cold) IOLog("YudiWifi: first BSD attached after %u s\n",
+                                     (unsigned)(age / leaseTicks));
+                     firstBudget=0;
++                    announce();
+                     disabled=false;
+                     path=Path::idle;
+                     return kIOReturnSuccess;
 --- a/skywalk-family.h
 +++ b/skywalk-family.h
 @@ -36,6 +36,7 @@
@@ -37,7 +47,7 @@
          s->pendingTx = p;
 --- a/skywalk-workloop.inc
 +++ b/skywalk-workloop.inc
-@@ -52,6 +52,37 @@
+@@ -52,6 +52,52 @@
      s->serviceData();
  }
 
@@ -52,6 +62,21 @@
 +        if (open) queue->enable();
 +        else queue->disable();
 +    }
++}
++
++// WCL starts up in a state that only remembers what it is told and passes all
++// of it on once the driver is available. Seven of its managers set themselves up
++// then. WCLConfigManager asks for the hardware address, without which a network
++// with "private address" off is refused before this driver hears of it.
++void YudiStationProbe::announce()
++{
++    enum { YW_RESET_INTERFACE = 0x31, YW_DRIVER_AVAILABLE = 0x37 };
++    unsigned loaded = 1;                    // 0: chip in reset, 1: firmware runs
++    unsigned available[0xf8/4]{1, 0, 1};    // version, -, available
++    session->notifying = true;
++    postMessage(YW_RESET_INTERFACE, &loaded, sizeof loaded, true);
++    postMessage(YW_DRIVER_AVAILABLE, available, sizeof available, true);
++    session->notifying = false;
 +}
 +
 +// WCLNetManager leaves a network when no link quality report with received
@@ -75,7 +100,7 @@
  void YudiStationProbe::settleChoice(IOReturn status)
  {
      if (path != Path::acquiring) return;
-@@ -60,6 +91,8 @@
+@@ -60,6 +106,8 @@
          missed = 0;
          session->rxStatus = kIOReturnSuccess;
          session->rxStep = 0;
@@ -84,7 +109,7 @@
      } else {
          retirePort();
      }
-@@ -79,6 +112,7 @@
+@@ -79,6 +127,7 @@
              IOReturn rc=pollDeparture();
              if (rc!=kIOReturnBusy) IOLog("YudiWifi: REC leave result %x\n", (unsigned)rc);
          }
@@ -92,7 +117,7 @@
          return;
      }
      UInt64 now = mach_continuous_time();
-@@ -121,6 +155,7 @@
+@@ -121,6 +170,7 @@
          if (rc) return retirePort();
          until = now + leaseTicks;
          nextRenewal = now + leaseTicks / 4;
@@ -100,7 +125,7 @@
      }
      // xnu0 has no readable event. Run bounded batches on this station's
      // workloop with the same active/idle intervals as the Ethernet worker.
-@@ -136,6 +171,8 @@
+@@ -136,6 +186,8 @@
      }
      if (disabled || !netService || netToken != claim.lease || !bsdInterface())
          return retirePort();
@@ -109,7 +134,7 @@
      if (delivered || rc == kIOReturnNotReady) missed = 0; // empty FIFO
      else if (++missed >= 8) return retirePort();
      if (wakeTimer->setTimeoutMS(delivered ? 1 : 10) != kIOReturnSuccess)
-@@ -160,6 +197,7 @@
+@@ -160,6 +212,7 @@
                (unsigned)observedLink, (unsigned)(mach_continuous_time() >= until));
      }
      path = Path::retiring;
@@ -117,7 +142,7 @@
      session->bssMHz = 0;
      __builtin_memset(&session->currentBss, 0, sizeof session->currentBss);
      closeAttempts = 0;
-@@ -187,9 +225,27 @@
+@@ -187,9 +240,27 @@
      if (local) pollDeparture();
  }
 
@@ -146,7 +171,7 @@
      if (!status) {
          path = Path::idle;
          if (departure.abi && closeAttempts) pollDeparture();
-@@ -207,20 +263,72 @@
+@@ -207,20 +278,72 @@
      IOLog("YudiStation: native queue retirement deferred to stop (%x)\n", (unsigned)status);
  }
 
@@ -234,7 +259,7 @@
          yw_station identity;
          unsigned char endpoint[6];
      };
-@@ -152,7 +156,13 @@
+@@ -152,7 +156,14 @@
      IOTimerEventSource *wakeTimer = nullptr;
      bool matched = false, requested = false;
      unsigned closeAttempts = 0, missed = 0;
@@ -246,10 +271,11 @@
 +    void resumeChoice();
 +    void dropChoice();
 +    void reportLink(UInt64 now);
++    void announce();
      yw_transfer claim{};
      yw_key choice{};
      yw_depart departure{};
-@@ -522,7 +532,12 @@
+@@ -522,7 +533,12 @@
      // A disconnected radio can be observed before the LEAVE receipt.
      // Only the existing workloop timer (or a LEAVE poll) advances it.
      if (departure.abi && (path==Path::retiring || departure.status==YW_PENDING ||

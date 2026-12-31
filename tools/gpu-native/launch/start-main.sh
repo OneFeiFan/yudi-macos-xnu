@@ -93,7 +93,19 @@ require 'page-group provider is unavailable' test -r /sys/module/yudi_dma16/para
 record "event=disk_identity value=$(stat -c '%i,%s,%Y' "${YUDI_WORK_DISK:?missing bound disk}")"
 require 'recovery consumer unavailable' test -S "$YUDI_RECOVERY_SOCKET"
 record event=native_consumer_ready
-# No automatic association during graphics validation.
+# The QCA firmware is visible only before boot-probe switches the search
+# path. Arm the station and xnu0 without choosing a network. A failed radio
+# must not block an offline desktop or keep the startup lock open.
+if [ "$recovery" = 1 ] && [ -s "$here/WIFI-ONCE" ]; then
+    stage=wifi
+    record event=wifi_start
+    if YUDI_REC_SCAN=1 timeout 48 sh "$here/rec-wifi/auto.sh" > "$base.wifi.log" 2>&1 9>&-; then
+        record event=wifi_armed
+    else
+        record "event=wifi_unavailable status=$?"
+    fi
+    stage=preconditions
+fi
 stage=trace
 record event=stage_start
 trace=/sys/kernel/tracing/instances/$tag
