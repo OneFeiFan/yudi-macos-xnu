@@ -70,7 +70,7 @@
     },
     "anland": {
       "state": "dependency",
-      "label": "Anland 共用协议和显示桥生产端",
+      "label": "Anland 输入解码与回退包显示桥",
       "required": [
         "vendor/anland/common/socket_utils.h",
         "source/graphics/display-bridge/mac-anland-fixed-shared.c"
@@ -79,7 +79,7 @@
         "vendor/anland/common/*",
         "source/graphics/display-bridge/*"
       ],
-      "until": "显示、输入、音频均不再引用协议，显示桥已改用经验证的生产端。"
+      "until": "直显构建仍取用固定版本的输入解码头。音频、输入和回退包均已脱离协议后再移除。"
     },
     "gpu": {
       "state": "active",
@@ -94,7 +94,12 @@
         "tools/gpu-native/build/metal.sh",
         "source/xnulinux/kexts/XnuDisplay/XnuDisplay.cpp",
         "source/xnulinux/kexts/XnuDisplay/CursorPlane.h",
-        "tools/boot-menu/trackpad/cursor-plane.h"
+        "tools/boot-menu/trackpad/cursor-plane.h",
+        "source/xnulinux/xnu-ko/panel.h",
+        "source/xnulinux/fki-memory/panel-host.patch",
+        "tools/boot-native/panel-kms.h",
+        "tools/boot-menu/panel/build.py",
+        "tools/boot-menu/panel/panel.c"
       ],
       "watch": [
         "tools/gpu-native/guest/*",
@@ -109,7 +114,10 @@
         "tests/test_boot_native.c",
         "tests/test_boot_native.sh",
         "tests/test_cursor_plane.c",
-        "source/xnulinux/kexts/XnuDisplay/*"
+        "source/xnulinux/kexts/XnuDisplay/*",
+        "tools/boot-menu/panel/*",
+        "tests/test_panel_kms.c",
+        "tests/test_panel_leases.py"
       ]
     },
     "network": {
@@ -152,7 +160,8 @@
         "tools/boot-menu/build-input-bridge.py",
         "tools/boot-menu/power-wake/*",
         "tools/boot-menu/clock-*",
-        "tools/boot-menu/check-runtime.py"
+        "tools/boot-menu/check-runtime.py",
+        "tools/boot-menu/panel/local-input.*"
       ]
     },
     "host": {
@@ -312,7 +321,9 @@
         "tools/gpu-native/launch/yudi-frames.sh",
         "tools/gpu-native/launch/start-main.sh",
         "tools/gpu-native/launch/install-rec-power.sh",
-        "tools/gpu-native/launch/prepare-watchdog.sh"
+        "tools/gpu-native/launch/prepare-watchdog.sh",
+        "tools/boot-menu/panel/assemble.py",
+        "tools/boot-menu/panel/verify.sh"
       ],
       "watch": [
         "tools/gpu-native/launch/*.sh",
@@ -324,7 +335,8 @@
         "tests/test_gpu_native_launch.py",
         "tests/test_rec_solo.py",
         "tests/rec_solo.sh",
-        "tools/device-launch/README.md"
+        "tools/device-launch/README.md",
+        "tools/boot-menu/panel/*"
       ]
     },
     "pair": {

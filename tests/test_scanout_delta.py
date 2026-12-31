@@ -457,3 +457,163 @@ class ScanoutDelta(unittest.TestCase):
             subprocess.run([os.environ.get('CXX','c++'),'-std=c++17','-O2','-Wall','-Werror',
                             '-I',DRIVER,src,'-o',exe],check=True)
             subprocess.run([exe],check=True,timeout=30)
+
+# The same fixed desktop can instead expose pinned original pages. Exercise
+# XnuDisplay's actual publication/retirement methods with deterministic memory
+# descriptors. The matching scheduler exclusion runs in scanout-writer.cpp.
+PANEL = r"""
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+#include "shared_scanout.h"
+#include "ScanoutWriter.h"
+#include "../scanout-fingerprint.h"
+
+constexpr unsigned kIOReturnSuccess=0, kIOMemoryMapperNone=0;
+using IOByteCount=uint64_t;
+static uint64_t now;
+static uint64_t mach_absolute_time() {return ++now;}
+static unsigned conflicts, samples;
+static void IOLog(const char *message, ...) {
+    if (strstr(message,"YUDI_PANEL_CONFLICT")) ++conflicts;
+    if (strstr(message,"YUDI_SCANOUT_READ")) ++samples;
+}
+struct OSObject {
+    int refs=1;
+    void retain() {++refs;}
+    void release() {assert(--refs>=1);}
+};
+struct IOSurface : OSObject {
+    unsigned sid=1, seed=2, writing=0;
+    int uses=0;
+    bool pinned=false;
+    YudiWriter writer{5,3,3,YudiWriter::Tracked};
+};
+static uint32_t ioSurfaceSurfaceID(IOSurface *s) {return s->sid;}
+static uint32_t ioSurfaceUnlockSeed(IOSurface *s) {return s->seed;}
+static uint32_t ioSurfaceLockSeed(IOSurface *s) {return s->seed+s->writing;}
+static void ioSurfaceBeginUse(IOSurface *s) {assert(++s->uses==1);}
+static void ioSurfaceEndUse(IOSurface *s) {assert(--s->uses==0);}
+extern "C" void yudi_gpu_scanout_writer(const void *p, YudiWriter *writer) {
+    *writer=static_cast<const IOSurface *>(p)->writer;
+}
+extern "C" void *yudi_gpu_panel_pin(const void *p, YudiWriter *w) {
+    auto s=const_cast<IOSurface *>(static_cast<const IOSurface *>(p));
+    *w=s->writer;
+    if (w->defer() || w->state!=YudiWriter::Tracked || s->pinned) return nullptr;
+    s->pinned=true;
+    return s;
+}
+extern "C" void yudi_gpu_panel_unpin(void *pin) {
+    auto s=static_cast<IOSurface *>(pin);
+    assert(s->pinned);
+    s->pinned=false;
+}
+struct IOMemoryDescriptor : OSObject {
+    alignas(64) uint8_t data[1280*800*4]{};
+    int prepared=0;
+    bool fail=false, fault=false, missing=false, changed=false;
+    unsigned prepare() {if (fail) return 1; assert(++prepared==1); return 0;}
+    void complete() {assert(--prepared==0);}
+    uint64_t getLength() {return sizeof(data);}
+    uint64_t getPhysicalSegment(uint64_t off, IOByteCount *len, unsigned) {
+        assert(prepared && off<getLength());
+        *len=16384;
+        return fault && off==16384 ? 1 : 0x900000000ULL+2*off;
+    }
+};
+struct XnuDisplay {
+    // DECLS
+    uint32_t *fFrameSeq;
+    uint32_t fDisplaySerial;
+    uint64_t fSharedPixelCopies, fBootPixelCopies;
+    struct {uint64_t v_width, v_height;} fVideo;
+    struct {unsigned conflicts; bool overlap,swap;} fRetry;
+    struct ScanoutReadSample {uint32_t sid,seed; uint64_t time;} fScanoutReadSamples[2];
+    const uint8_t *surfaceBytes(IOSurface *s, IOMemoryDescriptor *m) {
+        assert(s->uses && s->pinned && m->prepared);
+        if (m->changed) ++s->seed;
+        return m->missing ? nullptr : m->data;
+    }
+};
+"""
+PANEL_CASES = r"""
+int main() {
+    alignas(64) static struct { yudi_scanout_control c; yudi_panel_control panel; } page{};
+    auto &c=page.c;
+    auto &slot=c.slots[0];
+    auto &panel=page.panel;
+    static IOMemoryDescriptor a,b,d;
+    IOSurface first,second,third;
+    second.sid=2; third.sid=3;
+    XnuDisplay display{};
+    display.fVideo={1280,800};
+    display.fFrameSeq=&c.frame_sequence;
+    display.fDisplaySerial=UINT32_MAX-1;
+    c.abi=YUDI_SCANOUT_ABI; c.group_count=250;
+    auto publish=[&]{return display.publishPanel(&first,&a,0,5120);};
+    auto rejected=[&]{
+        assert(!publish() && slot.state==YUDI_SLOT_FREE && !first.pinned);
+        assert(!a.prepared && a.refs==1 && !first.uses && first.refs==1);
+    };
+    rejected(); // No handshake.
+    panel.enabled=YUDI_PANEL_ABI;
+    c.enabled=1; rejected(); c.enabled=0;
+    assert(!display.publishPanel(&first,&a,1,5120));
+    assert(!display.publishPanel(&first,&a,0,5136));
+    first.writing=1; rejected(); first.writing=0;
+    first.writer.completed=2; rejected(); first.writer.completed=3;
+    first.writer.state=YudiWriter::Unknown; rejected(); first.writer.state=YudiWriter::Tracked;
+    a.fail=true; rejected(); a.fail=false;
+    a.fault=true; rejected(); a.fault=false;
+    a.missing=true; rejected(); a.missing=false;
+    a.changed=true; rejected(); a.changed=false;
+    assert(!samples && !display.fPanelPublished);
+
+    a.data[0]=37;
+    assert(publish() && first.pinned && first.uses && a.prepared);
+    assert(samples==1 && a.refs==2 && first.refs==2);
+    assert(slot.serial==UINT32_MAX && slot.state==YUDI_SLOT_READY);
+    assert(slot.fingerprint==yudi_scanout_fingerprint(a.data,sizeof a.data));
+    assert(panel.frames[0].surface_id==first.sid && panel.frames[0].seed==first.seed);
+    for (unsigned j=0; j<250; ++j) assert(slot.groups[j]==0x900000000ULL+j*32768);
+    assert(publish() && display.fPanelPublished==1 && samples==1);
+    slot.state=YUDI_SLOT_READING;
+    display.retirePanel(); assert(first.pinned && !conflicts);
+    assert(display.publishPanel(&second,&b,0,5120));
+    assert(c.slots[1].serial==1 && second.pinned && first.pinned);
+    assert(!publish()); // The earlier frame is still reading.
+    assert(display.publishPanel(&third,&d,0,5120));
+    c.slots[1].state=YUDI_SLOT_READING;
+    display.retirePanel(); assert(first.pinned && second.pinned && third.pinned);
+    slot.state=YUDI_SLOT_FREE; slot.serial=2; // A stale retirement cannot free this pin.
+    display.retirePanel(); assert(first.pinned);
+    slot.serial=UINT32_MAX;
+    display.retirePanel(); assert(!first.pinned && second.pinned && third.pinned);
+    assert(!a.prepared && a.refs==1 && !first.uses && first.refs==1);
+    second.writing=1;
+    display.retirePanel(); display.retirePanel();
+    assert(conflicts==1 && second.pinned);
+    c.slots[1].state=c.slots[2].state=YUDI_SLOT_FREE;
+    display.retirePanel();
+    assert(!second.pinned && !third.pinned && display.fPanelRetired==3);
+    assert(!b.prepared && !d.prepared && second.refs==1 && third.refs==1);
+    assert(!display.fSharedPixelCopies && !display.fBootPixelCopies);
+}
+"""
+
+class PanelScanout(unittest.TestCase):
+    def test_lifetime(self):
+        cpp = (DRIVER / 'XnuDisplay.cpp').read_text()
+        decls = cpp[cpp.index('    struct PanelLease {'):cpp.index('    void publishCursor(')]
+        start = cpp.index('    uint32_t nextDisplaySerial()')
+        decls += cpp[start:cpp.index('    }\n', start) + 6]
+        start = cpp.index('void XnuDisplay::retirePanel()')
+        methods = cpp[start:cpp.index('#endif', start)]
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / 'test.cpp'
+            src.write_text(PANEL.replace('// DECLS', decls) + methods + PANEL_CASES)
+            exe = Path(d) / 'test'
+            subprocess.run([os.environ.get('CXX','c++'),'-std=c++17','-O2','-Wall','-Werror',
+                            '-I',DRIVER,src,'-o',exe],check=True)
+            subprocess.run([exe],check=True,timeout=30)

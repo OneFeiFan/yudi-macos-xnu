@@ -15,3 +15,9 @@ struct YudiWriter {
 };
 
 extern "C" void yudi_gpu_scanout_writer(const void *surface, YudiWriter *out);
+
+// A panel pin is an opaque, single-owner token. It prevents both a later
+// GPU write and destruction of the corresponding GpuSurface until unpin.
+// Neither call waits for the scheduler or the display controller.
+extern "C" void *yudi_gpu_panel_pin(const void *surface, YudiWriter *out);
+extern "C" void yudi_gpu_panel_unpin(void *pin);

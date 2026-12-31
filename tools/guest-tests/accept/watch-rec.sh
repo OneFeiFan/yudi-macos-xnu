@@ -52,7 +52,14 @@ esac
 test -f "$out/ready"
 grep -q ' stream_ready source=' "$out/guest-events.log"
 for f in finished incident guest-fault; do test ! -e "$out/$f"; done
-H=$(cat "$b.host.pid"); B=$(cat "$b.bridge.pid"); I=$(cat "$b.insmod.pid")
+H=$(cat "$b.host.pid"); I=$(cat "$b.insmod.pid")
+if test -s "$b.native.pid" && test ! -e "$b.bridge.pid" && grep -q '^YUDI_PANEL_STARTED$' "$b.native.log"; then
+ B=$(cat "$b.native.pid")
+ test "$B" = "$(cat /tmp/yudi-recovery-live/native.pid)"
+ test "$(readlink -f "/proc/$B/exe")" = "$nd/releases/$rev/rec/yudi-native-display"
+else
+ B=$(cat "$b.bridge.pid")
+fi
 for p in "$H" "$B" "$I"; do
  case "$p" in ''|0*|*[!0-9]*) exit 2;; esac
  test -r "/proc/$p/stat"

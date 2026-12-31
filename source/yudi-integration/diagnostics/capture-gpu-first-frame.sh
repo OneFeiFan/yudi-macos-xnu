@@ -81,6 +81,37 @@ read_buffers() {
     done
     printf 'buffers_attempted=%s\n' "$count" >> "$log"
 }
+# A direct panel has one leased source and no post-scale target in RAM.
+# Request a single diagnostic sample in the KMS owner so the surface is
+# pinned until the read and both GETPLANE checks have completed.
+if [ -s "$session.native.pid" ] && [ ! -e "$session.bridge.pid" ] &&
+   [ "$(cat "$session.native.pid")" = "$bridge" ]; then
+    bridge_matches || exit 1
+    exe=$(readlink -f "/proc/$bridge/exe")
+    case "$exe" in /data/adb/yudi-native/releases/kit-*/rec/yudi-native-display) ;; *) exit 1 ;; esac
+    [ "$(cat /tmp/yudi-recovery-live/native.pid)" = "$bridge" ] || exit 1
+    record_frame before.csv
+    snap=$(mktemp -d /tmp/yudi-recovery-live/read-XXXXXX)
+    "$exe" --sample "${snap##*-}"
+    for t in $(seq 1 50); do
+        if [ -s "$snap/done" ]; then break; fi
+        sleep .04
+    done
+    record_frame after.csv
+    if [ -s "$snap/done" ] && [ "$(stat -c %s "$snap/pixels")" = 4096000 ] && bridge_matches; then
+        fd=$(awk -F'[= ]' '/^source_fd=[0-9]+ captured$/{print $2}' "$snap/done")
+        [ -n "$fd" ] || exit 1
+        cp "$snap/pixels" "$sample/source-$fd.bgra"
+        cat "$snap/done" >> "$log"
+        printf '%s\n' 'panel=captured' 'panel_source=direct_xr24_before_scaler_1280x800' \
+           'pixel_frame_pair=both_mixers_same_fb' 'post_scaler_pixels=unavailable' >> "$log"
+        rm "$snap/done" "$snap/pixels"
+        rmdir "$snap"
+        exit 0
+    fi
+    printf 'panel=unavailable\n' >> "$log"
+    exit 1
+fi
 # PNG compression must not delay the three source reads. Overlap the two
 # captures within the existing collection budget and join before publishing.
 record_frame before.csv

@@ -1,0 +1,177 @@
+"""Exercise the exclusive host's actual panel ioctls without DMA or a tablet."""
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+XNU = Path(__file__).resolve().parents[1] / 'source/xnulinux'
+
+PROGRAM = r"""
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include "shared_scanout.h"
+#include "iosurface_import.h"
+
+typedef uint32_t u32;
+typedef uint64_t u64;
+#define __user
+#define CAP_SYS_RAWIO 1
+#define BUILD_BUG_ON(e) _Static_assert(!(e), #e)
+#define READ_ONCE(x) (x)
+#define WRITE_ONCE(x,v) ((x) = (v))
+#define smp_store_release(p,v) (*(p) = (v))
+#define smp_load_acquire(p) (observe(p), *(p))
+#define cmpxchg(p,a,b) __sync_val_compare_and_swap(p,a,b)
+
+static union {struct yudi_scanout_control control; unsigned char page[16384];} metadata;
+static struct yudi_scanout_control *fb_control = &metadata.control;
+static void *fb_shared[3];
+struct xnufb_ctx {int id;};
+static struct xnufb_ctx owner, other;
+static int privileged, stop_run, mode, fault, inject, result;
+static unsigned fb_width = 1280, fb_height = 800;
+static u64 fb_off = 128ULL << 20;
+static unsigned refresh, exports;
+#define S metadata.control.slots
+
+/* The measured 13,184 MiB pool. Reverse the groups of each surface to
+ * catch accidental contiguous reads. Include the very last owned page. */
+#define BASE 0x840000000ULL
+#define END (BASE + 0x338000000ULL)
+#define START (END - 3 * YUDI_SURFACE_BYTES)
+static struct { struct {u64 pa; void *va;} region; } img = {{BASE, &metadata}};
+static int guest_ram;
+static u32 pixels[3][YUDI_SURFACE_BYTES / 4];
+static void *yudi_ram_va(int *ram, u64 pa, u64 len) {
+    if (ram != &guest_ram || pa < START || pa >= END || len > END - pa)
+        return NULL;
+    unsigned long off = pa - START;
+    unsigned i = off / YUDI_SURFACE_BYTES;
+    unsigned j = YUDI_SURFACE_GROUPS - 1 - (off % YUDI_SURFACE_BYTES) / YUDI_SURFACE_PAGE;
+    return (unsigned char *)pixels[i] + j * YUDI_SURFACE_PAGE + off % YUDI_SURFACE_PAGE;
+}
+static int capable(int cap) { return privileged && cap == CAP_SYS_RAWIO; }
+static int copy_to_user(void *dst, const void *src, size_t n) {
+    if (fault) return 1;
+    memcpy(dst, src, n);
+    return 0;
+}
+#define copy_from_user copy_to_user
+static void xnufb_request_refresh(void) { ++refresh; }
+static int import_owned_groups(const u64 *groups, unsigned int n) {
+    assert(n == YUDI_SURFACE_GROUPS);
+    for (unsigned i = 0; i < n; ++i) {
+        assert(yudi_ram_va(&guest_ram, groups[i], YUDI_SURFACE_PAGE));
+        for (unsigned j = 0; j < i; ++j)
+            if (groups[i] == groups[j]) return -EINVAL;
+    }
+    ++exports;
+    return result;
+}
+static void ready(unsigned i, u32 seq) {
+    assert(S[i].state == YUDI_SLOT_FREE);
+    S[i].serial = seq;
+    yudi_panel(fb_control)->frames[i] = (struct yudi_panel_meta){100+i,seq+2};
+    for (unsigned j = 0; j < YUDI_SURFACE_GROUPS; ++j)
+        S[i].groups[j] = START + (i+1) * YUDI_SURFACE_BYTES - (j+1) * YUDI_SURFACE_PAGE;
+    for (unsigned j = 0; j < YUDI_SURFACE_BYTES/4; ++j)
+        pixels[i][j] = j * 7u + seq;
+    S[i].fingerprint = yudi_scanout_fingerprint(pixels[i], sizeof(pixels[i]));
+    S[i].state = YUDI_SLOT_READY;
+}
+static void observe(void *p) {
+    if (inject && p == &S[1].state) {
+        inject=0;
+        ready(0,UINT32_MAX);
+        ready(1,1);
+    }
+}
+#include "xnu-ko/panel.h"
+
+#define START_PANEL() xnufb_panel_ioctl(&owner, YUDI_PANEL_START, NULL)
+#define NEXT(f) xnufb_panel_ioctl(&owner, YUDI_PANEL_NEXT, &(f))
+#define RETIRE(f) xnufb_panel_ioctl(&owner, YUDI_PANEL_RETIRE, &(f))
+int main(void) {
+    struct yudi_panel_frame a, b, d;
+    assert(START_PANEL()==-EPERM);
+    privileged = 1;
+    assert(START_PANEL()==-ENODEV);
+    mode = 3;
+    fb_shared[0] = &owner;
+    assert(START_PANEL()==-EBUSY);
+    fb_shared[0] = NULL;
+    fb_control->borrowed.enabled = 1;
+    assert(START_PANEL()==-EBUSY);
+    fb_control->borrowed.enabled = 0;
+    assert(START_PANEL()==0 && refresh==1 && START_PANEL()==-EBUSY);
+    assert(yudi_panel(fb_control)->enabled==YUDI_PANEL_ABI && !fb_control->enabled);
+    assert(fb_control->group_count==250 && NEXT(a)==-EAGAIN);
+    assert(xnufb_panel_ioctl(&other,YUDI_PANEL_NEXT,&a)==-EPERM);
+
+    /* A publication during the host scan cannot reorder swaps, including
+     * across wrap. fd 0 is valid. The next frame never retires the first. */
+    inject=1;
+    assert(NEXT(a)==0 && a.index==0 && a.serial==UINT32_MAX && exports==1);
+    assert(S[0].state==YUDI_SLOT_READING && S[1].state==YUDI_SLOT_READY);
+    u64 saved = S[1].groups[1], original = S[0].groups[53];
+    S[0].groups[53] = 0;
+    S[1].groups[1] = original;
+    assert(NEXT(b)==-EADDRINUSE && exports==1);
+    S[0].groups[53] = original;
+    S[1].groups[1] = END;
+    assert(NEXT(b)==-ERANGE);
+    S[1].groups[1] = saved+1;
+    assert(NEXT(b)==-ERANGE);
+    S[1].groups[1] = S[1].groups[2];
+    assert(NEXT(b)==-EINVAL);
+    S[1].groups[1] = saved;
+    S[1].fingerprint++;
+    assert(NEXT(b)==-EBADMSG && exports==1);
+    S[1].fingerprint--;
+    fault=1;
+    assert(NEXT(b)==-EFAULT && exports==1);
+    fault=0;
+    result=-ENOMEM;
+    assert(NEXT(b)==-ENOMEM && S[1].state==YUDI_SLOT_READY);
+    assert(S[0].state==YUDI_SLOT_READING);
+    result=31;
+    assert(NEXT(b)==31 && b.index==1 && b.serial==1);
+    ready(2,2);
+    assert(NEXT(d)==-EBUSY && S[2].state==YUDI_SLOT_READY);
+    assert(S[0].state==YUDI_SLOT_READING && S[1].state==YUDI_SLOT_READING);
+    d=a;
+    d.seed++;
+    assert(RETIRE(d)==-ESTALE);
+    assert(xnufb_panel_ioctl(&other,YUDI_PANEL_RETIRE,&a)==-EPERM);
+    /* Rejected candidate. The previous confirmed front stays on scanout. */
+    assert(RETIRE(b)==0 && RETIRE(b)==-ESTALE && S[0].state==YUDI_SLOT_READING);
+    assert(NEXT(d)==31 && d.index==2);
+    assert(RETIRE(a)==0 && S[2].state==YUDI_SLOT_READING);
+    ready(0,3);
+    assert(NEXT(b)==31 && RETIRE(a)==-ESTALE && S[0].state==YUDI_SLOT_READING);
+    stop_run=1;
+    assert(NEXT(a)==-ESHUTDOWN && RETIRE(d)==0);
+    xnufb_panel_close(&owner);
+    stop_run=0;
+    assert(RETIRE(b)==-EPERM && START_PANEL()==-EBUSY);
+    assert(S[0].state==YUDI_SLOT_READING);
+}
+"""
+
+
+class PanelLeases(unittest.TestCase):
+    def test_host_leases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'leases'
+            subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror',
+                            '-O2', '-I', XNU, '-x', 'c', '-', '-o', exe],
+                           input=PROGRAM, text=True, check=True)
+            subprocess.run([exe], check=True)
+
+
+if __name__ == '__main__':
+    unittest.main()

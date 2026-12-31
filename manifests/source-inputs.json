@@ -1292,6 +1292,22 @@
       "tools/reproduce/isolated.sh",
       "tools/reproduce/wifi/README.md",
       "tools/reproduce/wifi/build.py"
+    ],
+    "panel_direct": [
+      "source/xnulinux/fki-memory/panel-host.patch",
+      "source/xnulinux/xnu-ko/panel.h",
+      "tests/test_panel_kms.c",
+      "tests/test_panel_leases.py",
+      "tools/boot-menu/panel/README.md",
+      "tools/boot-menu/panel/assemble.py",
+      "tools/boot-menu/panel/build.py",
+      "tools/boot-menu/panel/leases.h",
+      "tools/boot-menu/panel/local-input.h",
+      "tools/boot-menu/panel/local-input.patch",
+      "tools/boot-menu/panel/panel.c",
+      "tools/boot-menu/panel/snapshot.h",
+      "tools/boot-menu/panel/verify.sh",
+      "tools/boot-native/panel-kms.h"
     ]
   },
   "complete_trees": [

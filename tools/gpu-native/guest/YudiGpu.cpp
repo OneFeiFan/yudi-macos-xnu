@@ -154,6 +154,19 @@ extern "C" void yudi_gpu_scanout_writer(const void *surface, YudiWriter *out)
         ? YudiScanoutProbe::read(gpu.device, surface) : YudiWriter{};
 }
 
+extern "C" void *yudi_gpu_panel_pin(const void *surface, YudiWriter *out)
+{
+    void *pin = nullptr;
+    *out = __atomic_load_n(&gpu.running, __ATOMIC_ACQUIRE)
+        ? YudiScanoutProbe::read(gpu.device, surface, &pin) : YudiWriter{};
+    return pin;
+}
+
+extern "C" void yudi_gpu_panel_unpin(void *pin)
+{
+    YudiScanoutProbe::unpin(gpu.device, pin);
+}
+
 bool AGXAccelerator::start(IOService *provider)
 {
     if(!IOService::start(provider) || gpu.service || !linux64_hook)return false;

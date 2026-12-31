@@ -15,6 +15,7 @@
 #define COUNT(a) (sizeof(a)/sizeof((a)[0]))
 #define PTR(p) ((uintptr_t)(p))
 enum { WIDTH = 2880, HEIGHT = 1800, PITCH = WIDTH * 4, SLOTS = 2, YUDI_MIXERS = 2 };
+enum { PANEL_SRC_WIDTH = 1280, PANEL_SRC_HEIGHT = 800 };
 struct plane {
     uint32_t id, prop[11];
 };
@@ -23,13 +24,14 @@ struct panel {
     uint32_t fb[SLOTS], gem[SLOTS], conn, crtc, blob, route, mode, active, hz;
     struct plane planes[YUDI_MIXERS];
     unsigned count;
-    int scanning;
+    int scanning, direct;
 };
 
 struct transaction {
     uint32_t ids[3 + YUDI_MIXERS], counts[3 + YUDI_MIXERS], keys[64];
     uint64_t values[64];
     uint32_t n, total;
+    uint64_t flip;
 };
 
 static int put(struct transaction *t, uint32_t obj, uint32_t key, uint64_t value) {
@@ -56,6 +58,8 @@ static int commit_planes(struct panel *p, int slot, int test, struct transaction
     if (put(&t, p->conn, p->route, enable ? p->crtc : 0)) return -1;
     if (initial && (put(&t, p->crtc, p->mode, enable ? p->blob : 0) ||
                     put(&t, p->crtc, p->active, enable))) return -1;
+    // Explicitly include the CRTC whose completion will retire the old lease.
+    if (!initial && t.flip && put(&t, p->crtc, p->active, 1)) return -1;
     for (unsigned i=0; i<p->count; ++i) {
         const struct plane *plane = &p->planes[i];
         const uint32_t *key = plane->prop;
@@ -64,13 +68,17 @@ static int commit_planes(struct panel *p, int slot, int test, struct transaction
         if (!initial) continue;
         if (put(&t, plane->id, key[1], enable ? p->crtc : 0)) return -1;
         if (!enable) continue;
-        uint64_t rect[] = {x<<16, 0, w<<16, HEIGHT<<16, x, 0, w, HEIGHT};
+        const unsigned sw = p->direct ? PANEL_SRC_WIDTH / p->count : w;
+        const unsigned sh = p->direct ? PANEL_SRC_HEIGHT : HEIGHT;
+        uint64_t rect[] = {(i*sw)<<16, 0, sw<<16, sh<<16, x, 0, w, HEIGHT};
         for (unsigned j=0; j<COUNT(rect); ++j)
             if (put(&t, plane->id, key[2+j], rect[j])) return -1;
         if (key[10] && put(&t, plane->id, key[10], i/2)) return -1;
     }
     struct drm_mode_atomic a = {
-        .flags=DRM_MODE_ATOMIC_ALLOW_MODESET | (test ? DRM_MODE_ATOMIC_TEST_ONLY : 0),
+        .flags=DRM_MODE_ATOMIC_ALLOW_MODESET | (test ? DRM_MODE_ATOMIC_TEST_ONLY :
+                                                t.flip ? DRM_MODE_PAGE_FLIP_EVENT : 0),
+        .user_data=t.flip,
         .count_objs=t.n, .objs_ptr=PTR(t.ids), .count_props_ptr=PTR(t.counts),
         .props_ptr=PTR(t.keys), .prop_values_ptr=PTR(t.values)
     };
@@ -155,8 +163,8 @@ static const struct drm_mode_modeinfo *panel_mode(
     return m->hdisplay==WIDTH && m->vdisplay==HEIGHT && m->vrefresh ? m : NULL;
 }
 
-static int setup(struct panel *p, const char *path) {
-    *p=(struct panel){.fd=-1,.dma={-1,-1}};
+static int setup_pipeline(struct panel *p, const char *path, int direct) {
+    *p=(struct panel){.fd=-1,.dma={-1,-1},.direct=direct};
     int fd=p->fd=open(path,O_RDWR|O_CLOEXEC);
     if (fd<0) return -1;
     struct drm_set_client_cap cap={.capability=DRM_CLIENT_CAP_ATOMIC,.value=1};
@@ -213,7 +221,8 @@ static int setup(struct panel *p, const char *path) {
         if (ioctl(fd,DRM_IOCTL_MODE_GETPLANE,&pl) || !(pl.possible_crtcs & crtc_bit) ||
             pl.count_format_types>COUNT(formats) || pl.crtc_id) continue;
         unsigned j=0;
-        while (j<pl.count_format_types && formats[j]!=DRM_FORMAT_XBGR8888) ++j;
+        const uint32_t format=direct ? DRM_FORMAT_XRGB8888 : DRM_FORMAT_XBGR8888;
+        while (j<pl.count_format_types && formats[j]!=format) ++j;
         if (j==pl.count_format_types) continue;
         struct plane candidate={.id=pl.plane_id};
         if (!discover_props(fd,pl.plane_id,DRM_MODE_OBJECT_PLANE,plane_props,candidate.prop,11))
@@ -223,10 +232,16 @@ static int setup(struct panel *p, const char *path) {
     // image. A single 2880-wide plane passes TEST_ONLY but underruns on DSI.
     if (usable!=YUDI_MIXERS) {errno=ENODEV;return -1;}
     p->count=usable;
+    // The direct path tests the actual imported first frame. No target heap.
+    if (direct) return 0;
     int heap=open("/dev/dma_heap/system",O_RDONLY|O_CLOEXEC);
     if (heap<0) return -1;
     int rc=target(p,0,heap) || target(p,1,heap);
     close(heap);
     if (rc) return -1;
     return commit(p,0,1) || commit(p,1,1) ? -1 : 0;
+}
+
+static inline int setup(struct panel *p, const char *path) {
+    return setup_pipeline(p, path, 0);
 }

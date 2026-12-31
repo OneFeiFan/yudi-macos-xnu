@@ -96,6 +96,7 @@ PY_MODULE
     cp "$gpu/host/gpu-link.h" "$gpu/wire.h" "$module/"
     apply_host_patch "$gpu/host/xnu-ko.patch"
     if (( exclusive )); then
+        patch -s --batch --forward --fuzz=0 -d "$module" -p1 < "$x/fki-memory/panel-host.patch"
         profile=$(cat "$ack/exclusive-mib")
         if [[ $profile == 12608 ]]; then
             cp "$pool/compact.h" "$module/fox-claim.h"

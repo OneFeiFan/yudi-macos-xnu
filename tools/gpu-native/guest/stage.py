@@ -24,12 +24,29 @@ EXACT = {
 # Queue-local values alone can repeat when a producer changes queues.
 WRITER = {
     'GpuDevice.h': [
-        ('    GpuMoment written;', '    uint64_t scanout_stamp=0;\n    GpuMoment written;'),
+        ('    GpuMoment written;', '''    // Admission is serialized by lock_. Display retirement need not take it.
+    unsigned panel_lease=0; // 0 free, 1 scanning, 2 scanning with a writer waiting
+    bool panelBlocksWrite() {
+        if(!__atomic_load_n(&panel_lease,__ATOMIC_ACQUIRE))return false;
+        unsigned held=1;
+        return __atomic_compare_exchange_n(&panel_lease,&held,2,false,__ATOMIC_ACQ_REL,
+                                            __ATOMIC_ACQUIRE) || held==2;
+    }
+    uint64_t scanout_stamp=0;\n    GpuMoment written;'''),
         ('    GpuMutex pages_,lock_;',
          '    friend struct YudiScanoutProbe;\n    uint64_t scanout_sequence_=0;\n    GpuMutex pages_,lock_;')],
     'GpuDevice.cpp': [
         ('written={job->queue,job->value};',
          'written={job->queue,job->value};\n                job->surface()[i]->scanout_stamp=++scanout_sequence_;')],
+    'GpuScheduler.cpp': [
+        ('    unsigned ring=job->desktop?', '''    // Defer only writers of the exact displayed IOSurface. Never wait
+    // in submit(), or hold other queues behind this one's display fence.
+    if(!job->skipped)for(unsigned i=0;i<job->writes;++i)
+        if(job->surface()[i]->panelBlocksWrite())return NotYet;
+    unsigned ring=job->desktop?''')],
+    'GpuResidency.cpp': [
+        ('            if(s->jobs)continue;',
+         '            if(s->jobs || __atomic_load_n(&s->panel_lease,__ATOMIC_ACQUIRE))continue;')],
     'GpuPlatform.h': [
         ('    void lock() {IOLockLock(lock_);}', '    bool tryLock() {return IOLockTryLock(lock_);}\n    void lock() {IOLockLock(lock_);}'),
         ('    void lock() {m_.lock();}', '    bool tryLock() {return m_.try_lock();}\n    void lock() {m_.lock();}')],

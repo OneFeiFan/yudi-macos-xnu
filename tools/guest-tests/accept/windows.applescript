@@ -17,7 +17,9 @@ on run argv
    end if
    return "YUDI_WINDOW_NEW action=" & op & " id=" & id of front window
   end if
-  repeat with win in windows
+  -- Closing a window renumbers the ones behind it. Start at the back.
+  repeat with wi from (count of windows) to 1 by -1
+   set win to window wi
    set addr to URL of current tab of win
    if (addr starts with "http://127.0.0.1:18937/") and (addr contains marker) then
     if op is "close" then

@@ -1,0 +1,89 @@
+--- a/keyboard-input.h
++++ b/keyboard-input.h
+@@ -120,25 +120,12 @@
+     if (down && regular && k->regular >= 6)
+         return 0;
+ 
+-    const struct data_msg hdr = {DATA_MSG_INPUT_EVENT, sizeof(struct InputEvent)};
+     struct InputEvent event;
+     memset(&event, 0, sizeof event);
+     event.type = INPUT_TYPE_KEY;
+     event.key.action = down ? INPUT_ACTION_DOWN : INPUT_ACTION_UP;
+     event.key.keycode = (int32_t)code;
+-    uint8_t packet[sizeof hdr + sizeof event];
+-    memcpy(packet, &hdr, sizeof hdr);
+-    memcpy(packet + sizeof hdr, &event, sizeof event);
+-    ssize_t n;
+-    do {
+-        n = send(data, packet, sizeof packet, MSG_DONTWAIT | MSG_NOSIGNAL);
+-    } while (n < 0 && errno == EINTR);
+-    if (n != (ssize_t)sizeof packet) {
+-        // A partial stream frame must not be followed by another message.
+-        if (n >= 0) errno = EIO;
+-        k->broken = true;
+-        return -1;
+-    }
++    local_input(data,&event);
+     k->down[code] = down;
+     k->held = down ? k->held + 1 : k->held - 1;
+     if (regular)
+--- a/trackpad.h
++++ b/trackpad.h
+@@ -50,16 +50,9 @@
+ // Motion may be dropped while the guest is not reading. A button never may.
+ static inline int yt_send(int data, const struct InputEvent *e, bool required)
+ {
+-    const struct data_msg h = {DATA_MSG_INPUT_EVENT, sizeof *e};
+-    uint8_t packet[sizeof h + sizeof *e];
+-    ssize_t n;
+-    if (data < 0) return 0;
+-    memcpy(packet, &h, sizeof h);
+-    memcpy(packet + sizeof h, e, sizeof *e);
+-    do n = send(data, packet, sizeof packet, MSG_DONTWAIT | MSG_NOSIGNAL);
+-    while (n < 0 && errno == EINTR);
+-    if (n == (ssize_t)sizeof packet) return 0;
+-    return !required && n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) ? 0 : -1;
++    (void)required;
++    local_input(data,e);
++    return 0;
+ }
+ 
+ static inline int yt_button(int data, int button, bool pressed)
+--- a/pen-evdev.h
++++ b/pen-evdev.h
+@@ -101,18 +101,10 @@
+         return 0;
+     }
+     if (!near && !r->active && !s->canceled_tip) return 0;
+-    struct {struct data_msg hdr; struct InputEvent ev;} wire[YUDI_PEN_RECORDS];
+-    _Static_assert(sizeof wire==112,"Anland tablet group");
+     for (unsigned j=0;j<YUDI_PEN_RECORDS;++j) {
+-        wire[j].hdr=(struct data_msg){DATA_MSG_INPUT_EVENT,sizeof ev[j]};
+-        wire[j].ev=ev[j];
+-    }
+-    if (near) wire[3].ev.tablet_frame.buttons|=yp_side_keys(r);
+-    ssize_t n;
+-    do { n=send(data,wire,sizeof wire,MSG_DONTWAIT|MSG_NOSIGNAL); } while (n<0 && errno==EINTR);
+-    if (n!=(ssize_t)sizeof wire) {
+-        if (n>=0) errno=EIO;
+-        return -1;
++        struct InputEvent event=ev[j];
++        if (near && j==3) event.tablet_frame.buttons|=yp_side_keys(r);
++        local_input(data,&event);
+     }
+     r->active=near ? i+1 : 0;
+     s->canceled_tip=(flags&TABLET_FLAG_CANCELED) && s->tip;
+--- a/native.c
++++ b/native.c
+@@ -213,10 +213,7 @@
+     // Transform once over the whole display, never within the two DSI halves.
+     ev.touch.x=normalize(in->y)*(WIDTH-1);
+     ev.touch.y=(1-normalize(in->x))*(HEIGHT-1);
+-    struct data_msg msg={DATA_MSG_INPUT_EVENT,sizeof(ev)};
+-    uint8_t packet[sizeof(msg)+sizeof(ev)];
+-    memcpy(packet,&msg,sizeof(msg)); memcpy(packet+sizeof(msg),&ev,sizeof(ev));
+-    if (send(fd,packet,sizeof(packet),MSG_DONTWAIT|MSG_NOSIGNAL)!=(ssize_t)sizeof(packet)) return -1;
++    local_input(fd,&ev);
+     in->sent_x=in->x.value; in->sent_y=in->y.value;
+     in->sent_tracking=in->tracking;
+     in->sent=in->down; in->changed=0;

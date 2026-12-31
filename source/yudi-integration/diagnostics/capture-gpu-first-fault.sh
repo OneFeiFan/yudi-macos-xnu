@@ -107,7 +107,16 @@ deadline_after() { awk -v t="$(uptime_now)" -v seconds="$1" 'BEGIN { print int(t
 whole_uptime() { cut -d . -f 1 /proc/uptime; }
 
 host=$(cat "$session.host.pid")
-bridge=$(cat "$session.bridge.pid")
+display_log=$session.bridge.log
+if [ -s "$session.native.pid" ] && [ ! -e "$session.bridge.pid" ] &&
+   grep -q '^YUDI_PANEL_STARTED$' "$session.native.log"; then
+    bridge=$(cat "$session.native.pid")
+    case "$bridge" in ''|*[!0-9]*) die 'Invalid panel PID' ;; esac
+    [ "$(proc_start "$bridge")" = "$(cat "$session.native.starttime")" ] || die 'Panel changed'
+    display_log=$session.native.log
+else
+    bridge=$(cat "$session.bridge.pid")
+fi
 case "$host:$bridge" in *[!0-9:]*|:*|*:) die 'Invalid host or bridge PID';; esac
 host_start=$(proc_start "$host")
 bridge_start=$(proc_start "$bridge")
@@ -127,7 +136,7 @@ finish() {
     done > "$out/percpu.log"
     dmesg | tail -n 750 > "$out/kernel.tail"
     tail -n 800 "$session.host.log" > "$out/host.tail" || echo 'host tail unavailable' >> "$out/probes.log"
-    tail -n 250 "$session.bridge.log" > "$out/bridge.tail"
+    tail -n 250 "$display_log" > "$out/bridge.tail"
     tail -n 500 "$session.frames.csv" > "$out/frames.tail.csv"
     logcat -b main -b system -d -t 700 -s MiuiSentinel:D MiuiSentinelService:D > "$out/sentinel.tail" 2>&1 || true
     printf '%s\n' "$(uptime_now)" > "$out/finished"
@@ -239,7 +248,7 @@ scan_log() {
             if (NR == 1 && pos > 0) { pos = seen; next }
             pos = seen
             if (kind == "flip-fault.log") {
-                if (/GPU bridge: (vkWaitForFences VkResult=|scanout lease still held|failed flip retired|discarded serial=)/)
+                if (/^YUDI_PANEL_(KMS_ERROR|NEXT:|RETIRE:)/ || /GPU bridge: (vkWaitForFences VkResult=|scanout lease still held|failed flip retired|discarded serial=)/)
                     print >> dest
             } else if (kind == "ring-fault.log") {
                 if (/(^|[[:space:]])renderer_error=1([[:space:]]|$)|renderer start failed|hostcall lost|device_open [(]client version / ||
@@ -250,7 +259,10 @@ scan_log() {
                 row = $0
                 sub(/^[[] *[0-9]+[.][0-9]+[]] +/, "", row)
                 sub(/^fki: darwin console: +/, "", row)
-                if (row ~ /^YUDI_SCANOUT_REJECT sid=[0-9]+ /) print >> dest
+                # A new IOSurface seed can precede a queued, blocked GPU writer.
+                # Preserve it separately from a rejected frame or a failed flip.
+                if (row ~ /^YUDI_PANEL_CONFLICT /) print >> (dest ".seed-events")
+                if (row ~ /^YUDI_PANEL_REJECT / || row ~ /^YUDI_SCANOUT_REJECT sid=[0-9]+ /) print >> dest
                 if (row !~ /^YUDI_SCANOUT_RETRY sid=[0-9]+ /) next
                 if (row ~ / outcome=abandoned([[:space:]]|$)/) print >> dest
                 else if (match(row, / abandoned=[1-9][0-9]*([[:space:]]|$)/) &&
@@ -265,7 +277,7 @@ scan_log() {
     ') || { echo "$file short or invalid read" >> "$out/telemetry-loss.log"; return 1; }
 }
 poll_logs() {
-    if scan_log "$session.bridge.log" "$bridge_meta" "$bridge_cursor" flip-fault.log; then
+    if scan_log "$display_log" "$bridge_meta" "$bridge_cursor" flip-fault.log; then
         bridge_meta=$log_meta
         bridge_cursor=$log_cursor
     fi
@@ -280,7 +292,8 @@ poll_logs() {
 }
 
 live_present_count() {
-    tail -n 20 "$session.bridge.log" | awk '
+    tail -n 20 "$display_log" | awk '
+        /^YUDI_PANEL_FLIP / { value=$NF; sub(/^flips=/, "", value) }
         /^source=/ {
             for (i = 1; i <= NF; i++) if ($i ~ /^presented=[0-9]+$/) {
                 value = $i
@@ -291,7 +304,7 @@ live_present_count() {
 }
 
 baseline=$(cat "$faultcount")
-bridge_meta=$(log_stat "$session.bridge.log")
+bridge_meta=$(log_stat "$display_log")
 bridge_cursor=${bridge_meta##*:}
 host_meta=$(log_stat "$session.host.log")
 host_cursor=${host_meta##*:}
@@ -408,7 +421,7 @@ while :; do
         # candidate stall, then resample immediately if its evidence is stale.
         fresh_presented=$(live_present_count)
         new_frame=$(tail -n 1 "$session.frames.csv" | awk -F, -v prev="$serial" '
-            NF == 5 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $2 + 0 > prev + 0 { print $2 }')
+            (NF == 5 || (NF==13 && $3=="panel" && $4==0 && $5==0)) && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $2 + 0 > prev + 0 { print $2 }')
         now=$(whole_uptime)
         IFS= read -r fresh_phase < "$out/phase"
         if [ -n "$fresh_presented" ] && [ -n "$last_presented" ] &&

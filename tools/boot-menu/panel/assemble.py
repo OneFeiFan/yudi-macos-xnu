@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Derive a new REC desktop from the verified FKI_FOX1 pair. No device I/O."""
+import argparse
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess as sp
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+BASE = 'a04be911459f16a0c6e6e25f7bc1ecc58ceb81af4eac76c7cb40ec278bed64a5'
+REMOVE = {'bridge-runtime.sh','bin/display-bridge','share/freedreno_icd.json'}
+
+
+def digest(p):
+    return sha256(p.read_bytes()).hexdigest()
+
+
+def need(ok, why):
+    if not ok:
+        raise ValueError(why)
+
+
+def write(p, data):
+    p.write_text(json.dumps(data,indent=2,sort_keys=True)+'\n')
+
+
+def change(s,a,b):
+    need(s.count(a)==1,'unexpected input around '+a[:40])
+    return s.replace(a,b)
+
+
+def launch(kit):
+    path=kit/'start-main.sh'
+    s=change(path.read_text(),"""require 'display bridge' test -x "$here/bin/display-bridge" """.rstrip(),
+             """require 'native panel' test -x "$here/rec/yudi-native-display" """.rstrip())
+    s=s[:s.index('# A second KGSL opener')]+"""# Wait for the guest's first timestamp and coherency check before attachment.
+"""+s[s.index('guest_gpu_state()'):]
+    s=s[:s.index('stage=bridge')]+"""stage=panel
+dev=$(cat /sys/class/misc/xnufb/dev)
+if [ ! -e /dev/xnufb ]; then
+    mknod -m 600 /dev/xnufb c "${dev%:*}" "${dev#*:}" || test -c /dev/xnufb || fail 'panel node'
+fi
+test -c /dev/xnufb && test ! -L /dev/xnufb || fail 'invalid panel node'
+test "$(stat -c '%t:%T' /dev/xnufb)" = "$(printf '%x:%x' "${dev%:*}" "${dev#*:}")" || fail 'panel minor'
+"$here/rec/yudi-native-display" --attach || fail 'panel attach'
+"""+s[s.index('stage=ready\nrecord event=launcher_ready'):]
+    path.write_text(change(s,'"$base.bridge.pid"','"$base.native.pid"'))
+    path=kit/'rec/yudi-recovery.sh'
+    s=change(path.read_text(),'        stop_worker bridge bin/display-bridge\n','')
+    s=change(s,'"$native" "$socket" >','"$native" "$socket" "$state/input" "$base.frames.csv" >')
+    s=change(s,'echo "$display" > "$work/native.pid"',"""echo "$display" > "$work/native.pid"
+display_born=$(awk '{sub(/^[0-9]+ [(].*[)] /,"");print $20}' "/proc/$display/stat")
+case "$display_born" in ''|*[!0-9]*) error native-identity ;; esac
+echo "$display" > "$base.native.pid"
+echo "$display_born" > "$base.native.starttime" """.rstrip())
+    s=s[:s.index('# Both clocks use CLOCK_BOOTTIME')]+s[s.index('step=monitor\nif [ -z "$first_error" ]'):]
+    s=change(s,'( verify_frames )','( verify_panel )').replace('$base.shared.log','$base.panel.log')
+    path.write_text(change(s,'presented_after_share; then','panel_presented; then'))
+    path=kit/'rec/yudi-frames.sh'
+    s=path.read_text()
+    s=s[:s.index('# A successful launcher')]+s[s.index('# A worker can exit'):s.index('verify_frames()')]
+    path.write_text(change(s,'worker bridge bin/display-bridge','panel_live')+(HERE/'verify.sh').read_text())
+
+
+def build(base,inputs,out):
+    need(not os.path.lexists(out),'output exists')
+    need(digest(base/'start.sh')==BASE,'expected current FKI_FOX1 pair')
+    need(not any(f.is_symlink() for f in base.rglob('*')),'no symlinks in base')
+    sp.run(['sh','start.sh','--check'],cwd=base,check=True)
+    before={name:h for h,name in [line.split('  ') for line in (base/'sha256.installed').read_text().splitlines()]}
+    need({str(f.relative_to(base)) for f in base.rglob('*') if f.is_file()}==
+         set(before)|{'sha256.installed','start.sh'},'untracked inputs in base')
+    kc=json.loads((inputs/'kc/verify.json').read_text())
+    panel=json.loads((inputs/'display/panel.json').read_text())
+    need(kc['vendor_corecrypto_text_measurement'] and kc['nfs'] and kc['fki_loans'] and
+         kc['kc_sha256']==digest(inputs/'kc/kc.bin') and len(kc['driver_entries'])==7 and
+         b'YUDI_PANEL_READY ' in (inputs/'kc/kc.bin').read_bytes(),'unverified guest')
+    need(panel['schema']=='rec-panel-v1' and panel['sha256']==digest(inputs/'display/yudi-native-display'),
+         'unverified consumer')
+    for name in ('yudi_gpu.ko','yudi_scanout.ko','yudi_dma16.ko'):
+        need(digest(inputs/'modules'/name)==before['modules/'+name],name+' drift')
+    out.parent.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+        slot=Path(tmp)/'slot'
+        kit=slot/'releases/new'
+        for name,h in before.items():
+            need(digest(base/name)==h,'changed input '+name)
+            if name in REMOVE or name.startswith('lib/'):
+                continue
+            (kit/name).parent.mkdir(parents=True,exist_ok=True)
+            shutil.copy(base/name,kit/name)
+        receipt=json.loads((kit/'NATIVE-INPUT.json').read_text())
+        meta=json.loads((kit/'REC-INPUT.json').read_text())
+        pins=receipt['components']
+        del pins['bin/display-bridge']
+        probe=(kit/'boot-probe.sh').read_text()
+        for target,src,n in [('modules/xnu.ko','modules/xnu.ko',2),('firmware/kc.bin','kc/kc.bin',1),
+                             ('rec/yudi-native-display','display/yudi-native-display',0)]:
+            old=pins[target]
+            new=digest(inputs/src)
+            need(probe.count(old)==n and old!=new,'unexpected pin '+target)
+            probe=probe.replace(old,new)
+            if target=="modules/xnu.ko":
+                probe=change(probe,old[:16],new[:16])
+            pins[target]=new
+            shutil.copyfile(inputs/src,kit/target)
+        (kit/'boot-probe.sh').write_text(change(probe,'yudi-shared-copy-only=1',
+                                               'yudi-shared-copy-only=1 yudi-panel-direct=1'))
+        receipt.update(kernel=kc['kernel_sha256'],scanout='panel-direct-v1')
+        write(kit/'NATIVE-INPUT.json',receipt)
+        launch(kit)
+        for name,h in pins.items():
+            need(digest(kit/name)==h,'component changed '+name)
+        meta.update(payload=digest(kit/'NATIVE-INPUT.json'),kc_sha256=kc['kc_sha256'],
+                    panel_script=digest(HERE/'assemble.py'),panel_receipt=digest(inputs/'display/panel.json'))
+        write(kit/'REC-INPUT.json',meta)
+        manifest=kit/'sha256.installed'
+        files=sorted(str(f.relative_to(kit)) for f in kit.rglob('*') if f.is_file())
+        manifest.write_text(''.join(f'{digest(kit/f)}  {f}\n' for f in files))
+        start=kit/'start.sh'
+        start.write_text(change((base/'start.sh').read_text(),digest(base/'sha256.installed'),digest(manifest)))
+        start.chmod(0o700)
+        for f in ('boot-probe.sh','start.sh','start-main.sh','rec/yudi-recovery.sh','rec/yudi-frames.sh'):
+            sp.run(['sh','-n',f],cwd=kit,check=True)
+        sp.run(['sh','start.sh','--check'],cwd=kit,check=True)
+        h=digest(start)
+        rev='kit-'+h[:16]
+        kit.rename(kit.with_name(rev))
+        (slot/'active.conf').write_text(f'revision={rev}\nlauncher_sha256={h}\n')
+        slot.rename(out)
+        print(rev, len(files), 'files', 'removed', len(before)-len(files))
+
+
+if __name__=='__main__':
+    os.umask(0o077)
+    cli=argparse.ArgumentParser(description=__doc__)
+    for field in ('base','inputs','output'):
+        cli.add_argument(field,type=Path)
+    args=cli.parse_args()
+    build(args.base,args.inputs,args.output)

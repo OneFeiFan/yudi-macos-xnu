@@ -133,6 +133,29 @@ YUDI_SCANOUT_LAYOUT_ASSERT(__builtin_offsetof(struct yudi_scanout_control, slots
                           __builtin_offsetof(struct yudi_scanout_control, borrowed) == 12440 &&
                           __builtin_offsetof(struct yudi_scanout_control, surface_access) == 14472 &&
                           sizeof(struct yudi_scanout_control) == 14520, "scanout control ABI");
+/* Opt-in only. The original prefix and its size stay fixed. The panel
+ * extension lives in the remaining bytes of the 16 KiB metadata page.
+ * Acquire enabled before interpreting slots as original IOSurface groups.
+ * READY publishes groups and meta together. READING survives NEXT and
+ * cursor-only updates until explicit retirement of the matching serial. */
+#define YUDI_PANEL_ABI 0x59504431U
+struct yudi_panel_meta {
+    unsigned int surface_id, seed;
+};
+struct yudi_panel_control {
+    unsigned int enabled;
+    struct yudi_panel_meta frames[YUDI_SCANOUT_SLOTS];
+};
+struct yudi_panel_frame {
+    unsigned int index, serial, surface_id, seed, fingerprint;
+};
+static inline struct yudi_panel_control *yudi_panel(struct yudi_scanout_control *control)
+{
+    return (struct yudi_panel_control *)(control + 1);
+}
+YUDI_SCANOUT_LAYOUT_ASSERT(sizeof(struct yudi_scanout_control) +
+                           sizeof(struct yudi_panel_control) <= YUDI_SCANOUT_GROUP_BYTES &&
+                           sizeof(struct yudi_panel_frame) == 20, "panel lease ABI");
 #undef YUDI_SCANOUT_LAYOUT_ASSERT
 
 struct yudi_scanout_install {
@@ -189,4 +212,8 @@ static inline int yudi_scanout_after(unsigned int serial, unsigned int previous)
 #define YUDI_SHADOW_ENABLE _IO('X', 18)
 #define YUDI_BORROW_DISABLE _IO('X', 19)
 #define YUDI_SCANOUT_REARM _IO('X', 20)
+#define YUDI_PANEL_START _IO('X', 21)
+/* NEXT returns a new CLOEXEC DMA-BUF fd on success. */
+#define YUDI_PANEL_NEXT _IOR('X', 22, struct yudi_panel_frame)
+#define YUDI_PANEL_RETIRE _IOW('X', 23, struct yudi_panel_frame)
 #endif
