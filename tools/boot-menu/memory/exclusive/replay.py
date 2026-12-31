@@ -35,6 +35,30 @@ def boot(image, root, case, data, size, model, expected, amount, claim=False, re
         put('-p','-t','i',dt,node,'#address-cells',2)
         put('-t','i',dt,node,'#size-cells',2)
         put(dt,node,'ranges')
+        if LEAN:
+            # Yudi 16 GiB /reserved-memory reusable regions (MiB). The generic
+            # virt fixture folds all but the default 16 MiB CMA into its fixed
+            # reservation, hiding the early sizing change from both boots.
+            regions = {
+                'adsp_heap_region':12, 'audio_cma_region':28, 'cdsp_eva_region':4,
+                'cnss_wlan_region':32, 'demura_heap_region':256, 'linux,cma':32,
+                'mem_dump_region':48, 'non_secure_display_region':512,
+                'qseecom_region':36, 'qseecom_ta_region':32, 'sdsp_region':8,
+                'sp_region':16, 'user_contig_region':64, 'va_md_mem_region':16,
+            }
+            reserved -= sum(regions.values()) - 16
+            for name, mib in regions.items():
+                region = node+'/'+name
+                put('-p','-t','s',dt,region,'compatible','shared-dma-pool')
+                put(dt,region,'reusable')
+                if name == 'linux,cma':
+                    put(dt,region,'linux,cma-default')
+                if name != 'va_md_mem_region':
+                    put('-t','i',dt,region,'alignment',0,4<<20)
+                high = name in ('demura_heap_region','mem_dump_region','va_md_mem_region')
+                put('-t','x',dt,region,'alloc-ranges',int(high),0,
+                    'fffffffe' if high else '0','ffffffff')
+                put('-t','i',dt,region,'size',0,mib<<20)
         put('-p','-t','x',dt,node+'/fixture@90000000','reg',0,'90000000',0,
             format(reserved<<20,'x'))
     finish=rb'FOX_VM (PASS|FAIL)[^\n]*\n' if claim else rb'Memory: \d+K/\d+K available.*\n'
@@ -83,13 +107,24 @@ def boot(image, root, case, data, size, model, expected, amount, claim=False, re
     checked(match and 'Internal error:' not in str(log) and 'Kernel panic' not in str(log),case)
     checked(('early='+expected in joined) if expected else ('early=' not in joined),case+' identity')
     reservations=re.findall(r'reserved_mib=(\d+)',joined)
-    checked(reservations==([str(amount)] if amount is not None else []),case+' pool')
+    if LEAN and case == 'tablet-like-orangefox':
+        checked('FKI_FOX1 cma=mem_dump_region kib=49152 kept_kib=49152' in joined,
+                'preserve the vendor dump table for CNSS')
+    if LEAN and amount:
+        # At least the target, in whole sections, and all in one piece.
+        checked(len(reservations)==1 and int(reservations[0])>amount and int(reservations[0])%128==0,case+' lean pool')
+        LEAN['pool']=int(reservations[0])
+    else:
+        checked(reservations==([str(amount)] if amount is not None else []),case+' pool')
     if extra:
         checked('reserved_mib=0 reason=legacy' in joined, case+' must reject legacy options')
     if claim:
         checked('FOX_VM PASS pool_mib='+str(amount)+' claims=2' in joined,
                 'guest exercise incomplete: '+str(lines[-14:]))
     return int(match[1])
+
+# Set for a kernel built as "12608+", with the pool of the last boot.
+LEAN={}
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
@@ -101,6 +136,9 @@ def main():
     args=ap.parse_args()
     mib=int((args.kernel/'exclusive-mib').read_text())
     image=args.kernel/'out/dist/Image'
+    if (args.kernel/'exclusive-lean').exists():
+        LEAN['pool']=0
+        checked(not args.claim,'the handoff test needs a pool of known size')
     data=args.inputs
     vendor=(data/'vendor_boot.rd').read_bytes()
     fox=(data/'recovery.rd').read_bytes()
@@ -139,6 +177,11 @@ def main():
             checked(abs(baseline-14626308)<4096,'fixture differs from measured free RAM')
             expected=mib if args.budget=='after' else 0
             actual=fixture('tablet-like-orangefox',combined,expected)
+            if LEAN and expected:
+                gain=(LEAN['pool']*1024-baseline+actual)//1024
+                print('lean pool MiB',LEAN['pool'],'saved elsewhere MiB',gain,flush=True)
+                checked(gain>=240 and actual>=1536*1024,'ordinary memory of the host')
+                return
             checked(abs(baseline-actual-expected*1024+(18432 if expected==12608 else 0))<4096,'wrong budget delta')
             if expected:
                 fixture('retain-initrd',combined,0,keep=True)
@@ -154,7 +197,7 @@ def main():
         run('ordinary-android',normal+tail)
         baseline=run('wrong-final-byte',bad)
         reserved=run('orangefox',combined,'matched',mib or None)
-        checked(abs(baseline-reserved-mib*1024+(18432 if mib==12608 else 0))<4096,'reservation accounting')
+        checked(LEAN or abs(baseline-reserved-mib*1024+(18432 if mib==12608 else 0))<4096,'reservation accounting')
         if mib:
             for arg in ('fki.carve_mb=1024','fki.reserve_mb=256','fki_mapped_carve=256M@4G'):
                 boot(image,Path(tmp),arg,combined,16,model,'matched',0,extra=' '+arg)

@@ -596,6 +596,7 @@
             "patches/rec-exclusive/project.py",
             "patches/rec-exclusive/fox.py",
             "patches/rec-exclusive/fki_fox.h.in",
+            "patches/rec-exclusive/fki_lean.h.in",
             "patches/rec-fit/fit.json",
             "patches/rec-fit/kernel.sha256"
           ],

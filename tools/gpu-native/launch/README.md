@@ -170,7 +170,7 @@ macOS 的画面确认显示后，橙狐的界面、文件传输等子进程和�
 - 橙狐退出后的输出写入本次会话的 `*.solo.log`。`YUDI_SOLO_READY before_kb= after_kb=` 为退出前后的 `MemAvailable`，差值是宿主可用内存的净变化，受同期活动影响。macOS 的独占池大小不变。
 - `qseecomd` 保留，安全环境在其他时候也会调用它。
 
-带选择页的恢复镜像自动转到当前选中的运行包，不需要每次启动后运行 `rec/activate.sh`。该镜像由设备树仓库的 `macos/choice/repack.py` 生成，内核须用同一镜像生成指纹，即 `patches/rec-exclusive/build.sh 输出目录 12608 recovery.img`，否则不会预留内存。
+带选择页的恢复镜像自动转到当前选中的运行包，不需要每次启动后运行 `rec/activate.sh`。该镜像由设备树仓库的 `macos/choice/repack.py` 生成，内核须用同一镜像生成指纹，否则不会预留内存。当前[精简宿主](../../boot-menu/memory/exclusive/README.md#精简宿主更大的池)使用 `patches/rec-exclusive/build.sh 输出目录 12608+ recovery.img`，固定容量回退版使用 `12608`。
 
 **选择页实测。** 2026-12-31 在 16 GiB 平板 A 槽读回 `recovery_a 55739d3c`、`boot_a 6d102e83`，运行内核 build ID 为 `b01e43db835cf063af682468e01fb64e52f4f17e`。解锁后自动显示 macOS、安卓（重启）、橙狐。通过橙狐触摸接口点击 macOS，未绑定临时菜单，`solo` 文件不存在。启动包 `kit-251d6ab3363b6f83` 核验通过，`FKI owned` 和 `span` 均为 `0x314000000`，即 12,608 MiB。收到 `YUDI_SOLO_ARMED`、`presented`、`YUDI_SOLO_READY`。宿主可用内存从 1,506,232 KiB 增至 1,764,260 KiB，净增 251.98 MiB。USB 转为 ADB 后自动重连，橙狐服务停止。访客 26B123 的 WindowServer、Finder、Dock 均运行，面板显示锁屏，输入测试密码后可见桌面和 Dock。未测试另外两个按钮及异常恢复。
 

@@ -49,7 +49,32 @@ def pairing(boot,module,notes):
         fit=PROBE['change'](fit,'@'+name+'@',value)
     return fit
 
-def replace_probe(kit,new_module,boot,notes,size,original):
+def render_budget(size,boot_mib,lean):
+    new=(HERE/'budget.sh.in').read_text().replace('@POOL@',str(size)).replace('@BOOT_MIB@',boot_mib)
+    new=new.replace('@LEAN@',str(int(lean)))
+    if size==12608:
+        # The floor is actual free memory, after provisioning Linux,
+        # not a cap on the total size of the host or its CMA reservations.
+        new=PROBE['change'](new,'/ 1024 + 3072','/ 1024 + 256')
+        new=PROBE['change'](new,'-lt 4096 ]; then host_guard=4096','-lt "$floor" ]; then host_guard=$floor')
+        new=PROBE['change'](new,'host_guard + 256','host_guard + 512')
+        # Only the real launch may reclaim after radio/boot image checks.
+        # Never compact or free a page owned by the running guest.
+        new=PROBE['change'](new,'reclaim=0',r'''reclaim=0
+if [ "$check_host$check_memory" = 00 ] && [ "$free_kb" -lt $(((host_guard + 128) * 1024)) ]; then
+    [ ! -e /sys/module/xnu ] && [ -S /tmp/yudi-recovery-live/display.sock ] ||
+        fail 'compact memory owner'
+    sync && echo 3 > /proc/sys/vm/drop_caches || fail 'compact memory reclaim'
+    yudi_fki_budget desktop /proc /sys/module/fki/parameters || fail 'compact free memory'
+    rec_cma_kb=$(awk '$1=="CmaFree:" && $3=="kB"{print $2}' /proc/meminfo)
+    case "$rec_cma_kb" in ""|*[!0-9]*|?????????*) fail 'invalid CmaFree' ;; esac
+    host_guard=$(( (rec_cma_kb + 1023) / 1024 + 256 ))
+    if [ "$host_guard" -lt "$floor" ]; then host_guard=$floor; fi
+    echo "FKI_FOX1 after_cache_reclaim_kib=$free_kb"
+fi''')
+    return new
+
+def replace_probe(kit,new_module,boot,notes,size,original,lean=False):
     file=kit/'boot-probe.sh'
     text=file.read_text()
     rec=json.loads((R/'manifests/native-rec.json').read_bytes())
@@ -64,27 +89,7 @@ def replace_probe(kit,new_module,boot,notes,size,original):
     old=(L/'rec-budget.sh.in').read_text().replace('@BOOT_BYTES@',str(n)).replace('@BOOT_MIB@',boot_mib)
     old+='set -- "ram_mb=$ram" "ram_min_mb=$ram_min" "host_guard_mb=$host_guard"\n'
     old+='if [ -z "$single" ]; then set -- "$@" fki_loan=1; fi\n'
-    new=(HERE/'budget.sh.in').read_text().replace('@POOL@',str(size)).replace('@BOOT_MIB@',boot_mib)
-    if size==12608:
-        # The 1 GiB floor is actual free memory, after provisioning Linux,
-        # not a cap on the total size of the host or its CMA reservations.
-        new=PROBE['change'](new,'/ 1024 + 3072','/ 1024 + 256')
-        new=PROBE['change'](new,'-lt 4096 ]; then host_guard=4096','-lt 1024 ]; then host_guard=1024')
-        new=PROBE['change'](new,'host_guard + 256','host_guard + 512')
-        # Only the real launch may reclaim after radio/boot image checks.
-        # Never compact or free a page owned by the running guest.
-        new=PROBE['change'](new,'reclaim=0',r'''reclaim=0
-if [ "$check_host$check_memory" = 00 ] && [ "$free_kb" -lt $(((host_guard + 128) * 1024)) ]; then
-    [ ! -e /sys/module/xnu ] && [ -S /tmp/yudi-recovery-live/display.sock ] ||
-        fail 'compact memory owner'
-    sync && echo 3 > /proc/sys/vm/drop_caches || fail 'compact memory reclaim'
-    yudi_fki_budget desktop /proc /sys/module/fki/parameters || fail 'compact free memory'
-    rec_cma_kb=$(awk '$1=="CmaFree:" && $3=="kB"{print $2}' /proc/meminfo)
-    case "$rec_cma_kb" in ""|*[!0-9]*|?????????*) fail 'invalid CmaFree' ;; esac
-    host_guard=$(( (rec_cma_kb + 1023) / 1024 + 256 ))
-    if [ "$host_guard" -lt 1024 ]; then host_guard=1024; fi
-    echo "FKI_FOX1 after_cache_reclaim_kib=$free_kb"
-fi''')
+    new=render_budget(size,boot_mib,lean)
     # Keep the stock checks on boot mode, CPU mask and the
     # integrity of the controller, kernel, KC, module and working disk.
     # A pool already outside the buddy allocator must not be budgeted
@@ -167,7 +172,8 @@ def main():
         for k in ('xnu.ko','yudi_dma16.ko'):
             shutil.copyfile(args.modules/k,kit/'modules'/k)
         CHECK['module'](kit/'modules/xnu.ko')
-        replace_probe(kit,new,sha(boot),notes,size,pins['modules/xnu.ko'])
+        replace_probe(kit,new,sha(boot),notes,size,pins['modules/xnu.ko'],
+                      (args.kernel/'exclusive-lean').exists())
         native['components']['modules/xnu.ko']=new
         native['components']['modules/yudi_dma16.ko']=CHECK['DMA_SHA']
         write_json(kit/'NATIVE-INPUT.json',native)

@@ -514,6 +514,7 @@
       "tests/test_rec_keyboard_dock.py",
       "tests/test_rec_layout.py",
       "tests/test_rec_layout_exact.py",
+      "tests/test_rec_lean_pool.py",
       "tests/test_rec_mem_account.py",
       "tests/test_rec_memory_window.py",
       "tests/test_rec_native_receipt.py",

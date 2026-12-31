@@ -1,6 +1,6 @@
 # OrangeFox 独占内存实机记录
 
-2026-12-31 在 16 GiB yudi 上验证。仅用于已有 26B123 桌面的工作盘。FKI 改动在 macOS 的 kernel-rec 仓 `patches/rec-exclusive/`，主仓保留配套模块、启动器和离线复测入口。默认打包和 Android 工作区不变。
+2026-12-31 至 2027-01-01 在 16 GiB yudi 上验证。仅用于已有 26B123 桌面的工作盘。FKI 改动在 macOS 的 kernel-rec 仓 `patches/rec-exclusive/`，主仓保留配套模块、启动器和离线复测入口。默认打包和 Android 工作区不变。
 
 ## 独占构建的变更
 
@@ -8,7 +8,7 @@
 
 独占版 `xnu.ko` 和 `yudi_dma16.ko` 不编入 GPU 借页服务和导出接口，不传 `fki_loan`，也不再提供 `fki_loan_status`。显示继续使用原有共享页导入与扫描输出。Android 的 CMA、KGSL 和普通内存分配保持原样。普通启动包仍使用原来的模块和校验值。旧配对只整套回退，不混用新旧内核或模块。
 
-**2026-12-31 独占内存首轮配套。** 下表记录 `kit-86d8a69be0c0ff6e` 当时的实装摘要。当前 A 槽改用[选择页版](#带系统选择页的橙狐)。回退到原版橙狐时按[当前配套](../../../../docs/CURRENT.md#26b123-开发基线)同时恢复上版 boot、recovery 和桌面包，保留工作盘。更早的内核记录见[回退顺序](#回退顺序)。
+**2026-12-31 独占内存首轮配套。** 下表记录 `kit-86d8a69be0c0ff6e` 当时的实装摘要。当前 A 槽改用[选择页版](#带系统选择页的橙狐)。[当前配套](../../../../docs/CURRENT.md#26b123-开发基线)与上版共用选择页版橙狐，回退时成对恢复 boot 和桌面包，保留工作盘。更早的内核记录见[回退顺序](#回退顺序)。
 
 | 实机核对项 | 标识或 SHA-256 |
 | --- | --- |
@@ -25,7 +25,7 @@
 
 ## 12,608 MiB 的分配与交接
 
-16 GiB 机型的独占池为 12.3125 GiB。此处 1 GiB 指加载阶段实测 MemFree 下限，宿主总量还须容纳橙狐、解密、文件系统、显示和设备 DMA。原版橙狐带桌面空闲时 MemTotal 减 MemAvailable 约 1.5 GiB，CMA 共 1,096 MiB，部分可借作可移动页，二者不能直接相加。当前物理布局实测单段上限 12,668.5 MiB，按 64 MiB 向下对齐。不能把低地址保留区或设备专属内存并入连续池。
+本节记录 16 GiB 机型的固定容量版。当前版本见[精简宿主](#精简宿主更大的池)。此处 1 GiB 指加载阶段实测 MemFree 下限，宿主总量还须容纳橙狐、解密、文件系统、显示和设备 DMA。原版橙狐带桌面空闲时 MemTotal 减 MemAvailable 约 1.5 GiB，CMA 共 1,096 MiB，部分可借作可移动页，二者不能直接相加。原版物理布局实测单段上限 12,668.5 MiB，按 64 MiB 向下对齐。不能把低地址保留区或设备专属内存并入连续池。
 
 在 `arm64_memblock_init()` 前核对机型、设备树兼容串和内存盘指纹。原版橙狐的实机内存盘共 88,978,676 字节，偏移 23,760,920 处的橙狐压缩段长 63,349,120 字节，SHA-256 为 `ea51b374dd5efb32dc569e78405113bd9b038c7c2a0d95ff5ecc9bf9b4c3433c`。仅匹配后在 VFS 初始化前请求预留。解包前需剩余至少 1,680 MiB，计入可释放的内存盘页后至少 1,744 MiB。预留成功后，未显式指定大小的 dentry 和 inode 哈希表按 4 GiB 宿主规模分配，分别使用 4 MiB 与 2 MiB。未匹配或预留失败的启动沿用原有表大小。模块启动前检查实际空闲至少 1,024 MiB，且扣除空闲 CMA 后至少 256 MiB。普通 Android 不启用此路径。
 
@@ -35,7 +35,9 @@
 
 ## 回退顺序
 
-以下均为此前已通过桌面验证的原配对，使用同一 KC。回退前确认访客停止、工作盘无写入、模块已退出，保留需要的现场。重启进入橙狐后，按[原生启动说明](../../../gpu-native/launch/README.md)确认解密、工作盘和选包，再通过该包的 `rec/activate.sh enable` 启用本次启动的临时菜单。
+回退前确认访客已正常停止、工作盘无写入、模块已退出，保留需要的现场。当前选择页版沿用 `recovery_a 55739d3c` 和工作盘，成对恢复 `boot_a 6d102e83` 与 `kit-251d6ab3363b6f83`，再从内置选择页启动。该配对已实测领取 12,608 MiB 并进入桌面。不要使用转储区缩至 4 MiB 的 `007ddb78`。
+
+下表仅记录早期临时菜单版的配对，不能直接用于当前选择页。
 
 | 顺序 | boot_a SHA-256 | 桌面包 | 内核 build ID |
 | --- | --- | --- | --- |
@@ -79,6 +81,37 @@ python3 -IB "$E/pair.py" "$W/kernel" "$W/modules" "$BASE_BOOT" "$BASE_SLOT" "$W/
 
 验证默认行为时，保持 `/data/adb/yudi-tools/solo` 不存在。正常解锁后在选择页点 macOS，保留本轮的 `FKI_FOX1` 预留、实际领取、`presented` 与 `YUDI_SOLO_READY` 回执。无需挂载菜单或手动打开独占开关。宿主可用内存的增量与预留给访客的内存分开计算。
 
+### 精简宿主，更大的池
+
+内核仓的 `build.sh` 用 `12608+` 代替 `12608` 时，输出目录含 `exclusive-lean`，`exclusive-mib` 仍为 12608，表示下限。其余步骤不变。
+
+~~~sh
+JOBS=12 bash "$K/build.sh" "$W/kernel" 12608+ "$CHOICE"
+~~~
+
+实际大小由内核在启动时决定，写在 `/sys/module/fki/parameters/exclusive_mb`。运行包据此计算 `ram_mb`，`xnu.ko` 按同一大小领取，不一致时拒绝启动。CMA 缩小后宿主的 MemFree 也会减少，因此池大于下限时，加载阶段的空闲下限由 1,024 降为 896 MiB。扣除空闲 CMA 后至少 256 MiB 的要求不变。
+
+启动后尽早执行以下命令，避免早期日志被覆盖。
+
+~~~sh
+dmesg | grep FKI_FOX1
+cat /sys/module/fki/parameters/exclusive_mb
+~~~
+
+`lean free_mib= run_mib= pool_mib=` 依次为当时的空闲、最长连续段和选定的大小。`cma=` 逐项列出专用区的原大小和保留大小，缩减前须核对实际驱动需求。实机首轮领取 13,184 MiB，但缩减转储区导致 Wi-Fi 控制器初始化失败。应保留 `mem_dump_region` 的 48 MiB，并核对 CNSS 探测结果。原理与实测范围见内核仓 `docs/building.md`。
+
+**2027-01-01 修正版实机。** 沿用 `recovery_a 55739d3c`。选择 macOS 后还要对照 `xnu: FKI owned` 与 `span` 确认交付。
+
+| 观测 | 结果 |
+| --- | --- |
+| `boot_a` 回读、启动包 | `ca17d858240625da888364387395eb5accaad6c4d60f1db75ebd6f7fa05486b5`、`kit-a04be911459f16a0` |
+| `FKI_FOX1` | `early=matched`，`mem_dump_region` 保留 49,152 KiB，`run_mib=13184`，`reserved_mib=13184 free_after_mib=2169` |
+| 实际领取 | `runs=1`，`owned=span=0x338000000`，启动参数 `ram_mb=13120`，另有 64 MiB，KC 暂存已清空 |
+| 宿主和无线 | CMA 共 280 MiB，CNSS 探测、固件与校准通过，出现 `wlan0`。未复测连网 |
+| 交接 | `status=presented`，橙狐退出前后 MemAvailable 从 1,169,996 增至 1,423,136 KiB，ADB 重连。26B123 显示锁屏，桌面进程已启动 |
+
+普通 Android 在首轮精简内核实测 `exclusive_mb=0`，CMA 仍为 1,096 MiB。修正版的普通 Android 路径仅做了离线回放。此前已有的 `enable_irq` 与 `rcu_note_context_switch` 告警仍可见。
+
 ### 离线回放
 
 仅在改动相关路径时复测。以下使用本地 QEMU arm64、fdtput 和 lz4，`INPUTS` 目录含原始 vendor_boot.rd、recovery.rd 以及由 DT 中 linux,initrd-start 和 linux,initrd-end 顺序拼接成的 16 字节大端 initrd-range。预算模拟只对齐早期空闲量和 DMA 参数，不能替代设备的真实布局。诊断模块只在虚拟机启动。
@@ -88,6 +121,9 @@ python3 -IB "$E/pair.py" "$W/kernel" "$W/modules" "$BASE_BOOT" "$BASE_SLOT" "$W/
 ~~~sh
 python3 -IB "$E/replay.py" "$W/kernel" "$BASE_BOOT" "$INPUTS"
 python3 -IB "$E/replay.py" "$W/kernel" "$BASE_BOOT" "$INPUTS" --budget after
-bash "$E/build-check.sh" "$W/kernel" "$W/check"
-python3 -IB "$E/replay.py" "$W/kernel" "$BASE_BOOT" "$INPUTS" --claim "$W/check/check.cpio"
+# --claim 只适用于固定容量。12608+ 的交付以实机 owned 和 span 为准。
+if [ ! -f "$W/kernel/exclusive-lean" ]; then
+    bash "$E/build-check.sh" "$W/kernel" "$W/check"
+    python3 -IB "$E/replay.py" "$W/kernel" "$BASE_BOOT" "$INPUTS" --claim "$W/check/check.cpio"
+fi
 ~~~

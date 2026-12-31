@@ -35,7 +35,7 @@ static int __init run(void)
 			const void *source = NULL;
 			unsigned long len = 0;
 
-			if (yudi_fox_stage(&pool, "fox-test.bin", &source, &len, reserve) ||
+			if (yudi_fox_stage(&pool, "fox-test.bin", &source, &len, reserve, bytes) ||
 			    len != 12 || source != fox_tail(&pool) ||
 			    memcmp(source, "FOX-KC-PROBE", len))
 				goto failed;

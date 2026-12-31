@@ -40,6 +40,9 @@ def verify(base):
     check((8192<=size<=10240 and size%256==0) or size==12608, 'unsupported pool')
     if size==12608:
         check(b'FKI_FOX1 before_vfs_kib=' in image,'missing compact host hook')
+    # Built as "12608+": the pool may be larger than exclusive-mib says.
+    check((base/'exclusive-lean').exists() == (b'FKI_FOX1 lean free_mib=' in image), 'lean profile mismatch')
+    check(size==12608 or not (base/'exclusive-lean').exists(), 'lean profile needs the compact pool')
     return size
 
 def module(file):

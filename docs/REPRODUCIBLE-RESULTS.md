@@ -2,9 +2,13 @@
 
 查当前入口用[组件状态](CURRENT.md)。本页只记录能改变使用或交付决定的结果。每个结论只适用于列出的版本和条件。
 
+## 26B123 开发基线 · 2027 年 1 月 1 日
+
+**当前实机。** 16 GiB yudi 采用[精简宿主](../tools/boot-menu/memory/exclusive/README.md#精简宿主更大的池)，`boot_a ca17d858` 与 `kit-a04be911459f16a0` 配套。FKI 预留和交付均为 13,184 MiB，保留 48 MiB 转储区。橙狐退出后，宿主可用内存净增约 247 MiB，ADB 重连，26B123 显示锁屏，Finder、Dock 和 WindowServer 已运行。无线驱动和固件就绪，未复测联网。上版 12,608 MiB 配套和回退说明见[当前架构](CURRENT.md#26b123-开发基线)。
+
 ## 26B123 开发基线 · 2026 年 12 月 31 日
 
-**当前实机。** 16 GiB yudi 沿用 [OrangeFox 独占构建](../tools/boot-menu/memory/exclusive/README.md#独占构建的变更)的 boot_a `2ec1b2c8`。FKI 交接 12,608 MiB 连续内存。桌面包 `kit-402d47011376315b` 使用 XNU `86427bc2`、KC `a7765cd0` 和显示程序 `805cb6d1`。其余组件见[开发清单](../manifests/native-components.json)，上版回退与正式配套分开记录在[当前架构](CURRENT.md#26b123-开发基线)。普通 Android 只验证了模拟启动分支。
+**原版橙狐实测。** 16 GiB yudi 沿用 [OrangeFox 独占构建](../tools/boot-menu/memory/exclusive/README.md#独占构建的变更)的 boot_a `2ec1b2c8`。FKI 交接 12,608 MiB 连续内存。桌面包 `kit-402d47011376315b` 使用 XNU `86427bc2`、KC `a7765cd0` 和显示程序 `805cb6d1`。其余组件见[开发清单](../manifests/native-components.json)。该轮普通 Android 只验证了模拟启动分支。
 
 - [原生指针与组合验收](REC-TRACKPAD.md#组合验收)已完成。触控板移动和停止时均可见。Safari 150 运行 240 秒，动态锁屏、静置和解锁后再运行 90 秒。两次前台 4K 播放各 22 秒，第二次与 WebGL 重叠。页面错误为零。告警、被遮挡的无效播放和补测范围见原记录。
 - [橙狐退出后](../tools/gpu-native/launch/README.md#启动后退出橙狐)宿主可用内存净增 257.66 MiB，电脑端确认 ADB 可用。[内存压缩和解压](UPSTREAM-PORTS.md#0034-内存压缩)已在同一内核的早期包实测。

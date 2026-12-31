@@ -125,7 +125,9 @@ if sys.argv[2]=='12608':
         ('static void *blob;', ''),
         ('err = fki_blob_get(image, &data, &size, &blob);',
          '''err = yudi_fox_stage(&guest_ram, image, &data, &size,
-			     (fki_u64)host_guard_mb * YUDI_MIB);'''),
+			     (fki_u64)host_guard_mb * YUDI_MIB,
+			     /* The bootstrap rounds down to one unit. */
+			     (fki_u64)ram_mb * YUDI_MIB + YUDI_UNIT);'''),
         ('if (blob) fki_blob_put(blob);', ''),
         (marker, marker+'''
 	/* macho_sym returns relocated addresses, never pointers into the file.

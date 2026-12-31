@@ -1,7 +1,16 @@
 # Desktop only. Never charge an early reservation to Linux MemFree again.
 test -z "$single" || fail 'the exclusive kit is for a provisioned desktop'
 pool=$(cat /sys/module/fki/parameters/exclusive_mb) || fail 'missing FKI pool'
-test "$pool" = @POOL@ || fail 'missing or unpaired OrangeFox reservation'
+# A lean kernel (exclusive-lean) reserves at least this much. Its smaller CMA
+# areas also count less towards MemFree. What Linux needs outside of them, 256
+# MiB below, stays the same.
+case "$pool" in ''|*[!0-9]*|??????*) fail 'invalid FKI pool' ;; esac
+floor=1024
+if [ "$pool" != @POOL@ ]; then
+    [ @LEAN@ = 1 ] && [ "$pool" -gt @POOL@ ] && [ "$pool" -le 14336 ] && [ $((pool % 128)) = 0 ] ||
+        fail 'missing or unpaired OrangeFox reservation'
+    floor=896
+fi
 rec_cma_kb=$(awk '$1=="CmaFree:" && $3=="kB"{print $2}' /proc/meminfo)
 case "$rec_cma_kb" in ''|*[!0-9]*|?????????*) fail 'invalid CmaFree' ;; esac
 host_guard=$(( (rec_cma_kb + 1023) / 1024 + 3072 ))
