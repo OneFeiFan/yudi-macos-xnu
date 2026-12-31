@@ -12,7 +12,7 @@
 
 ### 2026 年 12 月 31 日的独立集成
 
-[新版启动包](../tools/gpu-native/launch/README.md#离线复现)已脱离旧 REC 归档。新增 [k27 重链接](../tools/gpu-native/build/relink-k27.py)、[七驱动 KC](../tools/gpu-native/build/native-kc.py)、[启动探针](../tools/gpu-native/launch/probe.py)和[新盘首次安装](../tools/gpu-native/launch/README.md#新盘首次安装)。开发基线 KC `bcefb120` 包含 0033、NFS 和本轮磁盘、无线修复。NFS 布局、原厂代码度量和最终 KC 的接收调用点均已验证。本轮 55 项共享文件、17 项原生组件均已配齐。新盘[冷启动实测](../tools/gpu-native/launch/README.md#独立盘冷启动)进入 Finder。
+[新版启动包](../tools/gpu-native/launch/README.md#离线复现)已脱离旧 REC 归档。新增 [k27 重链接](../tools/gpu-native/build/relink-k27.py)、[七驱动 KC](../tools/gpu-native/build/native-kc.py)、[启动探针](../tools/gpu-native/launch/probe.py)和[新盘首次安装](../tools/gpu-native/launch/README.md#新盘首次安装)。已验证的 `kit-4226137e145a7847` 使用 KC `bcefb120`，包含 0033、NFS 和当时的磁盘、无线修复。NFS 布局、原厂代码度量和最终 KC 的接收调用点均已验证。该版本 55 项共享文件、17 项原生组件均已配齐。当前开发包 `kit-598d400d049dfebb` 已配齐 55 项共享文件和 18 项原生组件，沿用 KC `ee499de4`，在同一工作盘[冷启动进入 Finder](../tools/gpu-native/launch/README.md#独立盘冷启动)。[实机已验证](REC-WIFI-NATIVE.md#当前证据)菜单扫描、开放热点连接和经 `en2` 访问外网。后续按需处理[蓝牙组帧错误](REC-BLUETOOTH.md)、键盘就绪判定及手写笔和加密热点实机验证。
 
 ### 2026 年 12 月 30 日的实装比对
 
@@ -39,7 +39,7 @@
 ## 需要的输入与构建顺序
 
 1. 需要重建时，按[三仓配套](KERNEL.md)准备 FKI 与橙狐，在 Linux x86_64 或 WSL 使用[宿主构建说明](../tools/reproduce/host/README.md)列出的工具链、固定上游源码和运行库。构建输出写到新的私有目录。
-2. 按[离线复现](../tools/gpu-native/launch/README.md#离线复现)准备本轮 k27 构建记录、七个驱动的对象与清单、Metal 依赖和 26B123 原厂输入。完成 KC 链接，再[装配数据](../tools/reproduce/host/README.md#独立装配-rec-数据)。核对 `REC_DATA 72 of 72`。数据目录没有启动器。
+2. 按[离线复现](../tools/gpu-native/launch/README.md#离线复现)准备本轮 k27 构建记录、七个驱动的对象与清单、Metal 依赖和 26B123 原厂输入。完成 KC 链接，再[装配数据](../tools/reproduce/host/README.md#独立装配-rec-数据)。核对 `REC_DATA 73 of 73`。数据目录没有启动器。
 3. 新工作盘按[制盘说明](BUILD-IMAGE.md)准备。打包器按实际工作盘路径与 inode 生成启动探针、信任缓存和驱动载荷。完整包的 `NATIVE-INPUT.json` 记录内核、组件及扫描接口摘要。禁止从待检目录自动更新基线，或用旧包和设备文件补缺。
 
 ## 独立启动与未完成项

@@ -58,7 +58,7 @@ class SharedFiles(unittest.TestCase):
     def test_inventory(self):
         rows = SHARED['catalog']()
         native = json.loads((ROOT/'manifests/native-components.json').read_text())['files']
-        self.assertEqual((len(rows), len(native), len(rows.keys() & native.keys())), (55, 17, 0))
+        self.assertEqual((len(rows), len(native), len(rows.keys() & native.keys())), (55, 18, 0))
         packages = json.loads((ROOT/'tools/reproduce/host/runtime-ubuntu.json').read_text())
         names = [name for entry in packages.values() for name in entry['files']]
         self.assertEqual(len(names), len(set(names)))
@@ -109,7 +109,7 @@ class SharedFiles(unittest.TestCase):
 
     def test_desktop_lock_is_standalone(self):
         profile = SHARED['desktop']()
-        self.assertEqual(len(profile['files']), 17)
+        self.assertEqual(len(profile['files']), 18)
         self.assertNotIn('overrides', profile)
         local = self.root/'manifests/native-components.json'
         with patch.dict(SHARED['desktop'].__globals__, ROOT=self.root):

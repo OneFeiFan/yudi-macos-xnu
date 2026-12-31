@@ -32,9 +32,9 @@ python3 -IB tools/verify.py status --repo all
 
 ## 26B123 开发基线
 
-**2026-12-31 已验证。** [66 层新盘](BUILD-IMAGE.md)展开 Preboot，在单用户模式安装驱动并准备访客服务后，桌面包 `kit-4226137e145a7847` 冷启动到 Finder。WindowServer 已加载 TurnipMetal 和编译插件，面板可交互。[实机记录](../tools/gpu-native/launch/README.md#独立盘冷启动)同时保留恢复盘副本的对照结果。包号对应本次工作盘和打包器，换盘或改打包器后按新回执识别。
+**2026-12-31 已验证。** [66 层新盘](BUILD-IMAGE.md)展开 Preboot，在单用户模式安装驱动并准备访客服务后，在同一工作盘上用新包 `kit-322a582ac8963370` 冷启动到 Finder。WindowServer 已加载 TurnipMetal 和编译插件，解锁后能用触摸打开 Finder 菜单并用 Esc 关闭。[实机记录](../tools/gpu-native/launch/README.md#独立盘冷启动)同时保留恢复盘副本的对照结果。包号对应本次工作盘和打包器，换盘或改打包器后按新回执识别。
 
-- **日常开发。** [默认打包入口](../tools/gpu-native/launch/README.md#离线复现)按[17 项组件](../manifests/native-components.json)和 55 项共享文件核对。KC `bcefb120` 包含 0033、NFS 及驱动修复，保留签名校验。[退役记录](UPSTREAM-PORTS.md#2026-12-31-访客-kc-签名校验)保留旧信任补丁的出处。信任缓存由原厂输入与两项驱动生成，共 18,482 条。
+- **日常开发。** [默认打包入口](../tools/gpu-native/launch/README.md#离线复现)按[18 项组件](../manifests/native-components.json)和 55 项共享文件核对。键盘盖脚本是第 18 项。本轮 XNU `d0d6a85c` 和 KC `ee499de4` 包含 0033 修复，已通过七驱动、NFS 布局和原厂代码度量检查。手写笔专项待验收。同一工作盘上的 `kit-598d400d049dfebb` 已恢复[无线启动](REC-WIFI-NATIVE.md#当前证据)，实机可从 macOS 菜单扫描、连接开放热点并经 `en2` 访问外网。一次请求超时后同一连接恢复访问。[蓝牙](REC-BLUETOOTH.md)在 3 Mbps 下持续报组帧错误。[退役记录](UPSTREAM-PORTS.md#2026-12-31-访客-kc-签名校验)保留旧信任补丁的出处。信任缓存由原厂输入与两项驱动生成，共 18,482 条。
 - **启动。** 新盘按[单用户初装](../tools/gpu-native/launch/README.md#从-66-层盘首次启动)使用 `--install-mode`。已有正常安装回执的工作盘直接使用默认桌面包。橙狐重启后核对工作盘、所选运行包和访客状态，再启用临时菜单。
 - **接续。** 同版本同条件沿用现有结果。只检查本次变更影响的部分，渲染改动沿用专项验收。[原正式配套](../manifests/native-rec.json)及[对应摘要](../manifests/native-paired.json)仅供配套核对。接手和同步预览不触发重制盘、重装或切包。
 

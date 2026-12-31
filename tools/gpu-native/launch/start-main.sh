@@ -106,6 +106,15 @@ if [ "$recovery" = 1 ] && [ -s "$here/WIFI-ONCE" ]; then
     fi
     stage=preconditions
 fi
+# The keyboard cover gets its power from its driver, keys and pen pressure come
+# over Bluetooth. The panel takes both as they appear, so nothing waits here and
+# nothing they do can fail the desktop. Bluetooth stays up between sessions.
+if [ "$recovery" = 1 ]; then
+    for accessory in keyboard bt; do
+        setsid sh "$here/rec/yudi-$accessory.sh" start > "$base.$accessory.log" 2>&1 < /dev/null 9>&- &
+        record "event=accessory name=$accessory pid=$!"
+    done
+fi
 stage=trace
 record event=stage_start
 trace=/sys/kernel/tracing/instances/$tag

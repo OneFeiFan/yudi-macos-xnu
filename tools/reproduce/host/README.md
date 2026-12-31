@@ -69,4 +69,4 @@ python3 -IB tools/gpu-native/launch/shared.py \
     --firmware "$KC" --work-disk "$WORK_DISK" --output "$OUT/data"
 ~~~
 
-两步均输出 `files/` 与 `receipt.json`。首步核对 55 项共享文件。次步按目标路径和权限装配 17 项原生组件。返回码 2 表示有缺项。本轮[开发基线](../../../manifests/native-components.json)核对结果为 72/72。数据目录不含启动探针和基础信任材料，不能直接启动。
+两步均输出 `files/` 与 `receipt.json`。首步核对 55 项共享文件。次步按目标路径和权限装配 18 项原生组件。返回码 2 表示有缺项。72/72 是 `kit-4226137e145a7847` 的结果（55 + 17）。新增键盘盖脚本后，[开发清单](../../../manifests/native-components.json)共需 55 + 18 项。新 KC 配套和整包验收待完成。数据目录不含启动探针和基础信任材料，不能直接启动。

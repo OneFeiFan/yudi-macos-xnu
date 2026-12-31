@@ -49,10 +49,13 @@ class Kit(unittest.TestCase):
 
     def test_exact_inventory(self):
         import json
-        lock = json.loads(KIT['LOCK'].read_bytes())['files']
         files = KIT['sources'](self.d)
+        original = json.loads(KIT['LOCK'].read_bytes())['files']
+        self.assertEqual(set(original) | KIT['ADDED'], set(files))
+        self.assertFalse(set(original) & KIT['ADDED'])
+        lock = json.loads((ROOT/'manifests/native-components.json').read_bytes())['files']
         self.assertEqual(set(lock), set(files))
-        self.assertEqual(len(files), 17)
+        self.assertEqual(len(files), 18)
         for n, p in KIT['SCRIPTS'].items():
             self.assertEqual(KIT['sha'](p), lock[n])
         for n in ('start.sh', 'bin/xm2v-hostcall', 'bin/yudi-tu-server', 'lib/libxnu_m2v.so'):

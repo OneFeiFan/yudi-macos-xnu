@@ -12,7 +12,13 @@
 
 同日，独立的 66 层新盘完成了 [Preboot 展开](../../../docs/BUILD-IMAGE.md)和[单用户初装](#从-66-层盘首次启动)。桌面包 `kit-4226137e145a7847` 冷启动到 Finder，状态为 `presented`。WindowServer 加载了同轮驱动和编译插件。面板点击退出键盘设置助理后回到 Finder。保存的 217 条帧记录全部为共享帧，宿主上传为零。新盘的专用服务已实测回应桌面状态请求，正常桌面的关机分支仅做离线验证。
 
-该版本使用临时菜单，不写 Boot 和恢复分区。平板重启回橙狐后，等数据卷就绪，确认当前选包和实际工作盘无误且访客未运行。在原菜单状态下执行当前版本的 `rec/activate.sh enable`，看到 `YUDI_NATIVE_MENU_READY` 后通过“重启”里的“macOS · 独立启动”进入桌面。若原生菜单已启用，不要重复绑定。
+同日，18 项原生组件和 55 项共享文件组成的 `kit-322a582ac8963370` 在上述工作盘上冷启动。上一会话正常停机，APFS 挂载数归零，宿主模块全部释放。新会话返回 `presented` 和 `reason=none`，26B123 的 Finder、Dock 和 WindowServer 均在运行，WindowServer 加载 TurnipMetal 和 libAdrenoCompiler。解锁后在面板上确认触摸展开 Finder 的 View 菜单、Esc 收起菜单。验收限于基本桌面交互。蓝牙组帧错误和键盘启动告警见[蓝牙记录](../../../docs/REC-BLUETOOTH.md)及[键盘记录](../../../docs/REC-KEYBOARD-COVER.md)。
+
+同一工作盘上的 `kit-598d400d049dfebb` 沿用 KC `ee499de4`。带 `WIFI-ONCE` 的独立启动包在显示端就绪后、切换固件路径前，先启动 QCA6490、扫描服务和虚拟 DHCP。启动记录中 `wifi_armed` 只表示服务就绪，`wifi_unavailable` 时仍可离线进入桌面。连接由 [macOS 菜单](../../../docs/REC-WIFI-NATIVE.md)发起。实机已进入 Finder 并从菜单扫到热点。
+
+切换前，上一会话在关机卸载数据卷期间出现 `initproc exited`，停机回执为 `halt-unconfirmed`。恢复后首次加载遇到 `oom64`，实收 2176 MiB，未进入访客。重启橙狐后同包实收 8448 MiB，工作盘未换。遇到类似情况先看[连续内存记录](../../../docs/REC-ALLOC-READBACK.md)和启动阶段，区分模块分配失败与无线启动失败。
+
+这些版本使用临时菜单，不写 Boot 和恢复分区。平板重启回橙狐后，等数据卷就绪，确认当前选包和实际工作盘无误且访客未运行。在原菜单状态下执行当前版本的 `rec/activate.sh enable`，看到 `YUDI_NATIVE_MENU_READY` 后通过“重启”里的“macOS · 独立启动”进入桌面。若原生菜单已启用，不要重复绑定。
 
 ## 实机边界
 
@@ -42,7 +48,7 @@
 
 ## 独立核对运行文件
 
-[共享文件构建和装配](../../reproduce/host/README.md#独立装配-rec-数据)只使用本轮输出、源码和固定上游输入。[数据装配器](shared.py)分开核对 55 项共享文件和 [17 项原生组件](../../../manifests/native-components.json)。[共享清单](shared-lock.json)中 53 项固定，另两项为恢复镜像输入清单和显式指定的工作盘路径。该入口不打开旧 REC 归档或目标磁盘，也不生成启动器。回执始终标明 `bootable=false`。
+[共享文件构建和装配](../../reproduce/host/README.md#独立装配-rec-数据)只使用本轮输出、源码和固定上游输入。[数据装配器](shared.py)分开核对 55 项共享文件和 [18 项原生组件](../../../manifests/native-components.json)。[共享清单](shared-lock.json)中 53 项固定，另两项为恢复镜像输入清单和显式指定的工作盘路径。该入口不打开旧 REC 归档或目标磁盘，也不生成启动器。回执始终标明 `bootable=false`。
 
 ## 独立生成信任缓存
 
@@ -62,7 +68,7 @@ python3.11 -IB "$G/launch/package.py" --driver-only --apple-member "$APPLE_MEMBE
 
 ## 离线复现
 
-默认按[开发基线](../../../manifests/native-components.json)核对本轮完整的 17 项组件。首次安装和日常桌面共用同一份输入。不要混入平板文件、旧 REC 归档或其他版本的中间文件。[原配套清单](../../../manifests/native-paired.json)只用于核对历史配套。
+默认按[开发基线](../../../manifests/native-components.json)核对 18 项组件。当前内核 `d0d6a85c` 与 KC `ee499de4` 来自同一轮源码构建，XnuInput 启用 `YUDI_REC_PEN=1`，XnuEthernet 使用原生无线访客源码。重建后按本轮 `kc/verify.json` 核对内核和 KC 的摘要。首次安装和日常桌面共用同一份输入。不要混入平板文件、旧 REC 归档或其他版本的中间文件。[原配套清单](../../../manifests/native-paired.json)只用于核对历史配套。
 
 从源码根目录执行。按[宿主构建](../../reproduce/host/README.md#独立装配-rec-数据)准备 `SHARED`（55 项共享文件所在目录）、`HOST`、`MODULES` 和 `WIFI`。蓝牙与显卡探针直接取自 `HOST`。输出写入新的私有目录。
 

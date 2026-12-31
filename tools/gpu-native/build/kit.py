@@ -37,7 +37,10 @@ FILES = {
     'rec/yudi.sh': 'helpers/yudi.sh',
     'rec/yudi-bt': 'bluetooth/yudi-bt',
 }
-SCRIPTS = {'gpu.sh': HERE/'gpu.sh', 'rec/yudi-bt.sh': ROOT/'tools/boot-menu/bluetooth/yudi-bt.sh'}
+SCRIPTS = {'gpu.sh': HERE/'gpu.sh', 'rec/yudi-bt.sh': ROOT/'tools/boot-menu/bluetooth/yudi-bt.sh',
+           'rec/yudi-keyboard.sh': ROOT/'tools/boot-menu/keyboard/yudi-keyboard.sh'}
+# Not in the original pairing, which LOCK records.
+ADDED = {'rec/yudi-keyboard.sh'}
 
 
 def sha(path):
@@ -57,7 +60,8 @@ def sources(work):
 
 
 def check_files(files, lock):
-    if set(files) != set(FILES) | set(SCRIPTS) or set(lock) != set(files):
+    known = set(FILES) | set(SCRIPTS)
+    if set(lock) != set(files) or not known - ADDED <= set(files) <= known:
         raise ValueError('native payload file set')
     for name, path in files.items():
         if path.is_symlink() or not path.is_file() or sha(path) != lock[name]:
@@ -77,8 +81,8 @@ def verify(folder, receipt):
 def assemble(work, output):
     if output.exists() or output.is_symlink():
         raise ValueError('choose a new output directory')
-    files = sources(work)
     lock = json.loads(LOCK.read_bytes())
+    files = {k: v for k, v in sources(work).items() if k in lock['files']}
     check_files(files, lock['files'])
     receipt = REC['prepare'](work, files, lock)
     output.parent.mkdir(parents=True, exist_ok=True)

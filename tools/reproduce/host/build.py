@@ -27,6 +27,7 @@ FILES = {
     'rec/yudi.sh': 'helpers/yudi.sh',
     'rec/yudi-bt': 'bluetooth/yudi-bt',
     'rec/yudi-bt.sh': MENU/'bluetooth/yudi-bt.sh',
+    'rec/yudi-keyboard.sh': MENU/'keyboard/yudi-keyboard.sh',
     'gpu.sh': GPU/'build/gpu.sh',
 }
 

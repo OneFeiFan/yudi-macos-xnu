@@ -1,13 +1,13 @@
 {
   "schema": "yudi-desktop-v1",
   "macos_build": "26B123",
-  "kernel": "16ba742b3b4dab1ab36a2953e0cc06cbe6c6f4329ce0208a1b336a7a790d52da",
+  "kernel": "d0d6a85cd3ea9e3d3ad3b235f23f9d63187924af71ce964ed1fca04297aa7551",
   "scan_abi": "e389446aa8f3f7e90b94c2a3cf05a44e695e62d705d1e95ca669e3d71823ec0a",
   "files": {
     "bin/display-bridge": "38492e3bf315944a74c2908437a62e010e3cb05330d5d09424fc10d3600a301d",
     "bin/yudi-gpu": "deebe4dbe71afa2fcc73cde32c5ead8834bad84fe7afcd194a994d9dfd105b92",
     "bin/yudi-gpu-probe": "032caa99d41a98831bd97c3b85dcc4b70c211bc694506856de7142a573c5575b",
-    "firmware/kc.bin": "bcefb12021cf6ea33285ffbe80d59af632169534d3b1c6bb8d05326f3337d149",
+    "firmware/kc.bin": "ee499de4cbbf9021f30adf2085f00328e9142bdb51415918452b826454b1f522",
     "gpu.sh": "8c817a1ba65243005d0d6a6e829b42f3a17fa9787b0f8d9cb8146a27a78ba625",
     "modules/xnu.ko": "7652618e9ec5db5b75d77445a51be75155822dc5352365f2a16afda824f76d93",
     "modules/yudi_gpu.ko": "322cd227e3583041c470163045bb899d1907fd8dd8545162cf16ac96a5627d2a",
@@ -16,10 +16,11 @@
     "rec-wifi/link.sh": "44966889ad2798e946c543b4275521f5107ea96d440188c5817599a34624c7cb",
     "rec-wifi/wpa_supplicant": "3e8d3509bb7000f0bdab602187bbb6201be1cbf10a5a2ccdfe864ad047029174",
     "rec-wifi/xnu-net": "77bb82efd54a94cbfad6a415d4b8ab0295ddf467f391495abc8be311b822a8d5",
-    "rec/yudi-bt": "9c7dde2edf44ff331fb19856349391744b468ee88678c3bed13fceddb99d9ba1",
-    "rec/yudi-bt.sh": "c1dfb3ea7dd8c050deabd44c20624e0817b9968fa97631fc389d0642a625060d",
+    "rec/yudi-bt": "0efa0ff17392b94eedb9fdb30d08512f4df9725b6274d900d840271aae82812b",
+    "rec/yudi-bt.sh": "03a8be9a051d814be4826567a9474b2630864160f1a751491a3962907c1feaa7",
     "rec/yudi-host": "6d18e192721d4095b0c02a32aa00a1a938871c8e05c4d4e95aadefda0fe7e493",
-    "rec/yudi-native-display": "2f13b7031f8b4ed9e4eb8aba9f844431fdad938ef4fd99394f3125355bb552cd",
+    "rec/yudi-keyboard.sh": "af4cc4b59a7842c82509a2ddb5463778eaf14de25166a87cc686e3ca1f676551",
+    "rec/yudi-native-display": "abe1e92a961d7c16215366cfb2b9dbda6bf4c12fa4a095ace4854a0e8545f78b",
     "rec/yudi.sh": "ca28570218fa83147fab423d755883c1c11d4a34f6dd0b6d7c9b6b21c3e73709"
   }
 }

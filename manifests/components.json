@@ -153,6 +153,8 @@
       "watch": [
         "tools/boot-menu/rec-tools/*",
         "tools/boot-menu/bluetooth/*",
+        "tools/boot-menu/keyboard/*",
+        "docs/REC-KEYBOARD-COVER.md",
         "tools/boot-menu/files/*",
         "tools/boot-menu/storage/*",
         "tools/reproduce/host/*",
