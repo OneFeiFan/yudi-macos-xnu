@@ -4,7 +4,7 @@
 
 ## 现有路径与缺口
 
-[启动器](../tools/device-launch/start.sh#L143)在 Android 下启动 Anland APK，在橙狐独立模式（REC）下连接原生显示程序。两种模式都有显示握手，右侧的硬件服务却不同。
+[启动器](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/tools/device-launch/start.sh#L143)在 Android 下启动 Anland APK，在橙狐独立模式（REC）下连接原生显示程序。两种模式都有显示握手，右侧的硬件服务却不同。
 
 | 能力 | Android 应用已有实现 | REC 可以复用和还缺的部分 |
 | --- | --- | --- |

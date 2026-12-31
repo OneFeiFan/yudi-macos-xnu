@@ -32,7 +32,7 @@
 
 ## 构建与复现
 
-[B13 loans 组装脚本](../.github/scripts/install-kit.sh)通过 [rec-files.py](../tools/boot-menu/rec-files.py) 从同一份源码生成助手。首次领取的控制器也绑定这份 ZIP。请成套更新，单独替换压缩包会使核对失败。
+[B13 loans 组装脚本](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/.github/scripts/install-kit.sh)通过 [rec-files.py](../tools/boot-menu/rec-files.py) 从同一份源码生成助手。首次领取的控制器也绑定这份 ZIP。请成套更新，单独替换压缩包会使核对失败。
 
 在主仓根目录运行以下命令。已设置 `YUDI_INSTALLER_DIR` 时使用现有安装包，否则在私有临时目录从源码生成助手。第一种方式还检查安装包里有没有残留的第二份助手。
 

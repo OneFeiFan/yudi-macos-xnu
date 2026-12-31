@@ -15,3 +15,11 @@
 - 电脑端运行 `python3 -IB record-rec.py SERIAL SESSION SHA RUN NEW_LOG`，指定本地私有新文件。它用只读 ADB 连接，先核对设备启动、工作盘、固件路径、运行包和采集目录。看到匹配的 BOUND 后再操作。流中记入分阶段资源、帧和筛选过的内核输出。FINISHED 代表采集器已结束。incident_seen=1 或 interrupted 时查首故障，缺失的时间段不能作为通过凭证。该脚本不会停载，也无法保证内核 panic 时最后几行已送达。
 - 在橙狐中通过 `sh watch-rec.sh SESSION SHA RUN` 将额外采样输出重定向至独立私有文件。仅用于本次已准备好的测试目录。每秒记录 uptime、阶段、三个进程的 CPU 时钟和常驻页、宿主可用 KiB、按 inode 去重的 DMA 缓冲字节数和数量。发现首故障或采集结束时，在同一启动的控制台锁内请求 session.sh stop。STOP_REQUESTED 只表示已发送，仍需核对页面和播放器是否停下。绑定失效或控制台有未完成的程序时不能继续。采集和监视在开始负载前都需确认就绪。
 - AppleEvents 返回 -1743 时，保留当前权限。可用 open240 或 open90 通过系统 open 打开同参数的 Safari 页面，通过正常输入设备操作测试窗口。geometry 只读取前台进程和可见 Safari 窗口 ID、位置与大小，不读取网页内容。结合页面 visibility 和计数核实缩放、最小化、恢复及有效负载。仍需验证多窗口和第二次播放重叠。
+
+## 受限串口
+
+仅接受桌面查询和关机的访客保留原串口白名单。宿主对 `arm-gpu-diagnostics.sh` 和 `watch-rec.sh` 同时导出 `YUDI_GPU_DIAG_MANUAL=1`。保持原有的会话绑定、采集时限和首故障判定。若橙狐已经退出，两个资源采集工具还会校验本次启动的内存释放、ADB 恢复记录，以及显示进程的可执行文件和日志归属。此模式不会向串口发送脚本，也不会在故障后通过串口查询历史记录。
+
+1. 预先用同一版 `sh forward-gpu-guest-log.sh guest-script RUN SECONDS` 生成一次性脚本，交给当前登录账户。核对与启动器输出的 SHA-256 一致。收到 `GPU_DIAGNOSTICS_WAIT_GUEST` 后，在访客终端执行 `sh ./guest.sh RUN SECONDS </dev/null >/dev/null 2>relay.err &`。要求登录用户有权写入 /dev/console，且可以读取所需的事件流。脚本退出时会移除自身。
+2. 宿主仍须等到真实的时钟锚点、事件流回执和 `GPU_DIAGNOSTICS_READY`，再核对探针、像素和采样。手动模式的监视器只报告 `GUEST_STOP_REQUIRED`，必须另备随采集终止或失联而停载的访客看护，并确认停载生效。
+3. 在登录账户下运行已校验的测试页面和观测播放器。最小化时短暂标记静置，恢复后立即标记活动。重叠播放要从前台启动播放器，确认窗口可见、播放日志的 `visible=1` 和后台 WebGL 计数同时增长。仅在访客回环地址提供网页。使用重编播放器时另记摘要、严格验签和真实解码结果。出现故障时留存同轮访客日志，按需在终端读取历史。完成时用 `logger -t yudi-gpu YUDI_GPU_RELAY_PROBE_RUN.DONE` 结束转发，替换其中的 RUN。

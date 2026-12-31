@@ -1,6 +1,8 @@
 # yudi 独立模式的原装触控笔
 
-**状态**　橙狐已枚举两套笔输入能力。还没有实笔落笔记录，也未在 macOS 验收书写、悬停、压感、侧键或充电。现有 Anland 协议能传递笔事件，可以复用原通道，无需另建输入守护进程。
+**实机进展。** `kit-a3f62a887e151f05`（KC `e735ebac`）冷启动后，焦点笔经[宿主蓝牙](REC-BLUETOOTH.md#焦点笔回连)自动连接。用户在 Safari 画板上用实笔画圈，位置正确。本轮画圈时未运行临时笔转鼠标程序。Safari 收到鼠标拖动，应用内压感、悬停预览、侧键和实际充电仍待验证。
+
+此前在 `NVTCapacitivePenM80p` 采到 22 次接触及 22 次抬笔，桥接侧收到 1,836 帧连续实笔记录。原先只有数位笔事件时，画板没有响应。现由 [XnuInput](../source/xnulinux/kexts/XnuInput/XnuInput.cpp) 保留 `XnuPen` 的压力及倾角，并为接触和抬笔补发绝对指针事件。[YudiPenPointer](../source/xnulinux/kexts/XnuInput/YudiPenEvent.h) 仲裁手指和笔的按下、释放，避免两路同时拖动。`yudi_pen_pointer=0` 可关闭补发。`yudi_pen_hid=1` 使用旧 HID 路径，不重复发送。
 
 ## 先区分三条硬件路径
 
@@ -8,8 +10,8 @@
 
 | 路径 | 已有依据 | 仍须实测 |
 | --- | --- | --- |
-| 笔尖和位置 | [小米 yudi 设备树](https://github.com/MiCode/kernel_devicetree/blob/150762e24d861fd07d5489f7be0bc35d5c24d455/xiaomi/yudi-sm8475.dtsi#L148-L160)启用了 Novatek SPI 触控、笔支持和双精度选项。恢复环境也在 `spi@990000/novatek@0` 找到对应属性。 | 取下实笔后哪个节点发事件，是否需要蓝牙连接后才开始扫描。使用节点上报的轴范围，不再乘二。 |
-| 蓝牙、按键和压感 | [焦点触控笔说明](https://www.mi.com/uk/product/xiaomi-focus-pen/)区分书写、截图、焦点键。[配对说明](https://www.mi.com/hk/support/faq/details/KA-636662/)涉及磁吸、蓝牙和充电。当前恢复环境 `bt_power soft=1 hard=0`，未见 HCI 控制器。 | 分开观察位置、压力和按键。即使有坐标，也可能缺少来自蓝牙的压力或按键。不能假定三键都由 SPI 上报。 |
+| 笔尖和位置 | [小米 yudi 设备树](https://github.com/MiCode/kernel_devicetree/blob/150762e24d861fd07d5489f7be0bc35d5c24d455/xiaomi/yudi-sm8475.dtsi#L148-L160)启用了 Novatek SPI 触控、笔支持和双精度选项。恢复环境也在 `spi@990000/novatek@0` 找到对应属性。 | 已实测 M80p 节点，独立断开蓝牙能否出点尚未验证。直接使用节点上报的轴范围。 |
+| 蓝牙、按键和压感 | [焦点触控笔说明](https://www.mi.com/uk/product/xiaomi-focus-pen/)区分书写、截图、焦点键。[配对说明](https://www.mi.com/hk/support/faq/details/KA-636662/)涉及磁吸、蓝牙和充电。当前包由宿主 BlueZ 管理 QCA6490，已读取焦点笔电量。 | 分开观察位置、压力和按键。即使有坐标，也可能缺少来自蓝牙的压力或按键。不能假定三键都由 SPI 上报。 |
 | 磁吸和充电 | 原厂 [yudi 充电驱动](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/202c7eaa479bdee197467e5e9c044a0d07234bf6/drivers/power/supply/qti_battery_charger.c#L1540-L1584)读取两路霍尔值，通过 `pen_charge_state_notifier` 通知状态变化。 | [只读属性](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/202c7eaa479bdee197467e5e9c044a0d07234bf6/drivers/power/supply/qti_battery_charger.c#L3498-L3593)位于 [qcom-battery 类](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/202c7eaa479bdee197467e5e9c044a0d07234bf6/drivers/power/supply/qti_battery_charger.c#L8156)，以运行内核实有文件为准。磁吸状态、电量可读和实际充电是三项独立证据。 |
 
 [本机恢复版本的模块清单](https://github.com/OneFeiFan/device_xiaomi_yudi/blob/ea948e195f842f20c39ee0cc8a1327058ae668b7/proprietary-files.txt#L12)固定了 `nt36532_touch.ko`，SHA-256 以 `e0c088d1ff75` 开头。该构建输入中能看到 `mipp_pen0`、`nvt_pen_press_get`、蓝牙连接状态、充电通知注册和两种笔名。实机有 `mipp_pen` 类。符号和类名不能证明特定数据包格式或实际连接状态。
@@ -20,7 +22,7 @@
 
 | 本次节点 | 名称 | 压力范围 | 判断 |
 | --- | --- | --- | --- |
-| `event9` | `NVTCapacitivePenM80p` | 0–8191 | 与 8192 级相符，原装笔优先观察此节点 |
+| `event9` | `NVTCapacitivePenM80p` | 0–8191 | 实笔接触、坐标和压力变化来自此节点 |
 | `event10` | `NVTCapacitivePenP81c` | 0–16383 | 同一驱动同时注册，未证实 yudi 可用该型号 |
 
 两个节点的键位是 `KEY_WAKEUP`、`BTN_DIGI` 和 `BTN_TOUCH`。Linux [代码定义](https://github.com/torvalds/linux/blob/v6.6/include/uapi/linux/input-event-codes.h#L401-L423)中 `BTN_DIGI` 和 `BTN_TOOL_PEN` 共用 0x140。没有枚举出 `BTN_STYLUS` 或 `BTN_STYLUS2`。按 [Linux 输入语义](https://docs.kernel.org/input/event-codes.html)区分工具在场、笔尖接触和离开。二值距离只能表达两个状态，不能据此推算悬空毫米数。
@@ -36,9 +38,9 @@
 1. 在[现有原生消费者](../tools/boot-native/native.c)的轮询中分别识别手指和笔。笔使用 `ABS_X/Y`、`ABS_PRESSURE`、`ABS_TILT_X/Y`、`ABS_DISTANCE`，按 `SYN_REPORT` 组帧，避免把两种笔同时作为触摸重放。保留原始有符号倾角。先验证四角和倾斜方向，再决定是否沿用手指的 270° 映射。发生 `SYN_DROPPED`、断连或切换工具时取消旧笔画，恢复状态后再接收新帧。
 2. [Anland 现有协议](../vendor/anland/common/protocol.h#L72-L90)已定义 20 字节的 `TABLET_TOOL/POSITION/TILT/FRAME` 四类事件。按当前设备量程归一化压感，坐标用整屏像素，倾角用度。沿用原 DATA 通道和[生产端的透传](https://github.com/SuperTurtleDev/anland/blob/c1f3916fc10f1c13b862e0672b7d2ed5c7d7b80d/libdisplay_producer/anland_device.c#L443-L464)，无需额外共享内存、进程或协议层。
 3. [显示桥](../source/graphics/display-bridge/bridge-pen.h)的实验分支按工具组帧，完整的 FRAME 到达后才往同一份 `input_in` 写入一次。普通触摸仍由原逻辑处理。
-4. [XnuInput](../source/xnulinux/kexts/XnuInput/XnuInput.cpp)保留原有绝对定位鼠标、键盘与滚轮。实验分支在同一驱动里增加独立的 HID Digitizers/Pen 设备。确认 macOS 收到数位笔并在应用内画出随力度变化的线条后才可宣布压感可用。
+4. [XnuInput](../source/xnulinux/kexts/XnuInput/XnuInput.cpp)保留原有绝对定位鼠标、键盘与滚轮。现行版本由 `XnuPen` 直接派发，旧 HID Digitizers/Pen 设备仅作后备。确认 macOS 收到数位笔并在应用内画出随力度变化的线条后才可宣布压感可用。
 
-## 下一次只读验收
+## 排查未验证的笔功能
 
 先在橙狐 shell 中只盘点能力和充电状态，不启停任何服务。磁吸、取下各读一次，可按实机环境使用以下命令。
 
@@ -57,9 +59,9 @@ done
 
 经用户同意后，仅针对上述两个笔节点限时采集同一段空白画布操作。依次悬停、轻压、重压、离开，再分别按三枚键并重新磁吸。只记录相对时间、在场和接触变化、压感和倾角范围、有效按键事件。不要保留笔迹、蓝牙地址或其他输入。若不出点，先比较同一支笔在已有配对的原厂环境与独立环境的连接、充电通知和笔事件，再决定是否需要蓝牙配套。此阶段不写 `mipp_pen0`、触控模式或反向充电开关。
 
-## 离线实现
+## 早期离线实现记录
 
-**PEN-1 只完成了 Linux 输入到 Anland 的转换。** [pen-input.h](../tools/boot-native/pen-input.h) 不访问设备，不分配后台线程，不写入系统设置。默认启动路径未包含它。恢复时继续使用原版消费者即可。测试用例的模拟按键不代表原装侧键能在该节点上报。
+**PEN-1 只完成了 Linux 输入到 Anland 的转换。** [pen-input.h](../tools/boot-native/pen-input.h) 不访问设备，不分配后台线程，不写入系统设置。以下描述仅对应 PEN-1 当时的独立测试。测试用例的模拟按键不代表原装侧键能在该节点上报。
 
 ### 集成约定
 
@@ -152,4 +154,4 @@ python3 -B tools/boot-menu/wifi/build-scan-kc.py "$KIT_KERNEL" "$STOCK_KC" "$DVM
   out/rec-scan/paired --compare-pen "$PEN_LINK" out/rec-scan/guest
 ```
 
-新一批联合 KC 为 `5a3f332a`，配套手写笔及键盘单独链接的 KC 为 `0711f916`，无线对照为 `05f00e09`。上批联合 KC 摘要前八位为 `a18db168`。相对于仅启用无线检测的 KC，83 个条目同序，含 `XnuEthernet` 在内的其他七个自有驱动各段内容不变，共用的 `__LINKEDIT` 除外。`XnuInput` 换成了含笔描述符的驱动。该结果只证明可以一起链接。输出标为 `REC pen + scan offline`，普通无线安装工具会拒绝它。[专用联合打包](REC-JOINT-INPUT.md)使用额外的 `--rec-inputs` 校验三端，已通过离线演练，尚未实机验收。旧套件和原始磁盘无需修改。
+新一批联合 KC 为 `5a3f332a`，配套手写笔及键盘单独链接的 KC 为 `0711f916`，无线对照为 `05f00e09`。上批联合 KC 摘要前八位为 `a18db168`。相对于仅启用无线检测的 KC，83 个条目同序，含 `XnuEthernet` 在内的其他七个自有驱动各段内容不变，共用的 `__LINKEDIT` 除外。`XnuInput` 换成了含笔描述符的驱动。该结果只证明可以一起链接。输出标为 `REC pen + scan offline`，普通无线安装工具会拒绝它。当时的联合打包只通过离线演练。现行桌面使用[七驱动 KC](../tools/gpu-native/launch/README.md#离线复现)，上文的实笔结果对应新版 XnuInput。

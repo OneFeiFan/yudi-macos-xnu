@@ -300,6 +300,9 @@ class XnuInput : public IOService {
   YudiPenHID fPenState{};
   bool fPenPending = false;
   void penReport();
+  YudiPenPointer fPenPointer{};
+  uint32_t fPenCursor = 1;
+  bool fRetryLift = false;
   YudiKeyboardHID fKeyboardDelivery{};
   void keyboardReport(bool reset);
 #endif
@@ -316,6 +319,7 @@ class XnuInput : public IOService {
   template <class T> T *makeService();
   void event(const Event &e);
   void report();
+  bool tabletReport(int32_t px, int32_t py, uint8_t buttons, int8_t wheel, int8_t pan);
   void scrollReport();
   static void pollThread(void *self, wait_result_t);
 
@@ -377,6 +381,7 @@ bool XnuInput::start(IOService *provider)
 #if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
   uint32_t plain = 0;
   PE_parse_boot_argn("yudi_pen_hid", &plain, sizeof(plain));
+  PE_parse_boot_argn("yudi_pen_pointer", &fPenCursor, sizeof(fPenCursor));
   if (plain)
     fPen = makeDevice(Kind::pen);
   else
@@ -412,6 +417,12 @@ void XnuInput::penReport()
   fPenPending = true;
   if (fPenEvents) {
     fPenPending = !fPenEvents->pen(fPenState.report);
+    // 26B123 consumes our digitizer stream without moving the desktop
+    // pointer. Only the direct service needs companion tablet reports.
+    if (fPenCursor && !fRetryLift && fPenPointer.update(fPenState.report, fButtons != 0, fX, fY)) {
+      const bool sent = tabletReport(fX, fY, fPenPointer.down ? 1 : 0, 0, 0);
+      fRetryLift = !sent && !fPenPointer.down;
+    }
     return;
   }
   if (IOBufferMemoryDescriptor *r = IOBufferMemoryDescriptor::withBytes(
@@ -426,6 +437,8 @@ void XnuInput::event(const Event &e)
 #if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
   if ((fPen || fPenEvents) && fPenState.feed(e.type, e.code, static_cast<uint32_t>(e.value))) penReport();
   if (e.type == YUDI_PEN_TYPE) return;
+  // Do not replace the last stroke position with an overlapping finger.
+  if (e.type == evAbs && (fPenPointer.down || fPenPointer.suppressOther)) return;
   if (e.type == evSyn && YudiKeyboardHID::resetRecord(e.code, e.value)) {
     keyboardReport(true);
     return;
@@ -491,20 +504,30 @@ void XnuInput::report()
     }
   }
 #endif
-  uint16_t x = clamp15(fX), y = clamp15(fY);
   int8_t wheel = clamp8(fWheel), pan = clamp8(fPan);
   fWheel = fPan = 0;
-  uint8_t tablet[7] = {fButtons, static_cast<uint8_t>(x), static_cast<uint8_t>(x >> 8), static_cast<uint8_t>(y),
+#if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
+  if (fPenPointer.allowOther(fButtons != 0) && !fRetryLift)
+#endif
+    tabletReport(fX, fY, fButtons, wheel, pan);
+  scrollReport();
+}
+
+bool XnuInput::tabletReport(int32_t px, int32_t py, uint8_t buttons, int8_t wheel, int8_t pan)
+{
+  uint16_t x = clamp15(px), y = clamp15(py);
+  uint8_t tablet[7] = {buttons, static_cast<uint8_t>(x), static_cast<uint8_t>(x >> 8), static_cast<uint8_t>(y),
                        static_cast<uint8_t>(y >> 8), static_cast<uint8_t>(wheel), static_cast<uint8_t>(pan)};
   if (fFirstTablet || wheel || pan || memcmp(tablet, fLastTablet, sizeof(tablet))) {
+    auto *r = IOBufferMemoryDescriptor::withBytes(tablet, sizeof(tablet), kIODirectionNone);
+    if (!r) return false;
+    bool sent = fTablet->handleReport(r) == kIOReturnSuccess;
+    r->release();
+    if (!sent) return false;
     fFirstTablet = false;
     memcpy(fLastTablet, tablet, sizeof(tablet));
-    if (IOBufferMemoryDescriptor *r = IOBufferMemoryDescriptor::withBytes(tablet, sizeof(tablet), kIODirectionNone)) {
-      fTablet->handleReport(r);
-      r->release();
-    }
   }
-  scrollReport();
+  return true;
 }
 
 // The frame's scrolling, with its place in the gesture.
@@ -559,6 +582,10 @@ void XnuInput::pollThread(void *self, wait_result_t)
 #if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
     // Retry a neutral report on the existing input thread. Never send a
     // delayed DOWN or wait for another frame before clearing a modifier.
+    if (input->fRetryLift) {
+      auto *t = input->fLastTablet;
+      input->fRetryLift = !input->tabletReport(t[1] | t[2] << 8, t[3] | t[4] << 8, 0, 0, 0);
+    }
     if (input->fKeyboardDelivery.pendingRelease) input->keyboardReport(true);
     if (bytes < static_cast<long>(sizeof(input->fEvents))) {
       IOSleep(pollMs);

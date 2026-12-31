@@ -34,7 +34,7 @@ python3 -IB "$d/grow.py" "$cold" --cold-sha256 "$recorded_digest" \
 
 - [探针](../tools/boot-menu/storage/resize/guest-probe.sh.in)从 `/System/Volumes/Data` 获取当前卷和容器。按物理存储区标识找到整盘，不写死 `disk0`。核对卷 UUID、分区 UUID、单一存储区、整盘字节数、Recovery 大小、主分区和 APFS 容量。仅在通过这些条件时才能询问 `diskutil apfs resizeContainer <设备> limits`。
 - `limits_match` 仅表示读到精确匹配的当前容量和可扩展上限。`capacity_match` 表示分区、物理存储区、容器上限和 Data 总容量都达到目标，另报告当时的 Data 可用 KiB。若缺少工具、权限、服务或字段，或只返回近似容量，一律报告未知。没有读数时不能推断可扩容。
-- 本机离线条件下没有 macOS 的 `diskutil`。仓库中[Apple 侧制盘脚本](../source/xnulinux/scripts/mk-macvm-disk.sh)使用的是外部 macOS 的镜像工具，无法据此断言访客具备可用的磁盘管理服务、权限或同样的输出字段。使用替身只能验证检查逻辑。
+- 本机离线条件下没有 macOS 的 `diskutil`。仓库中[Apple 侧制盘脚本](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/source/xnulinux/scripts/mk-macvm-disk.sh)使用的是外部 macOS 的镜像工具，无法据此断言访客具备可用的磁盘管理服务、权限或同样的输出字段。使用替身只能验证检查逻辑。
 - 原盘和候选盘的整盘大小不同，能排除未扩容原盘。GPT 和卷身份保留，需要宿主凭证才能识别相同尺寸、相同 UUID 的其它克隆。现有访客没有可查询本次宿主路径、inode 和激活摘要的可靠接口。因此未提供自动写入，未手工修改 APFS 元数据。尚需验证停机冷复制、实际维护选择和恢复、Apple 原生工具的能力、恢复分区可用性、重新检查文档内容及重启持久性。参见[迁移前的检查项](REC-RESIZE.md)。
 
 ## 本次离线证据

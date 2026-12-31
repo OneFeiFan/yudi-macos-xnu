@@ -50,6 +50,10 @@ def relink(obj, work):
     options = [patches/n for n in OPTIONS]
     for option in options:
         lib["apply_series"](tree, [option])
+    # A build option reaches every file, a relink only a few.
+    for config in sorted((tree/"config").glob("MASTER*")):
+        if config.read_bytes() != (base/"config"/config.name).read_bytes():
+            raise ValueError(f"{config.name} changed: build the whole k27 kernel from the patched source first")
     include = tree/"EXTERNAL_HEADERS/linux64"
     for h in sorted((patches/'include').glob('*.h')):
         shutil.copyfile(h, include/h.name)

@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -89,10 +90,11 @@ func (p penNodes) find() (node, model string) {
 
 // connected is told about every change, so that the panel starts and stops
 // looking for the pen together with the link.
-func (p penNodes) run(connected func(string, bool)) {
+func (p penNodes) run(missing func(), connected func(string, bool)) {
 	for ; ; time.Sleep(500 * time.Millisecond) {
 		node, model := p.find()
 		if node == "" {
+			missing()
 			continue
 		}
 		in, err := os.Open(node)
@@ -150,5 +152,53 @@ func (p penNodes) run(connected func(string, bool)) {
 		}
 		fmt.Println("YUDI_PEN_GONE")
 		connected(model, false)
+	}
+}
+
+// The paired pen may advertise only briefly when docked or removed. Reuse
+// the existing HID poll while the pen is missing, never a continuous scan.
+type penMagnet struct {
+	known, docked bool
+}
+
+func (m *penMagnet) edge(a, b string) bool {
+	if (a != "0" && a != "1") || (b != "0" && b != "1") {
+		return false
+	}
+	docked := a == "0" || b == "0"
+	changed := m.known && m.docked != docked
+	m.known, m.docked = true, docked
+	return changed
+}
+
+func missingPen(script string) func() {
+	var magnet penMagnet
+	busy := make(chan struct{}, 1)
+	return func() {
+		if script == "" {
+			return
+		}
+		a, err := os.ReadFile("/sys/class/qcom-battery/pen_hall3")
+		if err != nil {
+			return
+		}
+		b, err := os.ReadFile("/sys/class/qcom-battery/pen_hall4")
+		if err != nil || !magnet.edge(strings.TrimSpace(string(a)), strings.TrimSpace(string(b))) {
+			return
+		}
+		select {
+		case busy <- struct{}{}:
+			// Do not block hidraw discovery or pressure delivery on bluetoothctl.
+			go func() {
+				defer func() { <-busy }()
+				cmd := exec.Command("/system/bin/sh", script, "reconnect-pen")
+				cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+				cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
+				if err := cmd.Run(); err != nil {
+					fmt.Println("YUDI_PEN_RECONNECT incomplete", err)
+				}
+			}()
+		default:
+		}
 	}
 }

@@ -22,7 +22,7 @@
   → 确认客体已停机并释放磁盘 → 橙狐重新接管面板和触摸
 ```
 
-**使用条件。** 先按[分段内存说明](FKI-EXTENTS.md)准备匹配的内核、模块、KC、B13 和已安装的独立工作盘。运行目录 `/data/adb/yudi-macos` 要用同版[绑定器](../tools/device-launch/bind-candidate.py)生成，当前版本必须支持 `--check recovery`。保留原盘、恢复备份和可用的系统入口。原来的 `mem=8G` 固定预留内核不能用于这条路径。16 GB 机型已验证动态内存申请和正常退出。8 GB 和 12 GB 的预算仅做过离线验证。
+**使用条件。** 先按[分段内存说明](FKI-EXTENTS.md)准备匹配的内核、模块、KC、B13 和已安装的独立工作盘。运行目录 `/data/adb/yudi-macos` 要用同版[绑定器](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/tools/device-launch/bind-candidate.py)生成，当前版本必须支持 `--check recovery`。保留原盘、恢复备份和可用的系统入口。原来的 `mem=8G` 固定预留内核不能用于这条路径。16 GB 机型已验证动态内存申请和正常退出。8 GB 和 12 GB 的预算仅做过离线验证。
 
 **还依赖什么。** 继续使用恢复环境的 init、属性、解密和认证、挂载、输入、供电、温控及厂商驱动。原生消费者直接接现有 Anland 协议，不启动 Anland APK、SurfaceFlinger、Android 桌面或联网辅助进程。显示仍由 B13 的 M2V 与 Turnip 完成，[原生显示程序](../tools/boot-native/README.md)只负责两个扫描缓冲、围栏、面板和输入。单独的 Turnip 直连实验没有装进此套件。音频、网络、触控手势和电源管理尚未完整适配。
 
@@ -54,7 +54,7 @@ python3 -B kit/yudi.py offline --offline --disk "$DISK" \
 3. 绑定要使用设备端真实 inode、大小和卷 UUID。必须有本版访客安装回执，保留旧的启动选择。当前橙狐读取 `/data/adb/yudi-macos/active.conf`。单纯 `stage` 或 `install --no-start` 都不会选中它。正常的 `yudi.py select` 需要先确认 Android 宿主下对应的 Finder，不能拿离线回执代替。确认实际选择、停机和配套摘要后再进入橙狐。
 4. 橙狐内正常解密主用户，执行 `sh /system/bin/yudi-recovery.sh check`。看到 `YUDI_RECOVERY_CHECKED` 才从菜单独立启动。核对实际首帧、触摸、画面、共享单拷贝、关机和归还。失败时保留首个故障和工作盘，不强卸载。不要以模拟器成功加载动态库替代 Adreno 实测。
 
-**复现边界**　[组装工具](../tools/boot-menu/offline-kit.py)面向这一批已经留存的编译输出。命令行 `--help` 列出必需的输入。它从指定 Git 树导出源码、核对 FKI 构建来源、复用经核对的 arm64e 插件及未变化的 Actions 组件，按[固定版本](../tools/prepare-turnip-libs.py)装入三个 ARM64 库和许可证。它重建并核对私有开发配套和 KC，验证最终 ZIP、[运行库动态加载](../tools/boot-menu/check-runtime.py)、厂商符号和真实磁盘的 APFS 布局。构建需要本机存档、私有固件和磁盘，尚未在远程独立重建整套候选。请勿上传开发配套、恢复盘、厂商镜像或本地状态目录。
+**复现边界**　[组装工具](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/tools/boot-menu/offline-kit.py)面向这一批已经留存的编译输出。命令行 `--help` 列出必需的输入。它从指定 Git 树导出源码、核对 FKI 构建来源、复用经核对的 arm64e 插件及未变化的 Actions 组件，按[固定版本](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/tools/prepare-turnip-libs.py)装入三个 ARM64 库和许可证。它重建并核对私有开发配套和 KC，验证最终 ZIP、[运行库动态加载](../tools/boot-menu/check-runtime.py)、厂商符号和真实磁盘的 APFS 布局。构建需要本机存档、私有固件和磁盘，尚未在远程独立重建整套候选。请勿上传开发配套、恢复盘、厂商镜像或本地状态目录。
 
 ### 准备构建输入
 
@@ -95,7 +95,7 @@ python3 -B -m unittest discover -s tests -p 'test_fox_*.py' -v
 
 #### 旧版 MTP 增量验证记录
 
-以下两条历史命令属于旧版菜单，只用于理解已验收构建。当前源码要显示本地启动记录，需使用[带 `--history` 的联合构建](REC-JOINT-INPUT.md)。请勿混用。
+以下两条历史命令属于旧版菜单，只用于理解已验收构建。当时要显示本地启动记录，需使用[带 `--history` 的联合构建](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/docs/REC-JOINT-INPUT.md)。请勿混用。
 
 只适用于保留了原路径 Ninja 构建目录、输入和对象的 `3e2f3551…` 构建。常规用户请走下节完整构建。增量脚本在两个独立的可写层内重编受影响的目标并重新链接。对照组必须逐字节复现原程序。打包时先复现已验收的双路显示和触控版 ramdisk，再替换主程序。所有输出路径都应是新目录。
 
@@ -229,7 +229,7 @@ python3 -B tools/prepare-kit.py --kit "$KIT" --firmware "$FW" --output "$OUT" \
   --rec-scan-pair out/rec-scan/guest out/rec-scan/modules
 ```
 
-启用诊断需要访客 KC、宿主 `xnu.ko` 和无线进程同时配套。工具会校验来源和内核符号，生成候选后不会自行激活。普通启动不启用实验通道。带手写笔的 KC 还需按[联合配套](REC-JOINT-INPUT.md)校验三端。实机记录中 `YUDI_WLAN_SCAN` 代表单轮扫描，`YUDI_WLAN_RADIO` 代表状态回包。新状态包仅完成离线构建和配对。恢复时按上文选择上个完整套件，避免单独替换其中一个文件。
+启用诊断需要访客 KC、宿主 `xnu.ko` 和无线进程同时配套。工具会校验来源和内核符号，生成候选后不会自行激活。普通启动不启用实验通道。带手写笔的 KC 还需按[联合配套](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/docs/REC-JOINT-INPUT.md)校验三端。实机记录中 `YUDI_WLAN_SCAN` 代表单轮扫描，`YUDI_WLAN_RADIO` 代表状态回包。新状态包仅完成离线构建和配对。恢复时按上文选择上个完整套件，避免单独替换其中一个文件。
 
 #### 独立模式内存上限实验
 
@@ -255,7 +255,7 @@ bash tools/boot-menu/build-recovery.sh verify "$FOX16" "$work"
 2. `build` 在私有挂载空间内只读挂入这三份输入，底层源码不改，生成文件留在 `$work`。默认使用两核、低优先级和 `-j2` 构建 `adbd recoveryimage`。在 8 核 16 线程的构建机上，可用 `YUDI_FOX_JOBS=12 bash tools/boot-menu/build-recovery.sh build "$FOX16" "$work"` 替换上面的构建命令。大于 2 时保留调用方可用的 CPU 集合。Soong 会清空启动环境，脚本仅在私有视图内为图生成器注入 `GOGC=25` 和 `GOMEMLIMIT=2688MiB`。这是 Go 的软预算，不能代替进程组的物理内存上限。中断后若输入完全一致可继续同一目录。改代码请新建目录并重新准备。
 3. `verify` 读取 `$work/objects/target/product/yudi/recovery.img`，检查尺寸、v4 头、无内置内核、LZ4 和 AVB 尾部。用设备树指定的测试密钥核对 AVB 签名，再解包实际 ramdisk，核对命令、交接符号、语言资源、运行文件权限与摘要。测试密钥验签不能证明引导加载程序接受这份镜像。不能以构建输入代替实际镜像。此步骤只用于本地刚生成的文件，不刷写平板，也不验证真机启动。
 
-要让本次新构建直接用于手写笔、键盘和无线联合套件，请按[联合镜像导出流程](REC-JOINT-INPUT.md#新构建或已有本机产出的联合镜像)启用两项输入、使用 `prepare-idle` 和 `export-joint`。配套目录在构建目录下的 `image/`，不需要保留另一台设备旧版的 Ninja 对象。
+要让本次新构建直接用于手写笔、键盘和无线联合套件，请按[联合镜像导出流程](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/docs/REC-JOINT-INPUT.md#新构建或已有本机产出的联合镜像)启用两项输入、使用 `prepare-idle` 和 `export-joint`。配套目录在构建目录下的 `image/`，不需要保留另一台设备旧版的 Ninja 对象。
 
 **资源与构建结果。** 2026-12-27 在 16 GB Windows 主机的 WSL 中，第一次限制 3.25 GiB 物理内存、10 GiB 交换空间的构建在生成 Ninja 文件时触发 OOM。只减少并行任务不能解决 Soong 构建图的内存需求。使用下面的补丁后，成功的一轮在依赖分析期间取消了进程组 3.5 GiB 的软目标，Ninja 使用 `-j12`。编译组常驻内存峰值约 13.1 GiB，交换峰值约 10.7 GiB，两个峰值出现在不同时间。两轮资源配置不同，不能把成功完全归因于补丁。
 
@@ -263,7 +263,7 @@ bash tools/boot-menu/build-recovery.sh verify "$FOX16" "$work"
 
 ### 旧版显示与触控镜像记录
 
-此节记录当时的显示程序和菜单。当前的[启动记录菜单](REC-OFFLINE-RECOVERY.md)需要重新链接橙狐主体，不能使用本节旧命令。请按[联合构建流程](REC-JOINT-INPUT.md)生成新镜像。
+此节记录当时的显示程序和菜单。当时的[启动记录菜单](REC-OFFLINE-RECOVERY.md)需要重新链接橙狐主体，不能使用本节旧命令。旧版构建步骤见[联合构建流程](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/docs/REC-JOINT-INPUT.md)。
 
 已有上面 SHA-256 为 `3e2f3551…` 的完整构建目录时，可复用其 `mkbootfs`、LZ4 和 ramdisk。`FOX16` 指向固定的 OrangeFox 16 源码树，`ORIGINAL_BUILD` 指向含 `kit/` 和 `objects/` 的原构建目录，目标目录必须尚不存在。
 
@@ -289,7 +289,7 @@ bash tests/test_fox_blueprint.sh "$FOX16"
 * [入口](../tools/boot-menu/orangefox.patch)仅允许手动、空闲、主用户已解密的主界面。OTA、队列未清、升级中、已有访客或待处理的 `.fox-next` 会挡住独立启动。预检是 `sh /system/bin/yudi-recovery.sh check`。只在检查通过后让出屏幕，原生程序通过 KMS TEST_ONLY 且 socket 就绪后才允许启动。
 * [前台会话](../tools/boot-menu/yudi-recovery.sh)使用 `zero-diag-recovery-` 前缀。证据在工作盘旁的 `<disk>.yudi/visible-ab/`。`YUDI_NATIVE_READY` 表示可以握手，`YUDI_NATIVE_FLIP` 包含初始化和空闲翻转。`YUDI_RECOVERY_PRESENTED` 还要求当时的共享帧检查得到当前会话两张不同的有围栏共享帧和匹配的显示桥序号。显示端须在对应共享帧的发送时间之后完成一次同步 KMS 提交。两端使用 `CLOCK_BOOTTIME`，旧清屏记录不能单独满足条件。后续提交可能是心跳，仍需现场核对实际像素、桌面交互与单拷贝。
 * 同时按下两枚音量键请求正常关机。若显示进程丢失，保留访客，记录 `YUDI_RECOVERY_LOST_DISPLAY`。在本次恢复环境已获授权的 root 终端可执行 `touch /tmp/yudi-recovery-live/stop` 请求同一停机流程。无明确停机回执时禁止强退访客、卸载正在使用的盘或自动重启。完成回收后才恢复橙狐。原来的采集器在一小时或 64 MiB 后退出。请用新版安装包重新绑定工作盘。恢复环境将普通内核日志限制在 64 MiB，继续等待本次启动标记和关机回执。采集脚本按独立会话启动，退出时按身份清理本轮采集子进程，避免继续持有启动锁。普通 Android 入口保持原样。
-* [流程测试](../tests/test_fox_recovery.py)使用模拟设备、访客和帧数据。[显示测试](../tests/test_boot_native.sh)用真实生产端和模拟 KMS。还缺整机解密、KGSL、内存借还、实际面板、桌面交互、温控、停机和原系统返回验证。通过后再跑[组合压力验收](DEVICE-20261212.md)。
+* [流程测试](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/tests/test_fox_recovery.py)使用模拟设备、访客和帧数据。[显示测试](../tests/test_boot_native.sh)用真实生产端和模拟 KMS。还缺整机解密、KGSL、内存借还、实际面板、桌面交互、温控、停机和原系统返回验证。通过后再跑[组合压力验收](DEVICE-20261212.md)。
 
 ## 橙狐一次性启动实验
 
@@ -330,7 +330,7 @@ python3 -B -m unittest discover -s tests -p test_fox_boot.py -v
 
 可选的 `bash tools/boot-menu/check-action.sh "$FOX16" out/fox-action.o` 只以低优先级调用一次 Clang，核对 Android 头文件和整个菜单动作源文件。依赖版本见[脚本](../tools/boot-menu/check-action.sh)。无关的 OZIP 功能传空宏，输出仅供编译检查，禁止打进镜像。普通复现不需要整树构建。
 
-[离线用例](../tests/test_fox_boot.py)编译实际写入器，在设定 `YUDI_FOX_SOURCE` 时还从已打补丁的文件提取重启函数。实际运行模块入口、选择校验、生成的分段 B13 脚本和桌面启动脚本的流程控制。替代 Recovery UI、时钟、Android 服务、设备节点、内核加载和各工作进程，模拟产生的帧记录不代表真机画面。覆盖取消模拟、换槽、主用户未解锁、服务缺失、升级、损坏的选择或工作盘、内存不匹配、重复消费与启动失败。还覆盖缺省启动模式、错盘、错库、进程号复用、退出、旧日志、单帧、无帧、序号不一致和上传回退。
+[离线用例](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/tests/test_fox_boot.py)编译实际写入器，在设定 `YUDI_FOX_SOURCE` 时还从已打补丁的文件提取重启函数。实际运行模块入口、选择校验、生成的分段 B13 脚本和桌面启动脚本的流程控制。替代 Recovery UI、时钟、Android 服务、设备节点、内核加载和各工作进程，模拟产生的帧记录不代表真机画面。覆盖取消模拟、换槽、主用户未解锁、服务缺失、升级、损坏的选择或工作盘、内存不匹配、重复消费与启动失败。还覆盖缺省启动模式、错盘、错库、进程号复用、退出、旧日志、单帧、无帧、序号不一致和上传回退。
 
 ### 上线后的顺序与恢复
 
@@ -343,10 +343,10 @@ python3 -B -m unittest discover -s tests -p test_fox_boot.py -v
 
 | 问题 | 查到的事实 | 还需确认 |
 | --- | --- | --- |
-| 需要给 macOS 分区吗 | [安装器](../tools/installer/yudi.py)已把 APFS 工作盘放在 `/data/local/tmp/yudi-kit-…/work.img`。运行记录、固件和工作盘旁的 `.yudi` 目录也要保留 | 新宿主在相同加密策略下何时能打开整套文件 |
+| 需要给 macOS 分区吗 | [安装器](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/tools/installer/yudi.py)已把 APFS 工作盘放在 `/data/local/tmp/yudi-kit-…/work.img`。运行记录、固件和工作盘旁的 `.yudi` 目录也要保留 | 新宿主在相同加密策略下何时能打开整套文件 |
 | 两个启动环境能用同一个内核吗 | 核对了 yudi 的 v4 镜像头。原厂 recovery 的 `kernel_size=0`。[本机 OrangeFox 设备树](https://github.com/OneFeiFan/device_xiaomi_yudi/blob/ea948e195f842f20c39ee0cc8a1327058ae668b7/README.md)记录了共用 boot 内核、触摸和凭据解锁的实测结果 | 原厂引导能否在保留正常 recovery 的同时，将第三种选择足够早地传给 Linux |
 | 为什么关闭 macOS 后内存仍少 | [实机基线](KERNEL.md)的 `boot.img` 摘要前缀为 `0b868ade`，内核为 `958a83d6`。其启动头带 `mem=8G` 和 FKI 参数，Android 约见 7.54 GiB。预发布 pre.2 是另一份构建 | 同一份带 FKI 的 Linux 在无预留配置下的实际 `MemTotal` 与正常版本差值 |
-| 哪些能力可沿用 | [B13](GPU-B13.md) 通过宿主 Turnip 和 KGSL 使用 Adreno，显示桥把新帧单拷贝给 Anland | 精简环境里厂商服务、显示、电源和休眠能否一起正常运行 |
+| 哪些能力可沿用 | [B13](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/docs/GPU-B13.md) 通过宿主 Turnip 和 KGSL 使用 Adreno，显示桥把新帧单拷贝给 Anland | 精简环境里厂商服务、显示、电源和休眠能否一起正常运行 |
 
 不需要重分区或格式化 `userdata` 的前提是继续沿用当前可启动、自定义内核已获准运行的设备及其加密环境。首次[解锁引导加载程序](https://source.android.com/docs/core/architecture/bootloader/locking_unlocking)通常会清除数据。保留 AVB、原厂恢复途径、充电模式及 [A/B 更新与回退](https://source.android.com/docs/core/ota/ab)，不把槽位当系统选择器。保留与固件及槽位配套的启动镜像和独立工作盘备份。挂载失败时停止，不触发格式化或自动修复。
 
@@ -392,14 +392,14 @@ macOS 配置先沿用本机已验证的内存边界和 [4 个虚拟核、6000 Mi
 [启动器](../tools/device-launch/boot-probe.sh)传入 `cpus=4 cpu_first=4`。[XNU 装载器](../source/xnulinux/xnu-ko/xnu_main.c)把访客 CPU 0–3 映射到 Linux CPU 4–7。XNU 在这些核上执行 ARM64 指令。进入访客的一段时间内 Linux 不能任意抢占它；[FKI](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/blob/82bdfaa2874b02ff07b61e857a7db7f73cc58c2d/source/drivers/fki/fki_main.c)在空闲、让核和部分宿主调用期间给 Linux 调度机会。CPU 0–3 可持续处理宿主工作，宿主线程也可以使用 4–7 的空档。现有配置没有把后四核划为访客独占。
 
 * 先保留启动时的物理核映射。每个 CPU 的 MPIDR、保存区、定时器、跨核唤醒及退出都要一致。运行时只调整可调度的宿主工作，避免迁移已启动的 XNU 核。
-* 把存储、输入、显示服务和 GPU 提交的可运行时间分开看。不要把宿主整个进程树锁到小核，也不要让等围栏、回收或日志的线程挡住命令消费。复用[现有解码调度提示](GPU-B13.md#四核解码调度与偏移更新实验)，只在有数据积压时评估它的作用。调度提示不提供独占时间。
+* 把存储、输入、显示服务和 GPU 提交的可运行时间分开看。不要把宿主整个进程树锁到小核，也不要让等围栏、回收或日志的线程挡住命令消费。复用[现有解码调度提示](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/docs/GPU-B13.md#四核解码调度与偏移更新实验)，只在有数据积压时评估它的作用。调度提示不提供独占时间。
 * 保留现有 [XNU 系统调用与唤醒优化](../source/xnulinux/xnu-patches/0019-linux64-cheaper-system-calls-and-wakeups.patch)。没有新增常驻调度守护进程。宿主与访客各自管理线程，不把普通应用计算交给 Android 解释执行。
 
 ### 优先删除的 CPU 工作
 
 [一加 TurnipMetal](https://github.com/yzddmr6/onepluspad-2pro-macos/blob/main/docs/METAL.md)直接用 Turnip 录制命令并有自己的着色器编译路径。它的 XNU 直接控制 Adreno 830。yudi 仍由 Android 的 KGSL 持有硬件，同一设备只能有一方管理 GPU 地址空间和复位。移植目标是缩短 CPU 上的命令录制过程，不能直接照搬该项目的硬件队列或性能数据。
 
-1. **先合并同一批绘制的处理。** [访客](../source/xnulinux/gpu/xnu-m2v-remote/client.c)已经写共享环，[宿主](../source/xnulinux/gpu/xnu-m2v-remote/server.c)已经能把连续的异步绘制交给 `yudi_host_render_v1`。普通绘制没有逐条经过 [FKI 控制调用](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/blob/82bdfaa2874b02ff07b61e857a7db7f73cc58c2d/source/drivers/fki/fki_hostcall.c)。保留现有环、会话、对象归属和提交边界。先研究将同一连续批次直接录入 Turnip，删去宿主再次构造 Metal 对象和通用 M2V 重放的工作。用完整渲染通道作为切换单位，避免一次绘制混用两套资源跟踪。
+1. **先合并同一批绘制的处理。** [访客](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/source/xnulinux/gpu/xnu-m2v-remote/client.c)已经写共享环，[宿主](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/source/xnulinux/gpu/xnu-m2v-remote/server.c)已经能把连续的异步绘制交给 `yudi_host_render_v1`。普通绘制没有逐条经过 [FKI 控制调用](https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/blob/82bdfaa2874b02ff07b61e857a7db7f73cc58c2d/source/drivers/fki/fki_hostcall.c)。保留现有环、会话、对象归属和提交边界。先研究将同一连续批次直接录入 Turnip，删去宿主再次构造 Metal 对象和通用 M2V 重放的工作。用完整渲染通道作为切换单位，避免一次绘制混用两套资源跟踪。
 2. **先限定可替代范围。** 用同一着色器、顶点缓冲、纹理、偏移更新和目标图做对照。须证明当前 Adreno、Mesa 和 KGSL 支持所需的管线、同步及内存导入。没有可复用的着色器编译路径时继续使用已知后端。禁止已提交后再重放，也不把两套后端长期串接。只有实际绕过 M2V 的计数和等价像素都成立，才能记录为删掉一层。
 3. **减少两边互等。** 前端可以准备下一批时，宿主提交上一批，GPU 执行更早的一批。按资源依赖和原有顺序约束推进。读回、跨进程可见性、队列依赖与最后一次使用仍需确切完成证明。沿用[借页和回收](FKI-EXTENTS.md#运行时借页实验)的双重条件。借页计时器不参与逐帧提交，控制调用仍只负责建立会话、映射等操作。
 4. **再决定要不要让出大核。** 同一轮对齐访客发布批次、宿主可运行与实际获得 CPU、录制结束、KGSL 提交与完成、显示交付时间。前一批仍在录制时优先精简录制。只有线程已经可运行却长期等不到核，才单独试验核心分工。直接改为 `cpu_first=3` 会同时把访客启动核移到 3 号，现有设备树又把各核都标为性能核，不能据此单独判断让出 7 号核的收益。

@@ -19,8 +19,11 @@ FLAGS = dict(DOCK['FLAGS'], YUDI_REC_POINTER='1')
 def stage(tree):
     record = DOCK['stage'](tree)
     sp.run(['patch', '--batch', '--forward', '--fuzz=0', '-s', '-p1', '-i', HERE/'native.patch'], cwd=tree, check=True)
-    (tree/N/'trackpad.h').write_bytes((HERE/'trackpad.h').read_bytes())
-    for path in (HERE/'stage.py', HERE/'native.patch', HERE/'trackpad.h'):
+    headers = (HERE/'trackpad.h', HERE/'cursor-plane.h',
+               ROOT/'source/xnulinux/kexts/XnuDisplay/CursorPlane.h')
+    for path in headers:
+        (tree/N/path.name).write_bytes(path.read_bytes())
+    for path in (HERE/'stage.py', HERE/'native.patch', *headers):
         record['inputs'][str(path.relative_to(ROOT))] = digest(path)
     return record
 

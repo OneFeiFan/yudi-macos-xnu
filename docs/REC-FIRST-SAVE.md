@@ -41,7 +41,7 @@ mkdir -p "$YUDI_PICK_BUILD"
 TMPDIR="$YUDI_PICK_BUILD" python3 -IB tests/test_fox_first_save.py -v
 ```
 
-[安装工作流](../.github/workflows/install-kit.yml)手动选择 `b13` 和 `fki-loans-v1` 时，还会运行不需要完整橙狐目录的回放。它从同一份 `pick.hpp` 生成选择器，直接模拟确认，使用已组装的控制器、ZIP 和运行库。该模式已在本地运行，未验证远端执行。它覆盖下载和保存，不覆盖菜单布局、触摸或滑动确认。缺少输入时直接运行测试脚本会报错。
+[安装工作流](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/.github/workflows/install-kit.yml)手动选择 `b13` 和 `fki-loans-v1` 时，还会运行不需要完整橙狐目录的回放。它从同一份 `pick.hpp` 生成选择器，直接模拟确认，使用已组装的控制器、ZIP 和运行库。该模式已在本地运行，未验证远端执行。它覆盖下载和保存，不覆盖菜单布局、触摸或滑动确认。缺少输入时直接运行测试脚本会报错。
 
 安装器内的加载器可以只具备数据文件权限。直接从安装器目录执行它会阻止 QEMU 启动网络回放并表现为 DHCP 超时。临时展开后只给加载器设置 0755，原安装包保持不变。
 

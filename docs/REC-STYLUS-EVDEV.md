@@ -1,5 +1,7 @@
 # 独立模式手写笔输入回放
 
+这是早期输入候选。当前驱动与实机结果见[焦点笔](REC-STYLUS.md)。
+
 **PEN-3 是默认关闭的离线候选。** 已验证从模拟 evdev 到显示桥输出的输入记录。实际触控笔能否出点、方向是否正确、macOS 是否识别数位笔和压感仍待实测。现有硬件证据见[原装触控笔](REC-STYLUS.md)。
 
 ## 接入方式
@@ -55,4 +57,4 @@ YUDI_REC_PEN=1 YUDI_REC_KEYBOARD=1 bash tools/boot-native/build.sh out/pen-keybo
 
 在主仓根目录指定包含 Anland `c1f3916f` 的本地仓库，安装 GCC、G++、libdrm 头文件及 ASan、UBSan。执行 `ANLAND_REPO=/path/to/anland.git bash tests/test_fox_pen_replay.sh --all-inputs`。同一入口覆盖键盘单开、手写笔单开、两者同时启用和访客 HID 报告。宿主构建工作流使用原有的 Anland 检出执行此项。普通发布产物默认关闭两个实验开关。
 
-[橙狐组件包](../tools/boot-menu/recovery-kit.py)沿用两个环境变量生成输入程序。配套的 [显示桥](../tools/build-host-display.sh) 和 [访客构建](../source/xnulinux/scripts/vm-xnu-rebuild.sh)只读取 `YUDI_REC_PEN=1`，访客只把该宏传给 `XnuInput`。这三个步骤必须使用相同的笔配置。只做离线链接时使用[手写笔实验](REC-STYLUS.md)中的对象和原始发布件，避免修改现用套件。
+[橙狐组件包](../tools/boot-menu/recovery-kit.py)沿用两个环境变量生成输入程序。配套的 [显示桥](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/tools/build-host-display.sh) 和 [访客构建](../source/xnulinux/scripts/vm-xnu-rebuild.sh)只读取 `YUDI_REC_PEN=1`，访客只把该宏传给 `XnuInput`。这三个步骤必须使用相同的笔配置。只做离线链接时使用[手写笔实验](REC-STYLUS.md)中的对象和原始发布件，避免修改现用套件。

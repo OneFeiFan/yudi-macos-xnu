@@ -1,6 +1,6 @@
 # 独立启动的访客内存
 
-**每次启动按当时的空闲量分配。** 12 月 28 日的四核桌面 `a7d81682` 实收 7936 MiB，申请差额为零。见[分项记录](REC-MEMORY-ACCOUNT.md)与[八核实测](REC-CAPACITY.md)。八核目标 9984 MiB，实收仍为 7936 MiB。下一步见[分配终止诊断](REC-ALLOC-END.md)。下表及 8448、8704 MiB 试算仅对应 12 月 27 日的较早样本。
+**历史分配方案。** 旧包按启动时的空闲量分配。当前使用[橙狐早期独占预留](../tools/boot-menu/memory/exclusive/README.md#独占构建的变更)。 12 月 28 日的四核桌面 `a7d81682` 实收 7936 MiB，申请差额为零。见[分项记录](REC-MEMORY-ACCOUNT.md)与[八核实测](REC-CAPACITY.md)。八核目标 9984 MiB，实收仍为 7936 MiB。下一步见[分配终止诊断](REC-ALLOC-END.md)。下表及 8448、8704 MiB 试算仅对应 12 月 27 日的较早样本。
 
 ## 从启动快照到访客回读
 
@@ -40,11 +40,11 @@
 
 ## 可选的独立启动包
 
-给[独立启动联合装配](REC-JOINT-INPUT.md)中的完整 `prepare.py` 命令增加 `--rec-tune`。要求配对的 `--rec-guest`、`--rec-inputs`、B13 和 `fki-loans-v1`。请用新的输出目录，保留原启动包和选择记录。未指定时继续使用原预算与调度设置。
+给[独立启动联合装配](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/docs/REC-JOINT-INPUT.md)中的完整 `prepare.py` 命令增加 `--rec-tune`。要求配对的 `--rec-guest`、`--rec-inputs`、B13 和 `fki-loans-v1`。请用新的输出目录，保留原启动包和选择记录。未指定时继续使用原预算与调度设置。
 
 - 打包时从最终 KC 的内存段和实际配套文件计算引导尺寸。在宿主程序中检查协同调度支持。引导布局不符、镜像过大或缺少支持时拒绝生成。无需为这项配置重刷已经支持动态 FKI 的 `boot`。
 - 启动时先记原始 `FKI_BUDGET`，再记 `FKI_REC`。后者的 `ram_mb` 是本轮请求。桌面按上节 256 MiB 余量选择，保留原保护线和最小值，安装及恢复模式沿用原预算。预检和实际启动分别读取 `MemFree`。打包、校验和解包形成的文件缓存会影响两次读数。启动脚本不会清空系统缓存。
-- 仅指定 `--rec-tune` 时沿用 [4 个虚拟核](REC-CPU.md)，物理核为 4–7。橙狐启动宿主时选择 [B13 协同调度](GPU-B13.md#四核解码调度与偏移更新实验)。是否触发取决于宿主权限和工作负载。检查 `m2v_coop` 中 `raised` 与 `restored` 相等且非零、`errno=0`。未触发时不能推断性能收益。
+- 仅指定 `--rec-tune` 时沿用 [4 个虚拟核](REC-CPU.md)，物理核为 4–7。橙狐启动宿主时选择 [B13 协同调度](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/docs/GPU-B13.md#四核解码调度与偏移更新实验)。是否触发取决于宿主权限和工作负载。检查 `m2v_coop` 中 `raised` 与 `restored` 相等且非零、`errno=0`。未触发时不能推断性能收益。
 - 平板上 `start.sh --check recovery` 只做预检。访客进入桌面后以 `sysctl hw.memsize hw.ncpu` 和同轮 FKI 分配回执验收。需要恢复时通过橙狐恢复上一启动项，或在该包保留的安装目录使用 `sh recovery.sh restore`，此时应已退出访客。
 
 ## 离线复现

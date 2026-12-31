@@ -19,7 +19,7 @@ AUDIO-19 只替换实验版 REC 播放端。须先在前台选择 USB 播放设�
 |---|---|
 | 播放与输入进程 | AArch64 静态 ELF `b1b35f44`。键盘唤醒、笔、电源和无障碍源沿用联合投影，显示桥 `ec4ad9d9` 没有重编 |
 | [九驱动桌面](REC-AUDIO-DESKTOP.md) | `6451037f` 含 XnuShm，原宿主模块 `2157247a`、会话脚本 `8dba9736` 和 arm64e 插件 `af863c9b` 保留 |
-| [换网实验](REC-WIFI-SWITCH-GUEST.md) | 当前九驱动集合内 `station-probe.o` 为 `a2f67a53`。八驱动 `c977fef3` 内为 `79990883`，缺少 XnuShm。不能叠装这两份 KC。需以新网络对象重新链接九驱动集合，核对网络、输入、电源、音频映射与配套身份后才能联合验收 |
+| [换网实验](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/docs/REC-WIFI-SWITCH-GUEST.md) | 当前九驱动集合内 `station-probe.o` 为 `a2f67a53`。八驱动 `c977fef3` 内为 `79990883`，缺少 XnuShm。不能叠装这两份 KC。需以新网络对象重新链接九驱动集合，核对网络、输入、电源、音频映射与配套身份后才能联合验收 |
 
 ## 离线复现
 

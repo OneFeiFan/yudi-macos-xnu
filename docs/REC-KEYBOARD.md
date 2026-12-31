@@ -1,6 +1,6 @@
 # yudi 独立模式的原装键盘
 
-**当前状态**　橙狐能看到触点键盘对应的 I²C 设备，原厂驱动请求的 121 个符号版本均已对上。采样时驱动未绑定，也没有可用的蓝牙控制器。尚未验证实体键盘、触控板、快捷键或蓝牙输入。下文还提供可选键盘构建及离线回放。整个过程不加载驱动。
+**早期驱动核对。** 现行启动与实测结果见[键盘盖](REC-KEYBOARD-COVER.md#实测与限制)。当时橙狐能看到触点键盘对应的 I²C 设备，原厂驱动请求的 121 个符号版本均已对上。采样时驱动未绑定，也没有可用的蓝牙控制器。尚未验证实体键盘、触控板、快捷键或蓝牙输入。下文还提供可选键盘构建及离线回放。整个过程不加载驱动。
 
 ## 吸附和分离要分别处理
 
@@ -203,7 +203,7 @@ TMPDIR="$d" nice -n 16 g++ -std=c++14 -O1 -g -Wall -Wextra -Werror \
 "$d/release"
 ```
 
-通过条件为输出 `WAKE-2 OK`。本轮回放覆盖 48 种短写组合、断连、重启、写入失败、空闲长按和两类 HID 失败。比对 `6a495b8` 时，关闭扩展后的显示桥 ARM64 目标和 XnuInput arm64e 目标分别与同工具链原件逐字节相同。七份候选输入由[扩展清单](../manifests/rec-inputs.json)锁定，[输入核对](../tools/gpu-b13/verify-inputs.py)另行核对两个默认源码的原始摘要。
+通过条件为输出 `WAKE-2 OK`。本轮回放覆盖 48 种短写组合、断连、重启、写入失败、空闲长按和两类 HID 失败。比对 `6a495b8` 时，关闭扩展后的显示桥 ARM64 目标和 XnuInput arm64e 目标分别与同工具链原件逐字节相同。七份候选输入由[扩展清单](../manifests/rec-inputs.json)锁定，[输入核对](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/tools/gpu-b13/verify-inputs.py)另行核对两个默认源码的原始摘要。
 
 **边界**　修复按单个活动桥写入同一个 `input_in` 设计。故障期间的按键可能丢失，恢复后请松开再按。若桥进程被杀后一直没有重启，访客仅凭追加文件空读无法判定断线。若底层长期不可写或 HID 持续失败，也无法保证立即释放。未在实机验证包含这些改动的合盖、重连或恢复写作。
 
@@ -226,7 +226,7 @@ TMPDIR="$d" nice -n 16 g++ -std=c++14 -O1 -g -Wall -Wextra -Werror \
 
 ### 构建与回放
 
-只在[联合装配](REC-JOINT-INPUT.md#生成配套镜像)的构建子进程中选择 `YUDI_REC_ACCESSIBILITY=1`、`YUDI_REC_KEYBOARD=1`、`YUDI_REC_PEN=1`。这三个参数不改变安卓日常启动。以下命令只生成显示程序并回放输入，不接设备。
+只在[联合装配](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/docs/REC-JOINT-INPUT.md#生成配套镜像)的构建子进程中选择 `YUDI_REC_ACCESSIBILITY=1`、`YUDI_REC_KEYBOARD=1`、`YUDI_REC_PEN=1`。这三个参数不改变安卓日常启动。以下命令只生成显示程序并回放输入，不接设备。
 
 ```bash
 YUDI_REC_ACCESSIBILITY=1 YUDI_REC_KEYBOARD=1 YUDI_REC_PEN=1 \
@@ -234,7 +234,7 @@ YUDI_REC_ACCESSIBILITY=1 YUDI_REC_KEYBOARD=1 YUDI_REC_PEN=1 \
 python3 -IB tests/test_fox_edit.py -v
 ```
 
-有原来[增量构建目录](REC-JOINT-INPUT.md#复用原始-ninja-对象增量构建)和相同版本 `HISTORY_LINK` 时，直接生成新镜像。程序重建整套不带手势的配套，与原链接清单逐项比对。只有此前的历史页、回退和其他配套输入全部相同时，才允许复用原橙狐主程序。没有上述输入时按联合装配说明从固定源码构建，在准备与生成覆盖文件的阶段都设置相同的三个开关。
+有原来[增量构建目录](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/docs/REC-JOINT-INPUT.md#复用原始-ninja-对象增量构建)和相同版本 `HISTORY_LINK` 时，直接生成新镜像。程序重建整套不带手势的配套，与原链接清单逐项比对。只有此前的历史页、回退和其他配套输入全部相同时，才允许复用原橙狐主程序。没有上述输入时按联合装配说明从固定源码构建，在准备与生成覆盖文件的阶段都设置相同的三个开关。
 
 ```bash
 YUDI_REC_ACCESSIBILITY=1 YUDI_REC_KEYBOARD=1 YUDI_REC_PEN=1 \

@@ -70,7 +70,7 @@ python3 -B tests/test_fox_storage_sync.py -v
 
 在仓库根目录运行 `python3 -B tests/test_fox_storage_office.py -v`。5 项模拟覆盖采样和会话身份、通知合并、确认恢复与失联、失败重试与退出，以及真实的宿主处理分支和访客序列化回调。测试以模拟程序替换苹果通知、IORegistry、时钟、设备与文件系统读数。
 
-可选交叉编译沿用[同批输入](REC-JOINT-INPUT.md)的 `DVM_TREE`、`NET_HEADERS`、`KERNEL_OUT` 和已启用分段内存、借页与 REC 无线的 `MODULE_BUILD`。最后一个变量是含 `graphics/host/Module.symvers` 和 `graphics/scanout-provider/yudi-scanout/Module.symvers` 的单个构建目录。输出必须是新目录。
+可选交叉编译沿用[同批输入](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/docs/REC-JOINT-INPUT.md)的 `DVM_TREE`、`NET_HEADERS`、`KERNEL_OUT` 和已启用分段内存、借页与 REC 无线的 `MODULE_BUILD`。最后一个变量是含 `graphics/host/Module.symvers` 和 `graphics/scanout-provider/yudi-scanout/Module.symvers` 的单个构建目录。输出必须是新目录。
 
 ```sh
 B=out/rec-storage-office-example

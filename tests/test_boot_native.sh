@@ -26,3 +26,7 @@ YUDI_NATIVE_FLIP serial=1 slot=0 done_ns=10000000123 fenced=1
 YUDI_NATIVE_FLIP serial=3 slot=0 done_ns=15000000123 fenced=1
 YUDI_NATIVE_FLIP serial=4 slot=1 done_ns=20000000123 fenced=0
 EXPECTED
+gcc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -O1 -g -fsanitize=address,undefined \
+    -fno-sanitize-recover=all -no-pie -I/usr/include/libdrm -Isource/xnulinux/kexts/XnuDisplay \
+    tests/test_cursor_plane.c -o "$tmp/cursor"
+"$tmp/cursor"

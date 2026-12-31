@@ -7,4 +7,4 @@
 | [Anland 共用协议](../vendor/anland/common/) | REC 显示、输入和音频使用的协议与套接字工具，来源见 [SOURCE.md](../vendor/anland/SOURCE.md)。 |
 | `graphics/` | 用于图形私有命令、BGRA 导入、普通页组路径的构建源码和补丁，以及供核对的宿主 DMA-BUF 代码。 |
 
-项目源文件保留许可证和作者信息。公共快照排除实际镜像、固件、SDK、生成的 ELF/Mach-O、缓存和个人配置。部分历史脚本保留 `/path/to/yudi-workspace` 占位以标明需要移植的路径。运行中的确切组件散列、可重建范围和仍待映射的部分见 [源码清单](../docs/SOURCE-MANIFEST.md)。
+项目源文件保留许可证和作者信息。公共快照排除实际镜像、固件、SDK、生成的 ELF/Mach-O、缓存和个人配置。部分历史脚本保留 `/path/to/yudi-workspace` 占位以标明需要移植的路径。现行组件摘要见[开发清单](../manifests/native-components.json)，实机验证范围见[复现索引](../docs/REPRODUCIBLE-RESULTS.md)。早期移植记录见[历史源码清单](../docs/SOURCE-MANIFEST.md)。

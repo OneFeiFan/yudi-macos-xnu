@@ -1,5 +1,7 @@
 # FKI 访客分段内存实验
 
+本页记录分段内存与借页实验。当前 FKI 使用[独占预留](../tools/boot-menu/memory/exclusive/README.md#独占构建的变更)，已移除借页服务。
+
 目标是在 Android 正常管理物理内存的前提下启动 macOS，取消启动前一次性拿到数 GiB 连续物理内存的要求。此功能默认关闭，仅供离线构建。现有启动器、常规安装包和设备配置保持原样。
 
 ## 源码在哪里
@@ -10,7 +12,7 @@
 | Android 上加载的 `xnu.ko` | [分段分配器](../source/xnulinux/xnu-ko/fki_extents.h) 和 [宿主补丁](../source/xnulinux/fki-memory/xnu-ko.patch) | 申请、验证、记录、释放内存，校验 GPU 导入的实际页组。 |
 | macOS 访客内核 | [k27 基础补丁](../source/xnulinux/xnu-patches) 加 [分段补丁](../source/xnulinux/fki-memory/0001-linux64-exclude-unowned-ranges.patch) 和 [页表补丁](../source/xnulinux/fki-memory/0002-linux64-host-pages-in-holes.patch) | 在页表、启动分配器和空闲页统计中排除不属于访客的范围。 |
 
-项目主仓保留可重放的变更。完整 Android 源码及其版本由内核仓管理，完整 XNU 源码由 [K27 构建流程](../.github/workflows/hosted-kernel.yml) 准备。
+项目主仓保留可重放的变更。完整 Android 源码及其版本由内核仓管理，完整 XNU 源码由 [K27 构建流程](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/.github/workflows/hosted-kernel.yml) 准备。
 
 ## 计算内存预算
 
@@ -44,7 +46,7 @@ python3 -B tests/test_fki_extents.py
 
 ## 构建一对实验产物
 
-沿用[外部模块流程](../.github/scripts/fki-modules.sh)准备匹配的 ACK 编译器和有完整 `Module.symvers` 的 5.10.272 FKI 内核输出。另按[访客流程](../.github/scripts/hosted-kernel.sh)准备独立的 DVM 工作目录及匹配的原厂 KC。设置 `ACK_BIN`、`KERNEL_OUT` 和 `DVM_ROOT` 为绝对路径。不要复制旧的 XNU 对象目录，编译记录可能持有原目录的绝对路径。
+沿用[外部模块流程](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/.github/scripts/fki-modules.sh)准备匹配的 ACK 编译器和有完整 `Module.symvers` 的 5.10.272 FKI 内核输出。另按[访客流程](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/.github/scripts/hosted-kernel.sh)准备独立的 DVM 工作目录及匹配的原厂 KC。设置 `ACK_BIN`、`KERNEL_OUT` 和 `DVM_ROOT` 为绝对路径。不要复制旧的 XNU 对象目录，编译记录可能持有原目录的绝对路径。
 
 ```sh
 export YUDI_FKI_EXTENTS=1 YUDI_GRAPHICS=b13
@@ -65,7 +67,7 @@ unset YUDI_FKI_EXTENTS YUDI_GRAPHICS
 | `fki-extents-v1` | 分段分配 | 常规 B13 | `yudi-install-kit-fki-extents-v1` |
 | `fki-loans-v1` | 分段分配和借页 | B13 加借页及提交回执 | `yudi-install-kit-fki-loans-v1` |
 
-选择 `legacy` 时只支持默认配置。实验包不会生成常规升级资产。它们沿用 B13 桌面，不包含[直连 Turnip 实验](../tools/gpu-b13/direct/README.md)。可用以下命令下载指定分支的成功构建，也可追加 `--run 编号` 锁定某次构建。下载工具核对摘要、版本、图形栈和内存配置。
+选择 `legacy` 时只支持默认配置。实验包不会生成常规升级资产。它们沿用 B13 桌面，不包含[直连 Turnip 实验](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/tools/gpu-b13/direct/README.md)。可用以下命令下载指定分支的成功构建，也可追加 `--run 编号` 锁定某次构建。下载工具核对摘要、版本、图形栈和内存配置。
 
 ```sh
 python3 -B tools/get-yudi-kit.py --branch codex/gpu-b13-source \
@@ -77,7 +79,7 @@ python3 -B out/loans-kit/prepare.py --check
 
 ## 实验启动器
 
-[构建脚本](../.github/scripts/pack-kernel.py)在实验版 `kernel.json` 中写入所选的 `memory_profile`。组装 KC 时会检查配套符号的数量、地址对齐和初值。打包时同时检查 B13、固件及模块摘要、内核标记与模块参数。缺少配套信息或出现混版时停止。不要手改清单切换版本。
+[构建脚本](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/.github/scripts/pack-kernel.py)在实验版 `kernel.json` 中写入所选的 `memory_profile`。组装 KC 时会检查配套符号的数量、地址对齐和初值。打包时同时检查 B13、固件及模块摘要、内核标记与模块参数。缺少配套信息或出现混版时停止。不要手改清单切换版本。
 
 常规配置仍使用桌面 6000 MiB、安装和恢复 4200 MiB。分段配置共用一份[预算脚本](../tools/device-launch/fki-budget.sh)，不清缓存、不上线 CPU、不修改启动镜像。
 
@@ -114,7 +116,7 @@ YUDI_FKI_TEST_ARTIFACTS=/path/to/paired-build \
 
 ### 一批页怎样往返
 
-1. [B13 宿主](../source/xnulinux/fki-memory/fki_render.rs)只为 `xm2v_buffer_new_page_aligned` 中选项为零、长度为 16 KiB 整数倍的缓冲申请借页。一次只借一批，最多 256 页（4 MiB）。第一次缺页时记录需求，当前分配继续走原路径。后续匹配的请求才会取走这批页。普通分配、IOSurface、视频和上屏保持原路径。
+1. [B13 宿主](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/source/xnulinux/fki-memory/fki_render.rs)只为 `xm2v_buffer_new_page_aligned` 中选项为零、长度为 16 KiB 整数倍的缓冲申请借页。一次只借一批，最多 256 页（4 MiB）。第一次缺页时记录需求，当前分配继续走原路径。后续匹配的请求才会取走这批页。普通分配、IOSurface、视频和上屏保持原路径。
 2. 下一次 XnuDrm 调用带回需求。[XNU 工作线程](../source/xnulinux/fki-memory/guest-service.h)非阻塞地取空闲页，检查保留水位和等待者，整批清零后经现有 linux64 通道交给宿主。部分失败会全部撤销。等待处理期间约每 32 ms 检查一次。未交给渲染器的批次遇到压力或超过一秒即可撤回，仍有旧映射时先等映射释放。
 3. [宿主模块](../source/xnulinux/fki-memory/host-exchange.h)核对序号、页边界、重复地址和其他 DMA 映射，复用 `yudi_dma16` 导出。页表只来自访客内核。宿主渲染器须具备 `CAP_SYS_ADMIN`，并能打开 `/dev/xnufb`。只有 M2V 实际导入 DMA-BUF 且保留原指针才采用该缓冲。导入失败则继续用原分配器。
 4. 缓冲存活期间，桥接层在每次提交前登记，包括纹理读回用的内部提交。最多同时跟踪 32 笔。工作线程把每笔完成围栏交给内核，避免阻塞解码线程。无法导出有效的同步文件时，只有受信的配套 M2V 完成等待且状态为 `Completed` 才能报告成功。这条后备路径依赖渲染器正确报告。

@@ -2,7 +2,7 @@
 
 ## 2026-12-31 独立盘集成
 
-[重链接工具](../tools/gpu-native/build/relink-k27.py)在同轮 k27 源码副本上应用 0032、0033、FKI 内存与宿主事件改动，重编补丁涉及的全部单元。[原生 KC 装配](../tools/gpu-native/build/native-kc.py)按固定顺序链接 XnuCPU、XnuDisk、YudiGpu、XnuDisplay、XnuEAN、XnuInput 和 XnuEthernet，保留 NFS 与签名校验。新内核、KC 及全部宿主组件的摘要见[开发基线](../manifests/native-components.json)。首次安装和早期 WindowServer 退出见[新盘记录](../tools/gpu-native/launch/README.md#新盘首次安装)。
+当前开发内核完整应用 0032 至 [0034](#0034-内存压缩)、FKI 内存与宿主事件改动。[重链接工具](../tools/gpu-native/build/relink-k27.py)只用于同轮同配置对象的增量更新。[原生 KC 装配](../tools/gpu-native/build/native-kc.py)按固定顺序链接 XnuCPU、XnuDisk、YudiGpu、XnuDisplay、XnuEAN、XnuInput 和 XnuEthernet，保留 NFS 与签名校验。新内核、KC 及全部宿主组件的摘要见[开发基线](../manifests/native-components.json)。首次安装和早期 WindowServer 退出见[新盘记录](../tools/gpu-native/launch/README.md#新盘首次安装)。
 
 ### Preboot 卸载顺序
 
@@ -17,6 +17,16 @@
 **实机依据。** 新编 KC 的 SHA-256 为 `fbff7651232375d99d3b91ea4db21fd0118a17ad17ea9e6466bab5f661d7cfba`。使用 12 月 31 日的 XnuDisk 和网络驱动修复、原运行包的 `trustcache.bin` 及 26B123 工作盘副本，从 OrangeFox 启动后看到了桌面和 Dock。WindowServer、Finder、Dock 均在运行，关机时访客正常卸载系统卷并退出。该次启动未包含 0033。当前补丁序列在初次和增量应用后，涉及签名处理的三个 C 文件均与实测源码逐字节一致。
 
 **复核条件。** 本次只验证了上述组合进入桌面，未对照启用旧补丁的版本，也未覆盖全新系统盘、其他系统版本及所有应用。后续若同一程序稳定复现加载失败，先核对实际加载的 KC、系统版本、信任缓存与签名拒绝日志。没有对应证据时不恢复旧逻辑。
+
+## 0034 内存压缩
+
+**补丁随附记录。** 板级配置 `MASTER.arm64.bcm2837` 源自嵌入式系统，启用了 `jetsam`、`freeze` 和 `config_secluded_memory`，苹果的 `MASTER.arm64.MacOSX` 均没有。原内核在内存不足时先结束程序，没有可结束的程序就 panic，此时压缩器仍为空。去掉这三项后，1 GiB 内存写入 1.6 GiB 并读回，内容全部正确，1,032 MiB 压缩为 270 MiB。写入 2.4 GiB 同样正确。`bench.py` 的五个场景均已通过。**随附记录未覆盖平板和交换文件。** 没有加入苹果配置中的 `encrypted_swap`，交换文件不加密。
+
+该改动影响所有编译单元，必须完整编译内核。`relink-k27.py` 发现基础源码的配置不同时会停止。
+
+**本地验证。** XNU `86427bc2` 在虚拟 ARM 机器上分配 1,024 MiB，写入 1,600 MiB，压缩器将 1,032 MiB 存入 270 MiB。逐页读回错误数为 0，访客正常停机。只运行了内存场景。平板版七驱动 KC `f563d9f2` 已离线检查，虚拟机使用同一内核和测试专用驱动集合。
+
+**平板实测。** `kit-18d3a56ebf89883c` 用 KC `f563d9f2` 在 12,608 MiB 实机进入 Finder。桌面空闲时压缩为零。按 64 MiB 逐块填入重复数据，累计分配 3,776 MiB 时停止。此时 `vm_stat` 报告压缩 8,718 次，压缩器存放 8,703 页，占用 1,831 页。按 16 KiB 每页折合 136.0 MiB 压到 28.6 MiB，节省约 107.4 MiB。释放测试内存后，解压从 15 次增至 1,726 次。两次交换用量均为零。本次验证压缩及解压计数，未测交换文件和逐页数据一致性。随后收到正常关机和返回橙狐的回执。
 
 ## 2026-12-30 XNULinux 主分支复核
 

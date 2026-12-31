@@ -17,7 +17,8 @@ offline() { [ ! -d /sys/module/xnu ] || die "macOS 正在运行，请先关机";
 guard() {
     [ "$(id -u)" = 0 ] || die "需要 root"
     [ "$(getprop ro.product.device)" = yudi ] || die "只支持 yudi"
-    [ "$(getprop init.svc.recovery)" = running ] || die "请在橙狐里运行"
+    # Android has no such service. "stopped": macOS runs without the menu.
+    case "$(getprop init.svc.recovery)" in running|stopped) ;; *) die "请在橙狐里运行" ;; esac
     case "$here" in /data/adb/*) ;; *) die "请先把整个目录放到 /data/adb/yudi-tools" ;; esac
     [ -s "$host" ] || die "目录不完整，请重新推送"
     chmod 700 "$here" "$self" "$host"

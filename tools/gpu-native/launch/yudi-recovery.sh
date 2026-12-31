@@ -48,6 +48,28 @@ case "$1" in check|run) action=$1 ;; *) error arguments ;; esac
 case "$(getprop ro.boot.slot_suffix)" in _a|_b) ;; *) error slot ;; esac
 [ ! -e "$work" ] && [ ! -L "$work" ] || error session-exists
 [ "$(readlink -f "$r")" = "$r" ] && [ "$(stat -c '%u:%g:%a' "$r")" = 0:0:700 ] || error runtime
+solo_switch=/data/adb/yudi-tools/solo
+# BEGIN SESSION
+# Fields after the name, which may hold anything: 1 state, 3 group, 4 session.
+stat_field() { awk -v n="$2" '{sub(/^[0-9]+ [(].*[)] /,""); print $n}' "/proc/$1/stat" 2>/dev/null; }
+solo_wanted() {
+    case "$(head -c 4 "$solo_switch" 2>/dev/null)" in
+        on) return 0 ;;
+        '') grep -q '^kit=/data/adb/yudi-native$' "$bin/yudi-recovery.sh" 2>/dev/null ;;
+        *) return 1 ;;
+    esac
+}
+# OrangeFox can exec the controller in its own process group. Leave it
+# before taking the locks. setsid does not fork when we are not the leader.
+want_solo=0
+if [ "$action" = run ] && solo_wanted; then
+    want_solo=1
+    pgid=$(stat_field $$ 3)
+    if [ -n "$pgid" ] && [ "$pgid" != "$$" ]; then
+        exec setsid sh "$0" "$@"
+    fi
+fi
+# END SESSION
 if [ "$action" = run ]; then
     # Also serialize with the installed ramdisk during migration.
     original=/data/adb/yudi-macos
@@ -142,6 +164,205 @@ tag=zero-diag-recovery-$boot-$$
 base=$disk.yudi/visible-ab/$tag
 . "$native_bin/yudi-frames.sh"
 
+# Solo: OrangeFox ends once macOS is on the panel, and its memory goes back to
+# Linux. Init ends a service with everything in its control group, so this
+# session leaves that group before it starts anything. "on" or "off" in this
+# file. Without it, on where the recovery offers macOS by itself.
+solo=0
+retired=0
+guard=
+stopped=
+# BEGIN SOLO
+fox_pid() {
+    candidates=$(pidof recovery) || return 1
+    case "$candidates" in ''|*[!0-9\ ]*) return 1 ;; esac
+    set -- $candidates
+    if [ "$#" -gt 1 ]; then
+        # OrangeFox may keep a child named recovery in its own process group.
+        # Only accept the leader reported by init, with no unrelated matches.
+        fox=$(getprop init.svc_debug_pid.recovery) || return 1
+        case "$fox" in ''|*[!0-9]*) return 1 ;; esac
+        case " $candidates " in *" $fox "*) ;; *) return 1 ;; esac
+        for candidate do
+            [ "$(stat_field "$candidate" 3)" = "$fox" ] || return 1
+        done
+    else
+        fox=$candidates
+    fi
+    case "$fox" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$fox" -gt 1 ]
+}
+# Where init put a process. The root of a hierarchy is nobody's.
+groups() { grep -v ':/$' "/proc/$1/cgroup" 2>/dev/null; }
+solo_detach() {
+    while IFS=: read -r id names path; do
+        [ "$path" != / ] || continue
+        mnt=$(awk -v id="$id" -v names="$names" '
+            id==0 && names=="" { if ($3=="cgroup2") {print $2; exit}; next }
+            $3=="cgroup" {
+                n=split($4,o,","); m=split(names,w,","); ok=0
+                for (i=1;i<=m;i++) for (j=1;j<=n;j++) if (w[i]==o[j]) ok++
+                if (ok==m) {print $2; exit}
+            }' /proc/mounts)
+        [ -n "$mnt" ] && echo "$1" > "$mnt/cgroup.procs" || return 1
+    done < "/proc/$1/cgroup"
+    [ -d "/proc/$1" ] && [ -z "$(groups "$1")" ]
+}
+# A previous desktop can leave its wireless helpers running under init, still
+# in the recovery cgroup. Preserve only known standalone daemon sessions.
+solo_radio() {
+    [ -f "$1" ] && [ ! -L "$1" ] || return 0
+    service_pid=$(cat "$1") || return 1
+    case "$service_pid" in ''|*[!0-9]*) return 1 ;; esac
+    proc=/proc/$service_pid
+    [ -d "$proc" ] || return 0
+    [ "$(stat_field "$service_pid" 2)" = 1 ] &&
+        [ "$(stat_field "$service_pid" 3)" = "$service_pid" ] &&
+        [ "$(stat_field "$service_pid" 4)" = "$service_pid" ] &&
+        [ "$(readlink -f "$proc/exe")" = "$(readlink -f "$2")" ] &&
+        tr '\000' '\n' < "$proc/cmdline" | grep -Fxq "$3" || return 1
+    # Don't move helpers that init started outside the recovery cgroup.
+    [ -n "$fox_groups" ] && [ "$(groups "$service_pid")" = "$fox_groups" ] || return 0
+    solo_detach "$service_pid" || return 1
+    echo "YUDI_SOLO_RADIO pid=$service_pid"
+}
+solo_leave() {
+    fox_pid || return 1
+    [ "$(stat_field $$ 3)" != "$(stat_field "$fox" 3)" ] || return 1
+    solo_detach $$ || return 1
+    fox_groups=$(groups "$fox" || :)
+    # A stale or mismatched pidfile never permits a move. solo_clear performs
+    # the final check and keeps the menu if a live helper was left behind.
+    solo_radio /tmp/yudi-wifi/wpa.pid /tmp/yudi-wifi/run/ld-linux-aarch64.so.1 /tmp/yudi-wifi/run/wpa_supplicant || :
+    solo_radio /tmp/yudi-bt/radio.pid /tmp/yudi-bt/yudi-bt /tmp/yudi-bt/yudi-bt || :
+    for svc in dbus bluetoothd; do
+        prog=$svc
+        [ "$svc" != dbus ] || prog=dbus-daemon
+        solo_radio "/tmp/yudi-bt/$svc.pid" /data/adb/yudi-bt/run/ld-linux-aarch64.so.1 "/data/adb/yudi-bt/run/$prog" || :
+    done
+    return 0
+}
+# One group in common is enough: init goes by a single hierarchy.
+with_fox() {
+    [ "$(stat_field "$1" 3)" != "$fox_group" ] || return 0
+    groups "$1" | {
+        while IFS= read -r line; do
+            case "$where" in *"|$line|"*) exit 0 ;; esac
+        done
+        exit 1
+    }
+}
+# Nothing of this session may still be where init would end it.
+solo_clear() {
+    fox_pid || return 1
+    where="|$(groups "$fox" | tr '\n' '|')"
+    fox_group=$(stat_field "$fox" 3)
+    mine=$(stat_field $$ 4)
+    for p in /proc/[0-9]*; do
+        p=${p#/proc/}
+        [ "$p" != "$fox" ] || continue
+        if with_fox "$p"; then
+            # A child of OrangeFox, such as file transfer, ends with it.
+            if [ "$(stat_field "$p" 4)" = "$mine" ] ||
+               tr '\000' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -Fq -e "$r/" -e /tmp/yudi-; then
+                echo "YUDI_SOLO_HELD pid=$p"
+                return 1
+            fi
+        fi
+    done
+}
+# Only needed to unlock the data, which stays unlocked. qseecomd stays too, the
+# secure side calls it at other times.
+unlockers='vendor.keymint-qti vendor.keymaster-4-1 gatekeeper-1-0'
+solo_services() {
+    for s in $unlockers; do
+        case "$1:$(getprop "init.svc.$s")" in
+            stop:running) setprop ctl.stop "$s"; stopped="$stopped $s" ;;
+            start:stopped) case " $stopped " in *" $s "*) setprop ctl.start "$s" ;; esac ;;
+        esac
+    done
+}
+available() { awk '$1=="MemAvailable:"{print $2}' /proc/meminfo; }
+# The MTP FunctionFS endpoint belongs to recovery. Its disappearance
+# unbinds the whole composite gadget, including the independent adbd.
+# Only restore an already active yudi MTP+ADB link. Never enable debugging
+# on a different USB profile or change a host-mode port.
+solo_mtp_adb() {
+    [ "$(getprop sys.usb.configfs)" = 1 ] &&
+        [ "$(getprop sys.usb.config)" = mtp,adb ] &&
+        [ "$(getprop sys.usb.state)" = mtp,adb ] &&
+        [ "$(getprop init.svc.adbd)" = running ] &&
+        [ "$(getprop sys.usb.ffs.ready)" = 1 ] &&
+        [ "$(getprop sys.usb.controller)" = a600000.dwc3 ] &&
+        [ "$(cat /sys/class/usb_role/a600000.ssusb-role-switch/role 2>/dev/null)" = device ]
+}
+solo_rebind_adb() {
+    [ "$(getprop sys.usb.config)" = mtp,adb ] &&
+        [ "$(cat /sys/class/usb_role/a600000.ssusb-role-switch/role 2>/dev/null)" = device ] || return 0
+    # Follow Disable_MTP and let init tear down both FunctionFS links.
+    # Re-enter adb even if the 'none' acknowledgement is delayed.
+    setprop sys.usb.ffs.mtp.ready 0 || return 1
+    setprop sys.usb.config none || return 1
+    for tick in $(seq 1 30); do
+        [ "$(getprop sys.usb.state)" = none ] && [ "$(getprop sys.usb.ffs.ready)" = 0 ] && break
+        sleep .1
+    done
+    [ "$(getprop sys.usb.config)" = none ] || return 1
+    setprop sys.usb.config adb || return 1
+    for tick in $(seq 1 60); do
+        if [ "$(getprop sys.usb.state)" = adb ] && [ "$(getprop sys.usb.ffs.ready)" = 1 ] &&
+           [ "$(cat /config/usb_gadget/g1/UDC 2>/dev/null)" = a600000.dwc3 ]; then
+            echo YUDI_SOLO_ADB_BOUND
+            return 0
+        fi
+        sleep .1
+    done
+    return 1
+}
+solo_retire() {
+    solo_clear || return 1
+    restore_adb=0
+    if solo_mtp_adb; then restore_adb=1; fi
+    before=$(available)
+    # The pipe to OrangeFox ends as well.
+    trap '' PIPE
+    exec > "$base.solo.log" 2>&1
+    # Should this script be lost, somebody has to bring the menu back.
+    setsid sh -c 'while kill -0 "$1" 2>/dev/null; do sleep 5; done; for s in $2; do [ "$(getprop "init.svc.$s")" != stopped ] || setprop ctl.start "$s"; done; setprop ctl.start recovery' guard $$ "$unlockers" < /dev/null > /dev/null 2>&1 &
+    guard=$!
+    setprop ctl.stop recovery
+    for n in $(seq 1 100); do
+        if [ ! -d "/proc/$fox" ] && [ "$(getprop init.svc.recovery)" != running ]; then
+            retired=1
+            solo_services stop
+            sleep 1
+            echo "YUDI_SOLO_READY before_kb=$before after_kb=$(available)"
+            if [ "$restore_adb" = 1 ]; then
+                solo_rebind_adb || echo YUDI_SOLO_ADB_UNCONFIRMED
+            fi
+            return 0
+        fi
+        sleep .1
+    done
+    echo YUDI_SOLO_STILL_RUNNING
+    return 1
+}
+solo_finish() {
+    [ -z "$guard" ] || kill "$guard" 2>/dev/null || :
+    [ "$retired" = 1 ] || return 0
+    sync
+    if [ "$1" = 0 ]; then
+        echo YUDI_SOLO_REBOOT
+        reboot
+    else
+        # The screen, the logs and the way to a second try.
+        echo YUDI_SOLO_MENU
+        solo_services start
+        setprop ctl.start recovery
+    fi
+}
+# END SOLO
+
 # Never unload a guest merely because its UI or a worker disappeared. Wait
 # for a positive halt bound to this boot, or explicit operator recovery.
 guest_alive() {
@@ -233,6 +454,7 @@ cleanup() {
         fail_once cleanup
     fi
     printf 'YUDI_RECOVERY_RETURN status=%s\n' "$rc"
+    solo_finish "$rc"
     exit "$rc"
 }
 mkdir -m 700 "$work" || error ownership
@@ -250,6 +472,9 @@ logs=$state/visible-ab
 if [ ! -e "$logs" ]; then mkdir -m 700 "$logs"; fi
 [ "$(readlink -f "$logs")" = "$logs" ] && [ -d "$logs" ] || error logs
 [ ! -e "$base.launcher.status" ] && [ ! -e "$base.native.log" ] || error collision
+if [ "$want_solo" = 1 ]; then
+    if solo_leave; then solo=1; echo YUDI_SOLO_ARMED; else echo YUDI_SOLO_UNAVAILABLE; fi
+fi
 step=native
 publish running none
 "$native" "$socket" > "$base.native.log" 2>&1 7>&- 8>&- &
@@ -320,6 +545,11 @@ while guest_alive; do
         verified=1
         if [ -z "$first_error" ]; then publish presented none; fi
         echo "YUDI_RECOVERY_PRESENTED session=$tag boottime_ns=$sent done_ns=$done_ns"
+    fi
+    # Only a desktop that is seen to work is left alone with the tablet.
+    if [ "$solo" = 1 ] && [ "$verified" = 1 ] && [ -z "$first_error" ] && [ "$asked" = 0 ]; then
+        solo=0
+        solo_retire || echo YUDI_SOLO_KEPT_MENU
     fi
     if [ "$asked" = 0 ] && { [ -f "$work/stop" ] ||
          grep -q '^YUDI_NATIVE_STOP_REQUEST' "$base.native.log"; }; then

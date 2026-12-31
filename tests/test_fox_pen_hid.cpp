@@ -96,7 +96,30 @@ static void events() {
     int last=0;
     for (unsigned p=1;p<=16383;p++) { const int now=of(9,0,0,p,0,0).pressure; assert(now>last && now<=65535); last=now; }
 }
+static void pointer() {
+    YudiPenPointer p;
+    int32_t x=0,y=0;
+    auto pen=[&](uint8_t flags, bool other=false) {
+        const uint8_t r[10]={flags,0x57,0x13,0x68,0x24,0,0,0,0,0};
+        return p.update(r,other,x,y);
+    };
+    assert(!pen(0) && !x && !y);
+    assert(pen(8) && !p.down && x==0x1357 && y==0x2468);
+    assert(pen(9) && p.down && !p.allowOther(false));
+    assert(!p.allowOther(true));             // finger arrived during pen drag
+    assert(pen(8,true) && !p.down);
+    assert(!p.allowOther(true) && p.allowOther(false));
+    x=702; y=303;
+    assert(!pen(9,true) && !p.down && x==702 && y==303);
+    assert(!pen(9));                         // a finger drag ended under the tip
+    assert(pen(8) && !p.down);
+    assert(pen(9) && p.down);
+    assert(pen(0) && !p.down && !pen(0));   // loss/idle produces a single lift
+    assert(pen(10) && !p.down);              // hovering with side key only
+    assert(p.allowOther(true));
+}
 int main() {
+    pointer();
     descriptor();
     events();
     replay_host();

@@ -12,7 +12,7 @@ AUDIO-17 是独立模式的离线配套实验。已将共享音频驱动追加�
 | REC 播放端 | `574de2f9` | [`d9542049`](REC-AUDIO-JOINT.md) | 原唤醒输入及辅助快捷键、前台 USB 选卡 |
 | macOS 输出插件 | 待配齐 | `0c961c62` | 与 `XnuShm` 匹配的 arm64e 对象，尚缺可加载驱动包 |
 
-[访客构建](../tools/boot-menu/audio-work/desktop/build.py)先核对 [WIFI-15 与电源](REC-POWER-WAKE.md)、[桌面确认器](REC-WIFI-UI.md)、当前 KC 及其父版。两者原有 83 个 fileset 条目，均无 `XnuShm`。构建沿用桌面版无线五个对象和同一电源、笔、键盘对象，只在临时编译器的原有八驱动检查之后追加音频配方。没有替换无线流程、创建安装用回执或放宽旧包校验。
+[访客构建](../tools/boot-menu/audio-work/desktop/build.py)先核对 [WIFI-15 与电源](REC-POWER-WAKE.md)、[桌面确认器](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/docs/REC-WIFI-UI.md)、当前 KC 及其父版。两者原有 83 个 fileset 条目，均无 `XnuShm`。构建沿用桌面版无线五个对象和同一电源、笔、键盘对象，只在临时编译器的原有八驱动检查之后追加音频配方。没有替换无线流程、创建安装用回执或放宽旧包校验。
 
 - 新 KC 有 84 个 fileset 条目、98 个预链接条目。原八驱动的可执行段逐字节一致。比较非 `__LINKEDIT` 段，仅 `XnuInput` 的 `__DATA+188` 和 `__DATA_CONST+11216` 两处链尾多了下一跳，原指针目标未变。
 - 原工具 `verify-hosted-kc.py` 的 `driver_entries` 只列预置八项。额外读取 fileset 和预链接注册表，校验第九项的 341 个导入、6 项 KPI、655 个重定位点、kmod 启停目标和 C++ 初始化入口。原无线与 HID 共四处 SDK 槽 16 差异仍在，未增加差异，运行时兼容性待实机确认。
@@ -27,7 +27,7 @@ AUDIO-17 是独立模式的离线配套实验。已将共享音频驱动追加�
 python3 -IB tests/test_fox_audio_desktop.py -v
 ```
 
-完整链接沿用[桌面确认器的构建输入](REC-WIFI-UI.md#与电源及手写笔的联合配套)。`DESKTOP` 是含 `desktop.json` 和 `kc.bin` 的目录，`UI` 是含 `ui.json` 与确认器应用的目录。`AUDIO_SRC` 指向 [AFK-surf/xnulinux 固定提交](https://github.com/AFK-surf/xnulinux/tree/e1aacf6ce3018139ac3457b0e540056818fd3af1)，保留该提交的许可证、`kexts/XnuShm` 与 `tools/hosted/xnu-sound`。`SHM_OBJ` 按 [AUDIO-4](REC-CONFERENCING.md) 构建，当前对象摘要以 `8e0501aa` 开头。
+完整链接沿用[桌面确认器的构建输入](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/docs/REC-WIFI-UI.md#与电源及手写笔的联合配套)。`DESKTOP` 是含 `desktop.json` 和 `kc.bin` 的目录，`UI` 是含 `ui.json` 与确认器应用的目录。`AUDIO_SRC` 指向 [AFK-surf/xnulinux 固定提交](https://github.com/AFK-surf/xnulinux/tree/e1aacf6ce3018139ac3457b0e540056818fd3af1)，保留该提交的许可证、`kexts/XnuShm` 与 `tools/hosted/xnu-sound`。`SHM_OBJ` 按 [AUDIO-4](REC-CONFERENCING.md) 构建，当前对象摘要以 `8e0501aa` 开头。
 
 `KERNEL_OUT` 为匹配的 FKI 外部模块构建目录，`RADIO_BUILD` 为生成 `rec-radio/modules` 的构建目录，含原模块、`build.*/xnulinux/xnu-ko` 和两份图形 `Module.symvers`。`JOINT` 指向 [AUDIO-16](REC-AUDIO-JOINT.md) 输出，`HAL` 含 `hal.json`、`Info.plist`、`XnuAudio.o`。使用配有 Capstone 5 和 pyelftools 的 Python 环境、既有 DVM 工具链及 LLVM 14、21。指定新的工作目录。
 

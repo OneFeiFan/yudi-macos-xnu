@@ -5,10 +5,10 @@
 ## 如何复现实测配置
 
 1. 在 Anland 的自定义分辨率中设置 **1280 × 800**，让输出尺寸和当前访客桌面一致。测试没有改变 Android 系统分辨率。4K 指视频源的尺寸。显示桥仍对新帧做一次 GPU blit，Android 负责缩放到面板。
-2. 让 Metal 插件和 M2V 运行库来自同一次构建。按[构建说明](BUILD-RUNTIME.md)准备配套组件。对照实际加载的文件和构建清单，再按[验收指南](VALIDATION.md)启动采集。
+2. 让 Metal 插件和 M2V 运行库来自同一次构建。按[构建说明](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/docs/BUILD-RUNTIME.md)准备配套组件。对照实际加载的文件和构建清单，再按[验收指南](VALIDATION.md)启动采集。
 3. 使用[同一套组合负载](DEVICE-20261212.md)，Safari 本地压力页负载 150，种子 20261202。前 240 秒反复调整、最小化和恢复 Safari 与 Finder 窗口，叠加 22 秒 4K Main10。进入动态锁屏，静置、唤醒、解锁，再跑 90 秒 Safari 并播放第二段视频。
 
-本轮使用本地构建的 arm64e 插件和 M2V，搭配 [8cbe066](https://github.com/OneFeiFan/yudi-macos-xnu/commit/8cbe0664e6364128a7aa5f8abea15ab127062292) 对应的宿主渲染代码。未更换 Android 内核。GitHub 上的源码更新和已有安装包分开发版。推送自动装配使用 [固定组件清单](../.github/kit-inputs.json)，要从当前分支重建全部配套组件，请手动运行 [Build yudi installation kit](../.github/workflows/install-kit.yml)。本轮没有在空白设备上使用新生成的 Actions 包重新安装。
+本轮使用本地构建的 arm64e 插件和 M2V，搭配 [8cbe066](https://github.com/OneFeiFan/yudi-macos-xnu/commit/8cbe0664e6364128a7aa5f8abea15ab127062292) 对应的宿主渲染代码。未更换 Android 内核。GitHub 上的源码更新和已有安装包分开发版。推送自动装配使用 [固定组件清单](../.github/kit-inputs.json)，要从当前分支重建全部配套组件，请手动运行 [Build yudi installation kit](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/.github/workflows/install-kit.yml)。本轮没有在空白设备上使用新生成的 Actions 包重新安装。
 
 ## 实现与边界
 
@@ -37,4 +37,4 @@
 
 本地在 `umask 077` 下打包时，只有 root 能读取插件目录。签名校验成功后，WindowServer 仍无法读取插件。修正插件目录和文件权限后，在同一访客会话恢复桌面。Metal 与 M2V 的文件摘要均未变化。
 
-构建脚本在归档前校正插件树的访问权限，安装器在首次安装、覆盖更新和同版重装时处理同一问题。三种路径已用[模拟目录测试](../tests/test_guest_permissions.py)检查。重新打包检查了文件内容与访问位，未在测试盘重复安装。另有 [M2V 回归用例](../tests/m2v_native_completion.cpp)，在 Linux llvmpipe 上检查 64 个回调的顺序、32 次 blit、重复等待和异常释放。
+构建脚本在归档前校正插件树的访问权限，安装器在首次安装、覆盖更新和同版重装时处理同一问题。三种路径已用[模拟目录测试](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/tests/test_guest_permissions.py)检查。重新打包检查了文件内容与访问位，未在测试盘重复安装。另有 [M2V 回归用例](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/tests/m2v_native_completion.cpp)，在 Linux llvmpipe 上检查 64 个回调的顺序、32 次 blit、重复等待和异常释放。

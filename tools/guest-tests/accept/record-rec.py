@@ -15,7 +15,6 @@ set -eu
 root=/data/adb/yudi-native
 out=/data/local/tmp/xnu-native-e2e-test/first-fault/$run
 test "$(getprop ro.product.device)" = yudi
-test "$(getprop init.svc.recovery)" = running
 test "$(cat /proc/sys/kernel/random/boot_id)" = "${session%-*}"
 grep -Fxq "session=$session" "$root/.recovery-result"
 grep -Fxq 'status=presented' "$root/.recovery-result"
@@ -28,6 +27,18 @@ disk=$(cat "$slot/WORK-DISK")
 test "$(cat /sys/module/xnu/parameters/disk)" = "$disk"
 test "$(cat /sys/module/firmware_class/parameters/path)" = "$slot/firmware"
 base="$disk.yudi/visible-ab/zero-diag-recovery-$session"
+case "$(getprop init.svc.recovery)" in
+ running) ;;
+ stopped)
+  grep -Eq '^YUDI_SOLO_READY before_kb=[0-9]+ after_kb=[0-9]+$' "$base.solo.log"
+  grep -Fxq YUDI_SOLO_ADB_BOUND "$base.solo.log"
+  display=$(cat /tmp/yudi-recovery-live/native.pid)
+  case "$display" in ''|0*|*[!0-9]*) exit 2 ;; esac
+  test "$(readlink -f "/proc/$display/exe")" = "$slot/rec/yudi-native-display"
+  test "$(readlink "/proc/$display/fd/1")" = "$base.native.log"
+  ;;
+ *) exit 1 ;;
+esac
 test "$(head -n 1 "$out/frame-source")" = "$base"
 test -f "$out/ready"
 for f in finished incident guest-fault; do test ! -e "$out/$f"; done

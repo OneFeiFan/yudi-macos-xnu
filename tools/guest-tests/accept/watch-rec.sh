@@ -4,6 +4,8 @@
 # Trigger stop only inside the verified generation, even if a PID gets reused.
 set -eu
 test "$#" = 3 || exit 2
+manual=${YUDI_GPU_DIAG_MANUAL:-0}
+case "$manual" in 0|1) ;; *) exit 2 ;; esac
 session=$1
 sha=$2
 run=$3
@@ -16,7 +18,6 @@ suffix=${session#"$boot"-}
 test "$session" = "$boot-$suffix"
 case "$suffix" in ''|0*|*[!0-9]*) exit 2;; esac
 test "$(getprop ro.product.device)" = yudi
-test "$(getprop init.svc.recovery)" = running
 nd=/data/adb/yudi-native
 tools=/data/local/tmp/xnu-native-e2e-test
 out=$tools/first-fault/$run
@@ -36,6 +37,18 @@ bound() {
  test "$(head -n 1 "$out/frame-source")" = "$b"
 }
 bound
+case "$(getprop init.svc.recovery)" in
+ running) ;;
+ stopped)
+  grep -Eq '^YUDI_SOLO_READY before_kb=[0-9]+ after_kb=[0-9]+$' "$b.solo.log"
+  grep -Fxq YUDI_SOLO_ADB_BOUND "$b.solo.log"
+  display=$(cat /tmp/yudi-recovery-live/native.pid)
+  case "$display" in ''|0*|*[!0-9]*) exit 2 ;; esac
+  test "$(readlink -f "/proc/$display/exe")" = "$nd/releases/$rev/rec/yudi-native-display"
+  test "$(readlink "/proc/$display/fd/1")" = "$b.native.log"
+  ;;
+ *) exit 1 ;;
+esac
 test -f "$out/ready"
 grep -q ' stream_ready source=' "$out/guest-events.log"
 for f in finished incident guest-fault; do test ! -e "$out/$f"; done
@@ -51,6 +64,11 @@ while bound; do
  if test -e "$out/incident" || test -e "$out/guest-fault" || test -f "$out/finished"; then
   echo "collector finished or incident"
   cat "$out/incident" 2>/dev/null || :
+  if test "$manual" = 1; then
+   # The logged-in runner must stop its own workload and confirm it.
+   echo GUEST_STOP_REQUIRED
+   exit 0
+  fi
   exec 9>"$tools/.guest-console.lock"
   flock -x 0 <&9
   bound || exit 3

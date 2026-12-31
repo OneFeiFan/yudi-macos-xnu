@@ -44,7 +44,7 @@
 
 本次 Safari 负载 150 持续 240.06 秒，含双窗口缩放、最小化和恢复。页面记录 3,083 帧，其中 WebGL 1,965 帧，页面错误为零，最长间隔 1,901 毫秒。从打开页面到收到完成回执，显示桥记录 4,300 个共享单拷贝新帧，未再触发画面比对拒绝。
 
-首次播放时 Safari 遮挡了播放器。用系统 `open -n` 把播放器带到前台后，22 秒的 3840×2160 Main10 片段输出 528 帧 x420 IOSurface，两次面板采样均显示视频且画面有变化。片尾回到静止桌面时，采集器仍处于 active，触发一次 `presentation_stalled`。重新采集时，窗口能放大和恢复，WindowServer 进程未变。后续测试应核对前台窗口与屏幕画面，确认所有动态负载结束后及时切到 idle。锁屏和解锁后的组合负载仍待验证。
+首次播放时 Safari 遮挡了播放器。用系统 `open -n` 把播放器带到前台后，22 秒的 3840×2160 Main10 片段输出 528 帧 x420 IOSurface，两次面板采样均显示视频且画面有变化。片尾回到静止桌面时，采集器仍处于 active，触发一次 `presentation_stalled`。重新采集时，窗口能放大和恢复，WindowServer 进程未变。后续测试应核对前台窗口与屏幕画面，确认所有动态负载结束后及时切到 idle。此旧包未验证锁屏和解锁后的组合负载。后续 `kit-402d47011376315b` 在同次启动中完成了[组合验收](../../../docs/REC-TRACKPAD.md#组合验收)。
 
 ## 独立核对运行文件
 
@@ -68,13 +68,13 @@ python3.11 -IB "$G/launch/package.py" --driver-only --apple-member "$APPLE_MEMBE
 
 ## 离线复现
 
-默认按[开发基线](../../../manifests/native-components.json)核对 19 项组件。开发版内核 `6c412497` 与 KC `e4d23c45` 来自同一轮增量构建，XnuInput 启用 `YUDI_REC_PEN=1`，XnuEthernet 使用原生无线访客源码。重建后按本轮 `kc/verify.json` 核对内核和 KC 的摘要。首次安装和日常桌面共用同一份输入。不要混入平板文件、旧 REC 归档或其他版本的中间文件。[原配套清单](../../../manifests/native-paired.json)只用于核对历史配套。
+默认按[开发基线](../../../manifests/native-components.json)核对 19 项组件。开发版内核 `86427bc2` 保持不变。以全量构建 `f563d9f2` 的输入为基础，更新 XnuInput 和 XnuDisplay 并重链 KC `a7765cd0`，与带[原生指针](../../boot-menu/trackpad/cursor-plane.h)的显示程序 `805cb6d1` 配套。XnuInput 启用 `YUDI_REC_PEN=1`，XnuEthernet 使用原生无线访客源码。重建后按本轮 `kc/verify.json` 核对内核和 KC 的摘要。首次安装和日常桌面共用同一份输入。不要混入平板文件、旧 REC 归档或其他版本的中间文件。[原配套清单](../../../manifests/native-paired.json)只用于核对历史配套。
 
 从源码根目录执行。按[宿主构建](../../reproduce/host/README.md#独立装配-rec-数据)准备 `SHARED`（55 项共享文件所在目录）、`HOST`、`MODULES` 和 `WIFI`。蓝牙与显卡探针直接取自 `HOST`。输出写入新的私有目录。
 
 - 使用 Python 3.11、bubblewrap、LLVM 21.1.8、ld64 956.6、glslang 16.7.0、rcodesign 0.29.0 和 MacOSX26.1.sdk。把 SDK、交叉链接器前缀、签名工具文件及 glslang 可执行目录分别设为 `SDK`、`PREFIX`、`SIGN` 和 `GLSLANG`。工具链路径和 SDK 摘要检查见 [metal-local.sh](../build/metal-local.sh)。
 - `TURNIPMETAL` 指向固定的干净检出。输入目录 `INPUTS` 需提供 `git/verified` 下的 Mesa Git 仓库，以及 LLVM 21.1.8 的 `llvm`、`cmake`、`third-party` 三份源码压缩包。提交和输入摘要取自 TurnipMetal 固定版本的 pins 及本项目 [驱动回执](metal-lock.json)。构建在不联网的编译环境中进行。
-- `DVM` 指向本轮 [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM) k27 构建树，含 26B123 原厂 KC、按现行签名策略编译的内核对象、编译记录和链接文件列表。实测 `configs/env.lock.json` 的 SHA-256 为 `9b3ad57fc0dd5c521b2794b0a18372188b827f714dff03c698521534b91722e8`，`scripts/build-native-kext.py` 为 `a3c64c0a7a19027c5963ad9a2b1394f3d2e35ebfdee68bd11483086c7e5519f3`。重链接在独立目录补齐 0032、0033、FKI 内存和宿主事件，使用 12 个并行任务。核对生成的 `kernel.filelist` 中的 `vfs_syscalls.o` 来自本次重编目录。
+- `DVM` 指向本轮 [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM) k27 构建树，含 26B123 原厂 KC、按现行签名策略编译的内核对象、编译记录和链接文件列表。实测 `configs/env.lock.json` 的 SHA-256 为 `9b3ad57fc0dd5c521b2794b0a18372188b827f714dff03c698521534b91722e8`，`scripts/build-native-kext.py` 为 `a3c64c0a7a19027c5963ad9a2b1394f3d2e35ebfdee68bd11483086c7e5519f3`。从 0034 起先在干净源码上应用全套补丁（含 0032、0033、0034、FKI 内存和宿主事件），在新对象目录以 `JOBS=12 XNU_VIRTUAL_TIMER_ONLY=1` 完整编译 k27。用 `kc27-layout.py` 按新内核重算段地址后再次链接，再用同轮编译记录构建七驱动。只有配置相同的后续增量修改才使用 `relink-k27.py`。
 - `OBJECTS` 为本轮驱动输出根目录，默认在构建树的 `out/x12377/native-kexts`。每项传入该驱动的 `objects.json`，内容为本轮目标文件的绝对路径。分目录构建时按下方顺序分别指定实际路径。不要把本机绝对路径写回仓库。[装配器](../build/native-kc.py)从仓内定义生成七份链接清单，核对对象顺序，补入显示依赖及 26B123 无线接口描述。
 - GPU 驱动源码由 [stage.py](../guest/stage.py) 准备，显示驱动需 `YUDI_NATIVE_SCANOUT=1`。原生无线使用[访客源码生成器](../../boot-menu/wifi/native/stage.py)的 `guest` 结果，含无线控制器、扫描、站点和以太网对象。八驱动托管实验构建不能作为这里的 KC 输入。
 
@@ -85,8 +85,8 @@ python3.11 -IB "$G/launch/package.py" --driver-only --apple-member "$APPLE_MEMBE
 G=tools/gpu-native
 bash "$G/build/metal-local.sh" "$BUILD" "$TURNIPMETAL" "$INPUTS"
 python3.11 -IB "$G/tests/linear-scanout.py" "$BUILD/metal/TurnipMetal"
-python3.11 -IB "$G/build/relink-k27.py" "$DVM/out/k27/obj/DEVELOPMENT_ARM64_BCM2837" "$BUILD/kernel"
-python3.11 -IB "$G/build/native-kc.py" "$DVM" "$BUILD/kernel/kernel-k27.macho" "$BUILD/kc" \
+KERNEL="$DVM/out/k27/kernel-k27.macho"  # 本轮全量编译并按新地址链接的内核
+python3.11 -IB "$G/build/native-kc.py" "$DVM" "$KERNEL" "$BUILD/kc" \
     "$OBJECTS"/{XnuCPU,XnuDisk,YudiGpu,XnuDisplay,XnuEAN,XnuInput,XnuEthernet}/objects.json
 python3.11 -IB "$G/launch/shared.py" --shared "$SHARED" --host "$HOST" --modules "$MODULES" \
     --wifi "$WIFI" --firmware "$BUILD/kc" --work-disk "$WORK_DISK" --output "$BUILD/data"
@@ -150,5 +150,30 @@ python3.11 -IB "$G/launch/package.py" --install-mode --apple-member "$APPLE_MEMB
    进程打开两个文件描述符只能证明通道存在。显示桥再次打开 KGSL 时，可能阻塞访客的第一笔计时任务。启动器从本轮内核采集标记之后检查准确的芯片编号和非零可用容量。只有访客已通过计时与缓存一致性自检，才记录 `guest_gpu_ready` 并启动显示桥。两个时刻都应早于第一帧。
 
 3. 还需确认访客识别显卡、桌面进程实际加载对应 bundle、共享新帧单次拷贝、同步信号和显示翻转。黑屏、进程退出或挂起时先停载和保全，不能把持续重复的面板翻转当作桌面首帧。
-4. REC 中使用随包构建的诊断脚本。将 `YUDI_GPU_DIAG_CONSOLE` 指向当前 XNU 的 console_in，`YUDI_GPU_DIAG_SESSION_DIR` 指向配套 visible-ab，`YUDI_GPU_DIAG_READER` 指向该诊断目录的 source-reader，并导出 `YUDI_GPU_DIAG_REC=1`。采集结果仍保存在原 first-fault 目录。小段传输每行等待访客确认，完整校验后才执行。两个 2880×1800 RGBX 缓冲均保留填充及前后翻转日志。没有可关联的共享 serial 时不能判定哪一帧真正上屏。
+4. REC 中使用随包构建的诊断脚本。将 `YUDI_GPU_DIAG_CONSOLE` 指向当前 XNU 的 console_in，`YUDI_GPU_DIAG_SESSION_DIR` 指向配套 visible-ab，`YUDI_GPU_DIAG_READER` 指向该诊断目录的 source-reader，并导出 `YUDI_GPU_DIAG_REC=1`。采集结果仍保存在原 first-fault 目录。仅旧版串口命令环境支持逐行传输。仅接受桌面查询和关机的系统须在已登录的终端按[手动采集流程](../../guest-tests/accept/README.md#受限串口)启动日志。两个 2880×1800 RGBX 缓冲均保留填充及前后翻转日志。没有可关联的共享 serial 时不能判定哪一帧真正上屏。
 5. 通过桌面核验后按[设备验收](../../../docs/DEVICE-20261212.md)完成组合负载。正常退出需有同轮 APFS 卸载、访客停止、加载器退出和模块释放证据。没有成功呈现时即使停机正常也应保留失败状态。重新启动同一版本验证后，才可退役旧运行包。
+
+## 启动后退出橙狐
+
+macOS 的画面确认显示后，橙狐的界面、文件传输等子进程和解锁服务退出，内存交还 Linux。安卓数据保持解锁，共享文件夹照常可用。
+
+| `/data/adb/yudi-tools/solo` | 行为 |
+| --- | --- |
+| 没有此文件 | 恢复镜像带有系统选择页时启用，原镜像不启用 |
+| `on` | 启用，原镜像也可以 |
+| `off` | 不启用，关机后返回橙狐 |
+
+- macOS 正常关机后重启平板。异常结束时重新启动解锁服务和橙狐。
+- 启动器先脱离橙狐的进程组和控制组。若同名进程有多个，须由 init 确认主进程并核对其余进程的分组。仅迁移身份和独立会话均匹配的既有无线服务。仍有会话进程留在其中时，放弃退出并输出 `YUDI_SOLO_HELD`。
+- 橙狐退出后的输出写入本次会话的 `*.solo.log`。`YUDI_SOLO_READY before_kb= after_kb=` 为退出前后的 `MemAvailable`，差值是宿主可用内存的净变化，受同期活动影响。macOS 的独占池大小不变。
+- `qseecomd` 保留，安全环境在其他时候也会调用它。
+
+带选择页的恢复镜像自动转到当前选中的运行包，不需要每次启动后运行 `rec/activate.sh`。该镜像由设备树仓库的 `0010` 补丁构建，内核须用同一镜像生成指纹，即 `patches/rec-exclusive/build.sh 输出目录 12608 recovery.img`，否则不会预留内存。
+
+**平板实测。** `kit-08190b08148d39ef` 在原菜单手动开启后输出 `YUDI_SOLO_ARMED`，4 个无线服务已移出橙狐控制组。退出前两个橙狐进程合计 PSS 约 235.6 MiB，三个解锁服务约 4.7 MiB。终止这些进程后，`YUDI_SOLO_READY` 报告宿主可用内存从 1,473,628 KiB 增至 1,764,504 KiB，净增 284.06 MiB。独立采样在停止后约 7.5 秒仍为 1,764,896 KiB。用户确认断线后平板已进入 macOS 桌面。随后收到正常关机、清理成功和自动重启回执。不要将 PSS 当作净释放量。
+
+**USB 调试。** 文件传输和 ADB 共用一个复合设备。在 `kit-08190b08148d39ef` 上，橙狐停止后 init 仍尝试绑定 `mtp,adb`，USB 控制器报 `failed to start g1: -19`，写入 UDC 返回 `No such device`。没有观察到 adbd 进程退出的记录。`kit-489c088ee3f41447` 在原有 `mtp,adb` 设备模式下采样完成后，经 `none` 切回 `adb`。`YUDI_SOLO_ADB_BOUND` 表示控制器已绑定，电脑端还须确认设备重连。
+
+**ADB 重连实测。** 橙狐停止后，旧组合短暂报一次 `-19`，随后 init 重新启动 adbd。电脑两次成功命令之间相隔约 1.9 秒，原 shell 中断，USB 自动重连。重连后约 62 秒内 165 次查询全部成功，橙狐仍为 `stopped`。跨越切换的采集须重建 ADB 连接。访客进入桌面后出现解锁页，前后控制台 UID 和 WindowServer、Finder、Dock、loginwindow 的 PID 均未变化。
+
+**自动登录后再次锁屏。** 上一轮空闲约 20 分钟后，`loginwindow` 记录屏保触发锁屏（`kLWLockFromScreenSaverIdleLaunch`，原因 3），并保存自动登录用户的锁定状态。本轮 `lockScreenIfNeeded` 在启动桌面时读到 `screenWasLocked`，按 `kLWLockFromCookieFile`（原因 7）请求立即锁屏。解锁界面出现约 30 秒后才记录关屏。实测接入交流电，`pmset` 的 `sleep` 和 `displaysleep` 均为 0。解锁后系统记录了清除锁定标记的操作。

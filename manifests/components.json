@@ -91,7 +91,9 @@
         "tools/gpu-native/guest/YudiGpu.cpp",
         "tools/gpu-native/host/main.c",
         "tools/gpu-native/build/metal.sh",
-        "source/xnulinux/kexts/XnuDisplay/XnuDisplay.cpp"
+        "source/xnulinux/kexts/XnuDisplay/XnuDisplay.cpp",
+        "source/xnulinux/kexts/XnuDisplay/CursorPlane.h",
+        "tools/boot-menu/trackpad/cursor-plane.h"
       ],
       "watch": [
         "tools/gpu-native/guest/*",
@@ -102,6 +104,10 @@
         "tools/gpu-native/build/service.sh",
         "tools/gpu-native/launch/metal-lock.json",
         "source/graphics/scanout-provider/*",
+        "tools/boot-native/kms.h",
+        "tests/test_boot_native.c",
+        "tests/test_boot_native.sh",
+        "tests/test_cursor_plane.c",
         "source/xnulinux/kexts/XnuDisplay/*"
       ]
     },
@@ -315,6 +321,8 @@
         "tools/gpu-native/launch/migration.py",
         "tools/boot-menu/yudi-recovery.sh",
         "tests/test_gpu_native_launch.py",
+        "tests/test_rec_solo.py",
+        "tests/rec_solo.sh",
         "tools/device-launch/README.md"
       ]
     },
@@ -535,6 +543,7 @@
     "docs/REC-LOCATION.md",
     "docs/REC-SHARE.md",
     "docs/REC-TOOLS.md",
+    "docs/REC-STYLUS.md",
     "docs/REC-TRACKPAD.md",
     "docs/REC-WIFI-NATIVE.md",
     "tools/boot-native/README.md",
@@ -546,7 +555,31 @@
     "docs/REC-ONBOARD.md",
     "docs/REC-INPUT-RESUME.md",
     "docs/CI-20261212.md",
-    "docs/REC-CONFERENCING.md"
+    "docs/REC-CONFERENCING.md",
+    "docs/DEVICE-20261212.md",
+    "docs/DEVICE-20261213-COMPLETION.md",
+    "docs/FKI-EXTENTS.md",
+    "docs/REC-ALLOC-END.md",
+    "docs/REC-AUDIO-DESKTOP.md",
+    "docs/REC-AUDIO-RESUME.md",
+    "docs/REC-CAPACITY.md",
+    "docs/REC-COMPLETE.md",
+    "docs/REC-FILE-SAVE.md",
+    "docs/REC-FIRST-SAVE.md",
+    "docs/REC-INPUT-BRIDGE.md",
+    "docs/REC-KEYBOARD.md",
+    "docs/REC-MEMORY-ACCOUNT.md",
+    "docs/REC-MEMORY.md",
+    "docs/REC-POWER-WAKE.md",
+    "docs/REC-RESTORE-SAFETY.md",
+    "docs/REC-SESSION-SAFE.md",
+    "docs/REC-STORAGE.md",
+    "docs/REC-STYLUS-EVDEV.md",
+    "docs/REC-WAKE-JOINT.md",
+    "docs/REC-WORKDAY-WIFI.md",
+    "docs/SOURCE-MANIFEST.md",
+    "docs/VERIFIED-GRAPHICS-20261206.md",
+    "source/xnulinux/README.md"
   ],
   "repositories": {
     "kernel": {

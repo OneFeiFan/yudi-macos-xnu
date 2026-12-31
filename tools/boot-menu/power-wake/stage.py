@@ -35,7 +35,7 @@ def replace(text,old,new):
 def guest(work,tree,net):
     pin=runpy.run_path(str(WIFI/'build-scan-kc.py'))
     before=pin['input_sources']()
-    require(sha(INPUT/'XnuInput.cpp')=='72594e5463eb53bd661badc7917c1cdcac02a17830454684d3256ecbd145ce83',
+    require(sha(INPUT/'XnuInput.cpp')=='daf6aac5aac799f5dac05090d5661a07a4ed5311a67f261e544394fdcd8a2fb7',
             'not the approved input driver')
     src=(INPUT/'XnuInput.cpp').read_text()
     src=replace(src,'#include <kern/thread.h>','#include <kern/thread.h>\n#include "guest.h"')

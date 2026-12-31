@@ -12,9 +12,9 @@
 
 ### 2026 年 12 月 31 日的独立集成
 
-[当前架构](CURRENT.md#26b123-开发基线)区分开发清单、平板选中包和最近进过 Finder 的版本。开发包由 55 项共享文件与 19 项原生组件组成。[k27 重链接](../tools/gpu-native/build/relink-k27.py)将 0032 和 0033 涉及的源文件纳入重编，随后按[七驱动 KC](../tools/gpu-native/build/native-kc.py)和[启动探针](../tools/gpu-native/launch/probe.py)装配。新盘使用[首次安装流程](../tools/gpu-native/launch/README.md#新盘首次安装)。[Preboot 实测](UPSTREAM-PORTS.md#preboot-卸载顺序)已确认卸载次序改变，长时间运行后的关机仍待验证。
+[当前架构](CURRENT.md#26b123-开发基线)区分开发清单、平板选中包和最近进过 Finder 的版本。开发包由 55 项共享文件与 19 项原生组件组成。[0034](UPSTREAM-PORTS.md#0034-内存压缩)改变全局配置，首次应用须按[全量构建说明](../tools/gpu-native/launch/README.md#离线复现)重编 k27。随后配置保持一致时可用 [k27 重链接](../tools/gpu-native/build/relink-k27.py)更新受影响的单元。按[七驱动 KC](../tools/gpu-native/build/native-kc.py)和[启动探针](../tools/gpu-native/launch/probe.py)装配。新盘使用[首次安装流程](../tools/gpu-native/launch/README.md#新盘首次安装)。[Preboot 实测](UPSTREAM-PORTS.md#preboot-卸载顺序)已确认卸载次序改变，长时间运行后的关机仍待验证。
 
-[开放热点](REC-WIFI-NATIVE.md#当前证据)已验证扫描、连接和外网访问，加密热点尚未验证。下次有实物操作时，按[键盘盖实测记录](REC-KEYBOARD-COVER.md#实测与限制)在开盖打字姿态下核对唤醒和触点状态，再按[焦点笔回连](REC-BLUETOOTH.md#焦点笔回连)核对实体输入。
+[开放热点](REC-WIFI-NATIVE.md#当前证据)已验证扫描、连接和外网访问，加密热点尚未验证。[键盘盖](REC-KEYBOARD-COVER.md#实测与限制)已确认连接、实体按键和触控板点击。[焦点笔](REC-STYLUS.md)已自动回连并画圈。[原生指针](REC-TRACKPAD.md#组合验收)已通过实机操作和组合验收。后续按具体问题复核蓝牙面板、应用内压感或键盘盖接触条件。
 
 ### 2026 年 12 月 30 日的实装比对
 

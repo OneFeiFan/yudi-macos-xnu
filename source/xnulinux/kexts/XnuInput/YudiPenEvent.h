@@ -35,3 +35,36 @@ struct YudiPenEvent {
         return e;
     }
 };
+
+// On 26B123 the direct XnuPen service delivers digitizer events to
+// WindowServer, but does not drive the desktop cursor. Share the absolute
+// tablet with touch. The first contact owns a drag until it lifts.
+struct YudiPenPointer {
+    bool down=false, waitForLift=false, suppressOther=false;
+
+    bool update(const uint8_t (&report)[10], bool otherDown, int32_t &x, int32_t &y)
+    {
+        const bool near = report[0] & YUDI_PEN_IN_RANGE;
+        const bool tip = near && (report[0] & YUDI_PEN_TIP);
+        if (!tip) waitForLift=false;
+        if (!down && (otherDown || waitForLift)) {
+            waitForLift=tip;
+            return false;
+        }
+        if (!near && !down) return false;
+        if (near) {
+            x=report[1] | report[2] << 8;
+            y=report[3] | report[4] << 8;
+        }
+        if (down && !tip && otherDown) suppressOther=true;
+        down=tip;
+        return true;
+    }
+
+    bool allowOther(bool held)
+    {
+        if (!held) suppressOther=false;
+        if (down && held) suppressOther=true;
+        return !down && !suppressOther;
+    }
+};

@@ -1,10 +1,12 @@
 # 独立模式分配差额诊断
 
+本页分析早期按需分配的上限。[当前实机](CURRENT.md#26b123-开发基线)使用独占连续池。
+
 [八核桌面](REC-CAPACITY.md)的分配目标比实收多 2048 MiB。旧版只能读到段数、拥有量和物理跨度。后续两套可选构建均已在 16 GB 平板上进入桌面，分配目标变为 8960 MiB，实收仍为 7936 MiB。默认包未改。详见[实机对照和复现](REC-ALLOC-READBACK.md#实机对照)。
 
 ## 记录申请结束的原因
 
-在仓库根目录准备[无线配套](REC-WIFI-LIFECYCLE.md)的宿主模块构建目录 `MODULE_BUILD`、对应内核构建输出 `KERNEL_OUT` 和原本机安装器目录 `INSTALLER`。首个目录应含单份 `build.*/xnulinux/xnu-ko/scan-host.h`。使用 LLVM 14 及原构建依赖。不要使用不同的 Android 内核符号表。
+在仓库根目录准备[无线配套](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/docs/REC-WIFI-LIFECYCLE.md)的宿主模块构建目录 `MODULE_BUILD`、对应内核构建输出 `KERNEL_OUT` 和原本机安装器目录 `INSTALLER`。首个目录应含单份 `build.*/xnulinux/xnu-ko/scan-host.h`。使用 LLVM 14 及原构建依赖。不要使用不同的 Android 内核符号表。
 
 ~~~sh
 python3 -IB tests/test_rec_fki_trace.py -v

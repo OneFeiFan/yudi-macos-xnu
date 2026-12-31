@@ -1,6 +1,8 @@
 # 独立模式 Wi-Fi 唤醒后的过期回执
 
-本轮只改 [WPA 站点投影](../tools/boot-menu/wifi/workday/stage.py)。在 [4a497859 的租约、路由与 DNS 核对](REC-WIFI-RETURN-PATH.md) 上修复未送达的成功回执。编译与合成故障回放已通过。没有在平板加载，也没有调整默认连接行为或增加服务。
+本页记录早期热点预授权方案。现行连接方式见[原生 Wi-Fi](REC-WIFI-NATIVE.md)。
+
+本轮只改 [WPA 站点投影](../tools/boot-menu/wifi/workday/stage.py)。在 [4a497859 的租约、路由与 DNS 核对](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/docs/REC-WIFI-RETURN-PATH.md) 上修复未送达的成功回执。编译与合成故障回放已通过。没有在平板加载，也没有调整默认连接行为或增加服务。
 
 ## 原因与边界
 
@@ -13,7 +15,7 @@
 
 ## 复现
 
-从主仓运行。回放只需当前源码、C 编译器和 ASan/UBSan。构建另需 [上轮](REC-WIFI-RETURN-PATH.md) 的 WPA 2.10 已编译输入、前版站点与收据以及 AArch64 交叉工具链。请使用新的输出目录。构建只复用旧对象，重新编译载入该投影的 `main.c` 并链接，不覆盖前版。
+从主仓运行。回放只需当前源码、C 编译器和 ASan/UBSan。构建另需 [上轮](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/docs/REC-WIFI-RETURN-PATH.md) 的 WPA 2.10 已编译输入、前版站点与收据以及 AArch64 交叉工具链。请使用新的输出目录。构建只复用旧对象，重新编译载入该投影的 `main.c` 并链接，不覆盖前版。
 
 ```sh
 d=out/rec-workday-wifi-1228

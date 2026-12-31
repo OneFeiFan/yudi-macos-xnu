@@ -27,7 +27,7 @@ struct panel {
 };
 
 struct transaction {
-    uint32_t ids[2 + YUDI_MIXERS], counts[2 + YUDI_MIXERS], keys[64];
+    uint32_t ids[3 + YUDI_MIXERS], counts[3 + YUDI_MIXERS], keys[64];
     uint64_t values[64];
     uint32_t n, total;
 };
@@ -46,8 +46,9 @@ static int put(struct transaction *t, uint32_t obj, uint32_t key, uint64_t value
 
 // Adjacent source rectangles describe one DMA-BUF on the split DSI panel.
 // Block until KMS has retired the previous scanout before offering it again.
-static int commit(struct panel *p, int slot, int test) {
-    struct transaction t = {0};
+// t may already contain one overlay. A cursor-only flip reuses the two
+// still-scanning desktop halves, never the consumer's next write target.
+static int commit_planes(struct panel *p, int slot, int test, struct transaction t) {
     int enable = slot >= 0, initial = !p->scanning || !enable;
     if (slot >= SLOTS || p->count != YUDI_MIXERS) return -1;
     // Include the route on every flip, like minuitwrp update_plane_fb().
@@ -76,6 +77,10 @@ static int commit(struct panel *p, int slot, int test) {
     if (ioctl(p->fd, DRM_IOCTL_MODE_ATOMIC, &a)) return -1;
     if (!test) p->scanning = enable;
     return 0;
+}
+
+static int commit(struct panel *p, int slot, int test) {
+    return commit_planes(p, slot, test, (struct transaction){0});
 }
 
 static int discover_props(int fd, uint32_t obj, uint32_t type,

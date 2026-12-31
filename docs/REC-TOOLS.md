@@ -47,7 +47,7 @@ adb shell sh /data/adb/yudi-tools/yudi.sh status
 | 12 GB，按同样的其他占用推算 | 8.5 GiB | 4.0 GiB | 5.0 GiB |
 | 8 GB，同上 | 4.5 GiB | 不能启动 | 不能启动 |
 
-“最多”是上限，不是预期。[已有实测](REC-COMPACT.md)中 macOS 为 8 GiB 时，宿主显存峰值约 1.9 GiB，干净文件缓存最低约 1.6 GiB，空闲页最低 0.17 GiB。按这组数推算，16 GB 机型大约只能再多 0.5 GiB。启动前清理缓存带来的差别更大。余量按 `MemAvailable` 减去 `CmaFree` 计算，因为空闲的 CMA 大多数用途用不上。每次启动前先释放文件缓存，记录在 `sessions.log`，断电也会留下最后一次快照。
+“最多”是上限，不是预期。[已有实测](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/docs/REC-COMPACT.md)中 macOS 为 8 GiB 时，宿主显存峰值约 1.9 GiB，干净文件缓存最低约 1.6 GiB，空闲页最低 0.17 GiB。按这组数推算，16 GB 机型大约只能再多 0.5 GiB。启动前清理缓存带来的差别更大。余量按 `MemAvailable` 减去 `CmaFree` 计算，因为空闲的 CMA 大多数用途用不上。每次启动前先释放文件缓存，记录在 `sessions.log`，断电也会留下最后一次快照。
 
 启动脚本只读取一个预留值，并自行检查范围，其余启动检查不变。**连续几次轻度使用后突然运行大型程序，平板侧仍可能不够用。** 遇到后会自动多留。
 

@@ -26,9 +26,16 @@ slot=$r/releases/$(sed -n 's/^revision=//p' "$r/active.conf")
 sh "$slot/start.sh" --check
 entry=$slot/rec/menu.sh
 stock() { test "$(sha256sum "$target" | cut -d' ' -f1)" = "$original"; }
+# A recovery that goes to the selected kit by itself needs no mount.
+native() { grep -q "^kit=$r\$" "$target"; }
 mounted() { test "$(stat -c '%d:%i' "$entry")" = "$(stat -c '%d:%i' "$target")"; }
 case "$#:${1:-}" in
     1:enable)
+        if native && ! grep -Fq " $target " /proc/self/mountinfo; then
+            sh "$target" check
+            echo YUDI_NATIVE_MENU_READY
+            exit 0
+        fi
         stock
         ! grep -Fq " $target " /proc/self/mountinfo || exit 1
         sha256sum -c "$slot/rec/stock.sha256" >/dev/null

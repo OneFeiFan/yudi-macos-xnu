@@ -4,11 +4,15 @@
 
 ## 26B123 开发基线 · 2026 年 12 月 31 日
 
-**当前实机。** 16 GiB yudi 的 [OrangeFox 独占构建](../tools/boot-menu/memory/exclusive/README.md#独占构建的变更)使用 boot_a `2ec1b2c8` 和 `kit-86d8a69be0c0ff6e`。macOS 登录桌面后实测 12,608 MiB，FKI 交接一段连续内存。普通 Android 只验证了模拟启动分支，本次未跑渲染压力测试。
+**当前实机。** 16 GiB yudi 沿用 [OrangeFox 独占构建](../tools/boot-menu/memory/exclusive/README.md#独占构建的变更)的 boot_a `2ec1b2c8`。FKI 交接 12,608 MiB 连续内存。桌面包 `kit-402d47011376315b` 使用 XNU `86427bc2`、KC `a7765cd0` 和显示程序 `805cb6d1`。其余组件见[开发清单](../manifests/native-components.json)，上版回退与正式配套分开记录在[当前架构](CURRENT.md#26b123-开发基线)。普通 Android 只验证了模拟启动分支。
+
+- [原生指针与组合验收](REC-TRACKPAD.md#组合验收)已完成。触控板移动和停止时均可见。Safari 150 运行 240 秒，动态锁屏、静置和解锁后再运行 90 秒。两次前台 4K 播放各 22 秒，第二次与 WebGL 重叠。页面错误为零。告警、被遮挡的无效播放和补测范围见原记录。
+- [橙狐退出后](../tools/gpu-native/launch/README.md#启动后退出橙狐)宿主可用内存净增 257.66 MiB，电脑端确认 ADB 可用。[内存压缩和解压](UPSTREAM-PORTS.md#0034-内存压缩)已在同一内核的早期包实测。
+- 此前已验证[开放网络](REC-WIFI-NATIVE.md#当前证据)、[键盘盖](REC-KEYBOARD-COVER.md#实测与限制)和[焦点笔回连及画圈](REC-STYLUS.md)。[蓝牙面板同步](REC-BLUETOOTH.md#焦点笔回连)、加密热点和应用内压感仍待验证。
 
 **早期独立盘。** [66 层新盘](BUILD-IMAGE.md)经 Preboot 展开、单用户驱动安装和访客服务准备后，`kit-4226137e145a7847` 已[冷启动到 Finder](../tools/gpu-native/launch/README.md#独立盘冷启动)。WindowServer 加载了主驱动和编译插件，面板交互正常，记录到 217 个共享帧，宿主上传为 0。另一个包 `kit-269defe5864e46fa` 在恢复盘独立副本上启动成功。
 
-当时实机包的 17 项摘要、内核及扫描接口与当时的配方一致。现行[普通桌面清单](../manifests/native-components.json)另含键盘盖脚本，共 18 项。共享文件 55 项齐全。核对打包入口时复用了同轮构建输出。完整组合负载、网络功能和正式三仓配套分别记录，不能从桌面启动推断。
+当时实机包的 17 项摘要、内核及扫描接口与当时的配方一致。后续加入键盘盖控制程序及脚本，开发清单共 19 项，另有 55 项共享文件。核对打包入口时复用了同轮构建输出。完整组合负载、网络功能和正式三仓配套分别记录，不能从桌面启动推断。
 
 ## 原生桌面 · 2026 年 12 月 30 日
 

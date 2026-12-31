@@ -1,5 +1,7 @@
 # 独立模式的供电与唤醒
 
+以下是旧联合套件的离线记录。现行启动与停机流程见[原生桌面](../tools/gpu-native/launch/README.md)。
+
 **离线实验，未安装。** 实验为访客提供来自 REC 的电量、供电情况和两侧 UTC 样本。默认安装保持原样。可选的联合构建把电量报告加入同一份键盘、笔和无线候选。系统是否在菜单栏显示电池、真实传感器提供哪些字段和实际休眠行为，均待平板确认。
 
 ## 为什么要补这一段
@@ -42,7 +44,7 @@ python3 -B tools/boot-menu/power-wake/stage.py \
 
 ## 与无线、笔和键盘一同装配
 
-按[无线菜单](REC-WIFI-MENU.md#组合安装与恢复)准备同一批输入。这里 `INSTALLER` 指含 `rec/tools/boot-menu/power-wake/` 的 B13 安装目录，`PEN` 是该次链接的笔和键盘目录，`ROUTE_KC` 是 WIFI-15 的输出。进入主仓根目录，沿用上节的开发依赖。输出路径必须是全新的目录。
+按[无线菜单](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/docs/REC-WIFI-MENU.md#组合安装与恢复)准备同一批输入。这里 `INSTALLER` 指含 `rec/tools/boot-menu/power-wake/` 的 B13 安装目录，`PEN` 是该次链接的笔和键盘目录，`ROUTE_KC` 是 WIFI-15 的输出。进入主仓根目录，沿用上节的开发依赖。输出路径必须是全新的目录。
 
 ```bash
 set -eu

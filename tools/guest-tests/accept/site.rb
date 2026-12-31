@@ -8,13 +8,23 @@ page=File.binread(base+'/stress.html')
 raise 'fixture hash mismatch' unless Digest::SHA256.hexdigest(page)=='869685f73c72d0b125e321406ba958d67b159ae1977e1ffbb093adbcf9e4aff5'
 $stdout.sync=true
 watchers=[]
+pending=[]
 stopped=false
 server=TCPServer.new('127.0.0.1',18937)
 puts 'YUDI_SAFARI150_LOOPBACK_READY'
 deadline=Process.clock_gettime(Process::CLOCK_MONOTONIC)+2100
 while (remaining=deadline-Process.clock_gettime(Process::CLOCK_MONOTONIC))>0
-  break unless IO.select([server],nil,nil,remaining)
-  socket=server.accept
+  # Safari may preconnect without sending a request. Do not block metrics
+  # or a stop request behind an idle socket. Bound speculative connections.
+  ready=IO.select([server]+pending,nil,nil,remaining)
+  break unless ready
+  readable=ready.first
+  if readable.delete(server)
+    pending << server.accept
+    pending.shift.close if pending.length > 16
+  end
+  socket=readable.find { |s| pending.delete(s) }
+  next unless socket
   begin
     Timeout.timeout(4) do
       method,target=socket.gets(2048).to_s.split(' ',3)

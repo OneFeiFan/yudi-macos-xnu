@@ -105,7 +105,10 @@ def main():
     vendor=(data/'vendor_boot.rd').read_bytes()
     fox=(data/'recovery.rd').read_bytes()
     start,end=struct.unpack('>QQ',(data/'initrd-range').read_bytes())
-    checked(sha256(fox).hexdigest()=='ea51b374dd5efb32dc569e78405113bd9b038c7c2a0d95ff5ecc9bf9b4c3433c','recovery')
+    # A kernel for another recovery image says which one (fox.py).
+    known=args.kernel/'fox-ramdisk'
+    known=known.read_text().split()[3] if known.exists() else 'ea51b374dd5efb32dc569e78405113bd9b038c7c2a0d95ff5ecc9bf9b4c3433c'
+    checked(sha256(fox).hexdigest()==known,'recovery')
     checked(sha256(vendor).hexdigest()=='51474d9230eb15b4d76dc5017e99005f63dadb2d0da4fce3147ea96eb16f59aa','vendor')
     with args.boot.open('rb') as f:
         head=f.read(4096)

@@ -3,7 +3,7 @@
 """The hosted macOS kernel with Apple's own drivers, in a virtual ARM machine.
 
   bench.py setup [tools|macos|linux|root|rec ...]   prepare out/bench, all stages by default
-  bench.py run [wifi|input|share|disk ...]          build this checkout's drivers, boot and check
+  bench.py run [wifi|input|share|disk|memory ...]   build this checkout's drivers, boot and check
   bench.py where 0xfffffff0...                      name addresses of the last collection
 """
 from hashlib import sha256, pbkdf2_hmac
@@ -29,7 +29,7 @@ DVM_URL, DVM_REV = 'https://github.com/Droid-VM/macOS-DroidVM.git', 'abe33e0f0c7
 FKI_URL = 'https://codeload.github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/tar.gz/'
 CLT = 'https://swcdn.apple.com/content/downloads/14/48/052-59890-A_I0F5YGAY0Y/p9n40hio7892gou31o1v031ng6fnm9sb3c/CLTools_Executables.pkg'
 NET_REV = 'IONetworkingFamily-188'
-SCENARIOS = ('wifi', 'input', 'share', 'disk')
+SCENARIOS = ('wifi', 'input', 'share', 'disk', 'memory')
 NEED = {'clang-21': 'clang-21 lld-21 llvm-21 (apt.llvm.org)', 'aarch64-linux-gnu-gcc': 'gcc-aarch64-linux-gnu',
         'qemu-system-aarch64': 'qemu-system-arm', 'mkfs.hfsplus': 'hfsprogs', 'cmake': 'cmake ninja-build', 'autoreconf': 'autoconf automake libtool',
         'unifdef': 'unifdef', 'tcsh': 'tcsh', 'pax': 'pax', '7z': 'p7zip-full', 'bison': 'bison', 'flex': 'flex', 'cpio': 'cpio', 'go': 'golang',
@@ -402,7 +402,7 @@ def guest(name):
         sh(f'{cc} -isysroot {sdk} -w -DIOKIT=1 -D_FORTIFY_SOURCE=0 -I{src} -I{mig} -c {f} -o {out}/{f.stem}.o')
     pmk = lambda word: ','.join(map(str, pbkdf2_hmac('sha1', word, b'BenchWpa', 4096, 32)))
     sh(f"{cc} -ffreestanding -nostdlib -Wall -Wno-unused-function -DPMK_GOOD='{pmk(b'benchsecret')}' -DPMK_BAD='{pmk(b'wrongsecret')}' "
-       f"-DPRIVATE={os.environ.get('BENCH_PRIVATE', '1')} -DWATCH={os.environ.get('BENCH_WATCH', '18')} -I{src} -c {src}/{name}.c -o {out}/init.o")
+       f"-DPRIVATE={os.environ.get('BENCH_PRIVATE', '1')} -DWATCH={os.environ.get('BENCH_WATCH', '18')} -DWANT={os.environ.get('BENCH_WANT', '1600')} -I{src} -c {src}/{name}.c -o {out}/init.o")
     sh(f'{DVM}/toolchains/linux/toolchain/bin/aarch64-apple-darwin-ld -arch arm64 -static -e start -dead_strip -platform_version ios 26.0 26.0 '
        f'-adhoc_codesign -o init init.o mem.o iokit.o deviceUser.o mach_hostUser.o; '
        f'rcodesign sign --entitlements-xml-path {src}/ent.plist --binary-identifier com.apple.bench init', out)
@@ -534,6 +534,8 @@ def run(names):
         elif name == 'share':
             good &= verdict(name, boot(name), ['BENCH: mount 0', 'ok   8 MB read back the same', 'ok   unmount', 'ok   700 MB used and intact', 'guest halted, run ended',
                                               'ok   the module unloads', 'ok   the file is there for Android'])
+        elif name == 'memory':
+            good &= verdict(name, boot(name), ['BENCH: ok .* intact', r'written free .* held in [1-9]\d* MiB', 'BENCH: DONE', 'guest halted, run ended'])
         elif name == 'disk':
             piece = lambda at: sha256(b''.join(struct.pack('<Q', (at+i)*0x9e3779b97f4a7c15 & 2**64-1) for i in range(0, 1 << 20, 8))).hexdigest()
             for size, sector in ((16777216, 4096), (16777728, 512)):

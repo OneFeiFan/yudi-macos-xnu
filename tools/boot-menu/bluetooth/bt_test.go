@@ -205,3 +205,22 @@ func TestFrame(t *testing.T) {
 		}
 	}
 }
+
+func TestPenMagnet(t *testing.T) {
+	var m penMagnet
+	for _, s := range []struct {
+		a, b string
+		want bool
+	}{
+		{"1", "1", false}, {"1", "1", false}, {"1", "0", true}, {"0", "1", false},
+		{"", "1", false}, {"0", "0", false}, {"1", "1", true}, {"1", "1", false},
+	} {
+		if got := m.edge(s.a, s.b); got != s.want {
+			t.Fatalf("hall %s%s trigger=%v", s.a, s.b, got)
+		}
+	}
+	var seated penMagnet
+	if seated.edge("0", "1") || !seated.edge("1", "1") {
+		t.Fatal("lift after docked boot")
+	}
+}

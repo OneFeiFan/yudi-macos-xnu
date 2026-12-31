@@ -10,24 +10,9 @@ memory, timers, files, network and GPU through a small interface module (`fki.ko
 With a stock Ubuntu kernel, `insmod xnu.ko` boots a macOS 27 system disk made by Apple's own installer to the
 desktop: loginwindow, WindowServer, Dock, Finder, Safari and Chrome.
 
-![macOS and Linux userspace side by side](docs/images/macos-and-linux.jpg)
-
-*One system, two userspaces. Left: a Terminal in the hosted macOS 27.2.1 (`sw_vers`, the Darwin kernel, launchd,
-WindowServer, Dock and Finder running). Right: from that macOS, an SSH session into the Linux it runs inside (Ubuntu,
-Linux 7.0, the `xnu` and `fki` modules loaded, and the `insmod xnu.ko` process the macOS kernel runs in).
-Straight from the hosted framebuffer, 1280×800.*
-
-![The hosted macOS desktop](docs/images/desktop.jpg)
-
-*The hosted desktop at the end of a 30-minute stress run, rendered on the CPU (no GPU bridge).*
-
-| | |
-|---|---|
-| ![Safari on Wikipedia's XNU article](docs/images/safari-xnu.jpg) | ![Safari on kernel.org](docs/images/safari-kernel-org.jpg) |
-| ![Safari on GitHub](docs/images/safari-github.jpg) | |
-
-*Safari in the hosted macOS: Wikipedia's article on XNU, kernel.org and the Linux repository on GitHub, over the
-hosted system's network link through Linux, with the GPU bridge on (`GPU=auto`).*
+The [upstream project](https://github.com/AFK-surf/xnulinux) illustrates the hosted desktop, Linux terminal and
+Safari in its documentation. This source snapshot omits those screenshots. For hardware results on the
+Xiaomi tablet, see the [yudi device tests](../../docs/REPRODUCIBLE-RESULTS.md).
 
 ## How it works
 

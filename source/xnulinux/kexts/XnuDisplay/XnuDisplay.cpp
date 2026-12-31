@@ -45,6 +45,7 @@
 #include "ScanoutUpdate.h"
 #ifdef YUDI_NATIVE_SCANOUT
 #include "ScanoutWriter.h"
+#include "CursorPlane.h"
 #endif
 
 extern "C" task_t kernel_task;
@@ -226,6 +227,11 @@ private:
     void program_hardware_gated();
     void retryShared_gated(bool stopping);
     void reportRetry(const char *outcome);
+#ifdef YUDI_NATIVE_SCANOUT
+    void publishCursor(IOSurface *, int32_t, int32_t);
+    uint32_t fPanelCursorSerial, fPanelCursorRejected;
+    bool fPanelCursorShown, fPanelCursorAnnounced;
+#endif
     void updateCursor(IOSurface *, int32_t, int32_t);
     IOReturn moveCursor(bool image);
     IOBufferMemoryDescriptor *fCursorPixels;
@@ -774,6 +780,62 @@ IOReturn XnuDisplay::moveCursor(bool image)
     return status;
 }
 
+#ifdef YUDI_NATIVE_SCANOUT
+// Called only by program_hardware_gated, while the swap owns the IOSurface.
+// UI1 coordinates are the destination of the entire canvas, including its
+// transparent border. Never crop the glyph or assume a fixed hotspot.
+void XnuDisplay::publishCursor(IOSurface *surface, int32_t x, int32_t y)
+{
+    if (!fFrameSeq || !fScanout || fVideo.v_width != YC_WIDTH ||
+        fVideo.v_height != YC_HEIGHT || fVideo.v_rowBytes != YC_WIDTH * 4)
+        return;
+    auto *frame = reinterpret_cast<yc_frame *>(fScanout);
+    uint32_t serial = fPanelCursorSerial + 1;
+    yc_header h = { YC_MAGIC, serial ? serial : 1u, 0, 0, 0, 0 };
+    IOMemoryMap *map = nullptr;
+    uint64_t base = 0, stride = 0;
+    if (surface) {
+        auto *memory = ioSurfaceMemory(surface);
+        base = ioSurfaceBaseOffset(surface);
+        stride = ioSurfaceBytesPerRow(surface);
+        h.visible = 1;
+        h.surface = ioSurfaceSurfaceID(surface);
+        h.x = x;
+        h.y = y;
+        if (memory && ioSurfacePixelFormat(surface) == 'BGRA' && yc_valid(&h) &&
+            yc_layout_ok(ioSurfaceWidth(surface), ioSurfaceHeight(surface), stride, base, memory->getLength()))
+            map = memory->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapReadOnly);
+        if (!map || !map->getVirtualAddress() ||
+            !yc_layout_ok(YC_SIDE, YC_SIDE, stride, base, map->getLength())) {
+            if (map) map->release();
+            map = nullptr;
+            if (!fPanelCursorRejected++)
+                IOLog("YUDI_CURSOR_REJECT sid=%u xy=%d,%d size=%llu,%llu stride=%llu format=%#x\n",
+                      h.surface, x, y, ioSurfaceWidth(surface), ioSurfaceHeight(surface),
+                      stride, ioSurfacePixelFormat(surface));
+            h.visible = 0;
+        }
+    }
+    if (!map && !fPanelCursorShown && fPanelCursorSerial)
+        return;
+    startFrameWrite(fFrameSeq);
+    if (map) {
+        const auto *src = reinterpret_cast<const uint8_t *>(map->getVirtualAddress()) + base;
+        for (unsigned i = 0; i < YC_SIDE; ++i)
+            memcpy(frame->bgra + i * YC_SIDE, src + i * stride, YC_SIDE * 4);
+    }
+    frame->header = h;
+    finishFrameWrite(fFrameSeq);
+    if (map) map->release();
+    if (h.visible && !fPanelCursorAnnounced) {
+        fPanelCursorAnnounced = true;
+        IOLog("YUDI_CURSOR_UI1 sid=%u serial=%u xy=%d,%d stride=%llu\n", h.surface, h.serial, x, y, stride);
+    }
+    fPanelCursorSerial = h.serial;
+    fPanelCursorShown = h.visible;
+}
+#endif
+
 void XnuDisplay::updateCursor(IOSurface *surface, int32_t x, int32_t y)
 {
     if (!surface) {
@@ -922,7 +984,7 @@ void XnuDisplay::program_hardware_gated()
     }
     // Layer 1 is the independent cursor. The largest surface is the desktop; cursor-only swaps leave its scanout unchanged.
     uint8_t layers = at<uint8_t>(swap, kSwapLayers);
-    if (layers & 2)
+    if (!fFixedShared && (layers & 2))
         updateCursor(at<IOSurface *>(swap, kSwapMainSurface + 8), at<int32_t>(swap, 97), at<int32_t>(swap, 101));
     IOSurface *surface = nullptr;
     uint64_t area = 0, shape = fFixedShared ? 0 : layers;
@@ -955,9 +1017,19 @@ void XnuDisplay::program_hardware_gated()
         }
         IOLog("\n");
     }
-    if (surface && area * 4 >= static_cast<uint64_t>(fVideo.v_width) * fVideo.v_height) {   // a quarter of the screen at least
-        if (!fFrames++)   // WindowServer's first frame: the verbose boot console stops drawing over the framebuffer (it goes to serial)
-            PE_initialize_console(nullptr, kPEDisableScreen);
+    const bool desktop = surface && area * 4 >= static_cast<uint64_t>(fVideo.v_width) * fVideo.v_height;
+    if (desktop && !fFrames)
+        PE_initialize_console(nullptr, kPEDisableScreen);
+#ifdef YUDI_NATIVE_SCANOUT
+    if (fFixedShared && (desktop || fFrames) && (layers & 2)) {
+        // Unaligned packed IOMFB destination fields, also used by the virtio path.
+        int32_t xy[2];
+        memcpy(xy, reinterpret_cast<const uint8_t *>(swap) + 97, sizeof(xy));
+        publishCursor(at<IOSurface *>(swap, kSwapMainSurface + 8), xy[0], xy[1]);
+    }
+#endif
+    if (desktop) {
+        ++fFrames;
         uint64_t now = mach_absolute_time(), gap = 0;
         if (fLastFrameTime)
             absolutetime_to_nanoseconds(now - fLastFrameTime, &gap);

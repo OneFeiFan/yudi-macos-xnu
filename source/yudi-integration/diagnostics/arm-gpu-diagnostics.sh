@@ -29,6 +29,11 @@ test -w "$YUDI_GPU_DIAG_CONSOLE" &&
 mkdir -p "$root/first-fault"
 [ ! -e "$out" ] && mkdir "$launcher"
 
+# The restricted recovery service only handles desktop status and shutdown.
+# In manual mode run the identical guest-script from the logged-in session.
+# No console commands (including post-incident history) may be sent in this mode.
+manual=${YUDI_GPU_DIAG_MANUAL:-0}
+case "$manual" in 0|1) ;; *) exit 2 ;; esac
 armed=0
 trap 'if [ "$armed" -eq 0 ] && [ -f "$out/ready" ]; then sh "$collector" stop "$id"; fi' EXIT
 nohup sh "$collector" collect "$id" "$session" "$((seconds + 50))" > "$launcher/host.log" 2>&1 < /dev/null &
@@ -44,7 +49,11 @@ nohup sh "$relay" follow "$id" "$((seconds + 30))" "$collector" > "$launcher/gue
 guest_relay=$!
 guest_public=${YUDI_GPU_DIAG_GUEST_DIR:-}
 guest_base=${YUDI_GPU_DIAG_GUEST_BASE:-}
-if [ -z "$guest_public$guest_base" ]; then
+if [ "$manual" = 1 ]; then
+    sh "$relay" guest-script "$id" "$seconds" > "$launcher/guest.sh"
+    toybox sha256sum "$launcher/guest.sh"
+    printf 'GPU_DIAGNOSTICS_WAIT_GUEST %s %s\n' "$id" "$seconds"
+elif [ -z "$guest_public$guest_base" ]; then
     form=compact-command
     if [ "${YUDI_GPU_DIAG_REC:-0}" = 1 ]; then form=guest-command; fi
     sh "$relay" "$form" "$id" "$seconds" > "$launcher/guest.command"
@@ -66,7 +75,9 @@ else
         printf 'printf "%%s  %%s\\n" "$h" "$p" | /usr/bin/shasum -c && /bin/sh "$p" "%s" "%s" </dev/null >/dev/null 2>/dev/console &\n' "$id" "$seconds"
     } > "$launcher/guest.command"
 fi
-sh "$history" console-send "$id" < "$launcher/guest.command"
+if [ "$manual" = 0 ]; then
+    sh "$history" console-send "$id" < "$launcher/guest.command"
+fi
 
 # Fresh guest processes can take more than ten seconds to publish their first events.
 for n in $(seq 1 180); do
@@ -74,7 +85,9 @@ for n in $(seq 1 180); do
     if grep -q ' end log_stream_exit=' "$out/guest-events.log" 2>/dev/null; then break; fi
     if grep -q ' anchor guest_epoch_s=' "$out/guest-events.log" 2>/dev/null &&
        grep -q ' stream_ready source=' "$out/guest-events.log" 2>/dev/null; then
-        nohup sh "$history" await "$id" "$((seconds + 50))" > "$launcher/guest-history.log" 2>&1 < /dev/null &
+        if [ "$manual" = 0 ]; then
+            nohup sh "$history" await "$id" "$((seconds + 50))" > "$launcher/guest-history.log" 2>&1 < /dev/null &
+        fi
         armed=1
         printf 'GPU_DIAGNOSTICS_READY %s\n' "$out"
         exit 0

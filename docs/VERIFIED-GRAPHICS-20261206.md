@@ -2,7 +2,7 @@
 
 本页记录 12 月 6 日实机使用的版本。需要核对当时的源码和清单时，请打开[对应提交的源码快照](https://github.com/OneFeiFan/yudi-macos-xnu/tree/eb57025)。
 
-本次测试在 yudi 上运行了 Safari WebGL、多窗口缩放与最小化、两段 4K HEVC Main10 视频，以及锁屏、唤醒和解锁。记录的 3,004 个呈现帧全部走共享单拷贝。KGSL 故障数为 0，视频池出现 47 次页组分配拒绝，解锁阶段记录到 1 次合成栅栏超时。各文件的 SHA-256 与实机加载的二进制身份见[组件清单](../manifests/verified-graphics-20261206.json)。
+本次测试在 yudi 上运行了 Safari WebGL、多窗口缩放与最小化、两段 4K HEVC Main10 视频，以及锁屏、唤醒和解锁。记录的 3,004 个呈现帧全部走共享单拷贝。KGSL 故障数为 0，视频池出现 47 次页组分配拒绝，解锁阶段记录到 1 次合成栅栏超时。各文件的 SHA-256 与实机加载的二进制身份见[组件清单](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/manifests/verified-graphics-20261206.json)。
 
 | 组件 | 源码位置 | 核对依据 |
 | --- | --- | --- |
@@ -10,9 +10,9 @@
 | Anland 显示桥与共享帧 provider | [display-bridge](../source/graphics/display-bridge) 和 [scanout-provider](../source/graphics/scanout-provider) | 对照实装文件、原构建目录和头文件 |
 | 访客显示驱动与宿主 writer | [XnuDisplay](../source/xnulinux/kexts/XnuDisplay) 和 [xnu-ko](../source/xnulinux/xnu-ko) | 核对实际打包的显示对象、writer 模块及共享协议源码 |
 | 访客内核 FKI 接口 | [linux64.h](../source/xnulinux/xnu-patches/include/linux64.h) | 对照本轮沿用的访客内核构建记录 |
-| Metal 插件与 IOSurface | [metal2vulkan](../source/graphics/metal2vulkan) | 核对插件源码、头文件、签封前后的构建与加载记录 |
-| Turnip | [turnip](../source/graphics/turnip) | 对照实装驱动的编译依赖和链接对象记录 |
-| Rust 显示桥和 Metal2Vulkan 依赖 | [xnu-m2v-bridge](../source/xnulinux/gpu/xnu-cpu-metal/src/xnu-m2v-bridge) 和 [修改后的依赖源码](../source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local) | 在保留的工具链上重建，整个 33,977,376 字节的库与实机文件 SHA-256 相同 |
+| Metal 插件与 IOSurface | [metal2vulkan](https://github.com/OneFeiFan/yudi-macos-xnu/tree/9bff44ab599ad94904f116ed48c3e9163eabacee/source/graphics/metal2vulkan) | 核对插件源码、头文件、签封前后的构建与加载记录 |
+| Turnip | [turnip](https://github.com/OneFeiFan/yudi-macos-xnu/tree/9bff44ab599ad94904f116ed48c3e9163eabacee/source/graphics/turnip) | 对照实装驱动的编译依赖和链接对象记录 |
+| Rust 显示桥和 Metal2Vulkan 依赖 | [xnu-m2v-bridge](https://github.com/OneFeiFan/yudi-macos-xnu/tree/9bff44ab599ad94904f116ed48c3e9163eabacee/source/xnulinux/gpu/xnu-cpu-metal/src/xnu-m2v-bridge) 和 [修改后的依赖源码](https://github.com/OneFeiFan/yudi-macos-xnu/tree/9bff44ab599ad94904f116ed48c3e9163eabacee/source/xnulinux/gpu/xnu-cpu-metal/src/m2v-vendor-local) | 在保留的工具链上重建，整个 33,977,376 字节的库与实机文件 SHA-256 相同 |
 | 首故障诊断 | [diagnostics](../source/yudi-integration/diagnostics) | 发布实装采集脚本及其启动依赖。本轮正常完成，故障处理分支未触发 |
 
 ## Rust 依赖与构建

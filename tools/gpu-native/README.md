@@ -1,6 +1,6 @@
 # 在 macOS 里直接运行显卡驱动
 
-**实机已识别 Adreno 730 并提交绘图，桌面组合验收尚未完成。** 目标是让 [TurnipMetal](https://github.com/yzddmr6/TurnipMetal) 在 macOS 进程内直接生成显卡命令，Linux 的 KGSL 只负责映射内存、提交任务、供电和故障恢复。
+**Adreno 730 原生桌面已完成[组合验收](../../docs/REC-TRACKPAD.md#组合验收)。** 目标是让 [TurnipMetal](https://github.com/yzddmr6/TurnipMetal) 在 macOS 进程内直接生成显卡命令，Linux 的 KGSL 只负责映射内存、提交任务、供电和故障恢复。
 
 | | 历史 B13 | 这条路线 |
 | --- | --- | --- |

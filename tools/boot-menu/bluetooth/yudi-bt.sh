@@ -19,7 +19,8 @@ die() { echo "失败：$*" >&2; exit 1; }
 guard() {
     [ "$(id -u)" = 0 ] || die "需要 root"
     [ "$(getprop ro.product.device)" = yudi ] || die "只支持 yudi"
-    [ "$(getprop init.svc.recovery)" = running ] || die "请在橙狐里运行"
+    # Android has no such service. "stopped": macOS runs without the menu.
+    case "$(getprop init.svc.recovery)" in running|stopped) ;; *) die "请在橙狐里运行" ;; esac
     [ "$(getprop twrp.user.0.decrypt)" = 1 ] || die "请先解锁"
     [ -s "$run/bluetoothd" ] && [ -s "$here/yudi-bt" ] || die "目录不完整，请重新推送"
     # A copy that passed through Windows has lost its execute bits.
@@ -107,7 +108,7 @@ JustWorksRepairing = confirm
 AutoEnable = true
 CONF
     # shellcheck disable=SC2086
-    service radio "$tmp/yudi-bt" up --firmware "${YUDI_BT_FIRMWARE:-$tmp/firmware}" --state "$state" ${YUDI_BT_ARGS:-}
+    service radio "$tmp/yudi-bt" up --firmware "${YUDI_BT_FIRMWARE:-$tmp/firmware}" --state "$state" --pen-reconnect "$here/yudi-bt.sh" ${YUDI_BT_ARGS:-}
     wait_for 40 started
     if ! ready; then cat "$tmp/radio.log" >&2; stop; die "蓝牙芯片没有启动"; fi
     ln="$run/ld-linux-aarch64.so.1"
@@ -136,7 +137,7 @@ status() {
     ld bluetoothctl devices Connected
 }
 # Only a previously paired, trusted pen. No pairing agent, trust changes
-# or retries in the background. The user can wake the pen during discovery.
+# or looping scans. A magnetic edge can trigger one attempt. The user can wake the pen during discovery.
 pen_info() {
     info=$(ld bluetoothctl info "$pen" 2>/dev/null) || return 1
     echo "$info" | grep -Eq '^[[:space:]]*Name: (Xiaomi )?Focus Pen( Pro)?$' &&

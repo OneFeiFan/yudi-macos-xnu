@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import runpy
 import shutil
+import socket
 import subprocess as sp
 import tempfile
 import unittest
@@ -22,6 +23,44 @@ CHANNEL = ('scan-abi.h', 'scan-slot.h', 'scan-host.h')
 
 
 class Build(unittest.TestCase):
+    def test_solo_connect_guard(self):
+        # Exercise the generated entry up to the wlan0 check, with no live radio.
+        (ROOT/'out').mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT/'out') as tmp, socket.socket(socket.AF_UNIX) as sock:
+            d = Path(tmp)
+            script = (BUILD['STAGE']['rec'](d/'native')/'link.sh').read_text()
+            guard, marker, _ = script.partition('test -d /sys/class/net/wlan0')
+            self.assertTrue(marker)
+            guard = (guard.replace('/tmp/yudi-wifi/run', '"$DIR"')
+                     .replace('/tmp/yudi-recovery-live/display.sock', '"$DIR/display.sock"')
+                     .replace('/sys/module/xnu/parameters/rec_wifi_native', '"$DIR/native-flag"'))
+            getprop = """getprop() {
+                case "$1" in
+                    ro.product.device) echo "$MODEL";;
+                    init.svc.recovery) echo "$SERVICE";;
+                    twrp.user.0.decrypt) echo "$UNLOCKED";;
+                    *) return 1;;
+                esac
+            }
+            """
+
+            def allowed(action='connect', service='stopped', unlocked='1', flag='Y', model='yudi'):
+                (d/'native-flag').write_text(flag)
+                env = dict(os.environ, DIR=str(d), MODEL=model, SERVICE=service, UNLOCKED=unlocked)
+                result = sp.run(['sh', '-c', getprop + guard, 'link.sh', action], env=env, capture_output=True)
+                self.assertIn(result.returncode, (0, 1), result.stderr)
+                return result.returncode == 0
+
+            self.assertTrue(allowed('ready', 'running'))
+            self.assertFalse(allowed())
+            sock.bind(str(d/'display.sock'))
+            self.assertTrue(allowed())
+            self.assertFalse(allowed('ready'))
+            self.assertFalse(allowed(service=''))
+            self.assertFalse(allowed(unlocked='0'))
+            self.assertFalse(allowed(flag='N'))
+            self.assertFalse(allowed(model='other'))
+
     def test_module_gets_the_whole_channel(self):
         (ROOT/'out').mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=ROOT/'out') as d:

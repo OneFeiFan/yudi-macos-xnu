@@ -3,9 +3,9 @@
     "source/graphics/display-bridge/bridge-keyboard.h": "8cb5f32ccee5b75d24eddabe23a3d7eb1f7f9bbf2ef7cb167518d716e43bca70",
     "source/graphics/display-bridge/bridge-pen.h": "f05562fc5037dad929ea183b9dfa5c1010d53084aebb00f6af56ee43d6c9dd98",
     "source/graphics/display-bridge/mac-anland-fixed-shared.c": "fc9425c394be272cd31e45d3389baf9ac85bd2781787e44b0cd4530506218073",
-    "source/xnulinux/kexts/XnuInput/XnuInput.cpp": "72594e5463eb53bd661badc7917c1cdcac02a17830454684d3256ecbd145ce83",
+    "source/xnulinux/kexts/XnuInput/XnuInput.cpp": "daf6aac5aac799f5dac05090d5661a07a4ed5311a67f261e544394fdcd8a2fb7",
     "source/xnulinux/kexts/XnuInput/YudiKeyboardHID.h": "f2166f7b18c00be7dbb8e85d005303b18bf31830ac998d28c9cb6ed3ea27c40d",
-    "source/xnulinux/kexts/XnuInput/YudiPenEvent.h": "bd322b6c2f48df515251b1419b543bfa611003afd044741d35a4cc6e84fe0825",
+    "source/xnulinux/kexts/XnuInput/YudiPenEvent.h": "19965ec646dc9b2d787fd7cc1db3ec9750e6f074021db240bf40ab6e9af48f14",
     "source/xnulinux/kexts/XnuInput/YudiPenHID.h": "64017426bbbb7a824d57b0437703ed42b371f86e027faf54f8588624db94796d",
     "source/xnulinux/kexts/XnuInput/YudiPenWire.h": "d24daf293389002075740cc666771acca88ada650f1633f3542ddd1adaa87ac4"
   }
