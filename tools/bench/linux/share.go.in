@@ -1,0 +1,19 @@
+package main
+
+import ("fmt"; "net"; "os"; "strconv")
+
+func init() {
+	if len(os.Args) == 4 && os.Args[1] == "bench-share" {
+		uid, _ := strconv.Atoi(os.Args[3])
+		h := &host{tools: "/tmp"}
+		_, err := h.share(os.Args[2], "/tmp/share-run", uid, 1<<20)
+		if err != nil { fmt.Println("BENCH-REC share", err); os.Exit(1) }
+		l, err := net.Listen("tcp", ":2049")
+		if err != nil { fmt.Println("BENCH-REC share", err); os.Exit(1) }
+		fmt.Println("BENCH-REC share ready")
+		for { c, err := l.Accept(); if err != nil { continue }
+			go func() { d, err := net.Dial("unix", "/tmp/share-run/nfs"); if err != nil { fmt.Println("BENCH-REC share", err); c.Close(); return }
+				go func() { buf := make([]byte, 1<<18); for { n, e := c.Read(buf); if n > 0 { d.Write(buf[:n]) }; if e != nil { d.Close(); return } } }()
+				buf := make([]byte, 1<<18); for { n, e := d.Read(buf); if n > 0 { c.Write(buf[:n]) }; if e != nil { c.Close(); return } } }() }
+	}
+}

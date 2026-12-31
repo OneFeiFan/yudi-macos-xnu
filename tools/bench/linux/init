@@ -1,0 +1,10 @@
+#!/bin/busybox sh
+/bin/busybox --install -s /bin
+mount -t proc p /proc; mount -t sysfs s /sys; mount -t devtmpfs d /dev; mkdir -p /mnt /lib/firmware /ram /r /dev/pts; mount -t devpts devpts /dev/pts
+mount -t 9p -o trans=virtio,version=9p2000.L,msize=512000 share /mnt || echo NO9P
+mount -t tmpfs t /ram; mkdir /ram/u /ram/w
+mount -t overlay -o lowerdir=/mnt/root,upperdir=/ram/u,workdir=/ram/w o /r || echo NOOVERLAY
+mount --bind /mnt /r/bench; mount --rbind /proc /r/proc; mount --rbind /sys /r/sys; mount --rbind /dev /r/dev
+echo 7 > /proc/sys/kernel/printk
+. /mnt/linux/lib.sh; . /mnt/env.sh; . "/mnt/linux/$BENCH_SCENARIO.sh"
+echo "BENCH_END"; poweroff -f

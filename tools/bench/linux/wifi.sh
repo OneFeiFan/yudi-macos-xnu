@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+blank 16777216
+chroot /r /bin/sh /bench/linux/rec-world.sh
+load_macos rec_wifi=1 rec_wifi_native=1
+while [ ! -d /sys/module/xnu ] || [ ! -e /sys/class/net/xnu0 ]; do sleep 0.2; done
+chroot /r /bin/sh /bench/linux/rec-up.sh
+until_seen 60 "BENCH: hello"
+(until_seen 1200 "BENCH: KICK"; chroot /r nsenter -n -t "$(cat /r/tmp/ap/ns)" /usr/sbin/hostapd_cli -p /tmp/ap/ctl -i wlan1 deauthenticate ff:ff:ff:ff:ff:ff > /dev/null) &
+until_seen 1200 "BENCH: DONE"
+grep -aE "yudi: |CONNECTED" /r/tmp/wpa.debug | tail -12 | sed "s/^/BENCH-HOST wpa /"
+grep -v IP6 /r/tmp/dump.log | tail -12 | sed "s/^/BENCH-HOST /"
