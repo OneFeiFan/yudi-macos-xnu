@@ -711,6 +711,7 @@
       "tools/boot-menu/memory/exclusive/budget.sh.in",
       "tools/boot-menu/memory/exclusive/build-check.sh",
       "tools/boot-menu/memory/exclusive/check.c",
+      "tools/boot-menu/memory/exclusive/choice.py",
       "tools/boot-menu/memory/exclusive/claim.h",
       "tools/boot-menu/memory/exclusive/compact.h",
       "tools/boot-menu/memory/exclusive/pair.py",

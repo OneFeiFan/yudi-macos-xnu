@@ -127,7 +127,10 @@ def main():
     ap=argparse.ArgumentParser(description=__doc__)
     for key in ['kernel','modules','base_boot','base_slot','output']:
         ap.add_argument(key,type=Path)
+    ap.add_argument('--selector', type=Path, help='built-in chooser recovery image')
     args=ap.parse_args()
+    check(bool(args.selector) == (args.kernel/'fox-ramdisk').exists(),
+          'pair a selector kernel with its own recovery image')
     dest=args.output.absolute()
     check(not dest.exists() and not dest.is_symlink(),'new output required')
     size=CHECK['verify'](args.kernel)
@@ -171,6 +174,9 @@ def main():
         meta=json.loads((kit/'REC-INPUT.json').read_bytes())
         meta.update(payload=digest(kit/'NATIVE-INPUT.json'),exclusive_mib=size,boot=sha(boot),
                     pair_script=digest(HERE/'pair.py'))
+        if args.selector:
+            profile=runpy.run_path(str(HERE/'choice.py'))
+            meta.update(profile['bind_release'](args.selector,args.kernel,kit))
         write_json(kit/'REC-INPUT.json',meta)
         manifest=kit/'sha256.installed'
         files=sorted(str(f.relative_to(kit)) for f in kit.rglob('*')

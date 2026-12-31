@@ -2,6 +2,8 @@
 
 目标是 2026 年 12 月 28 日原恢复分区的 `recovery.img`。本入口只产出恢复镜像，保留菜单、触控、扫描和用户确认的文件助手。它不选择运行包，不安装镜像，不依赖 macOS 工作盘，也没有连接设备的步骤。原生桌面的临时菜单挂载属于随后独立的部署步骤。
 
+带系统选择页的橙狐在本轮生成的原版镜像上应用设备仓 `macos/choice/repack.py`，并按[独占构建说明](../../boot-menu/memory/exclusive/README.md#带系统选择页的橙狐)生成配套内核和运行包。原版镜像中的显示辅助程序固定从主仓 `0938318c` 的源码编译，桌面使用所选运行包内的新版程序。
+
 ## 源码与工具
 
 - 使用 Linux x86_64、非 root 用户、Git、GNU tar、OverlayFS、可用的非特权用户及挂载命名空间。构建目录放在 Linux 原生文件系统，保留 24 GiB 以上空间。工具包括 AArch64 GCC 11.4.0、对应的交叉 libc 开发包与 binutils、libdrm 头文件、OpenSSL、dpkg-deb、Clang / LLD / llvm-nm 21.1.8、GNU patch 和 Python 3.11。使用原 OrangeFox 16 分支的 Android 编译环境及自带 Ninja 和 Clang。

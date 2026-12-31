@@ -91,8 +91,20 @@ def prepare(base, device, dst):
             theme = 'common' if 'languages' in name else 'portrait_hdpi'
             check(fox / 'gui/theme' / theme / name[6:], files[name])
     with tempfile.TemporaryDirectory(dir=dst) as tmp:
-        runpy.run_path(str(HERE / "input-resume/rebind.py"))["build"](Path(tmp) / "bin")
-        panel = Path(tmp) / "bin/yudi-native-display"
+        # The standalone ramdisk pins its own display helper. Desktop input
+        # changes must only enter through the selected release on /data.
+        root = Path(tmp)
+        revision = '0938318c91701f90937d6904e3a2c8bd108d7ebd'
+        paths = ['tools/boot-native', 'vendor/anland/common', 'tools/boot-menu/input-day',
+                 'tools/boot-menu/input-resume', 'tools/boot-menu/keyboard-day']
+        with sp.Popen(['git', '-C', HERE.parents[1], 'archive', revision, '--',
+                       *paths], stdout=sp.PIPE) as ar:
+            sp.run(['tar', '-xf', '-', '--no-same-owner'], stdin=ar.stdout, cwd=root, check=True)
+        if ar.returncode:
+            raise ValueError('incomplete display helper sources')
+        build = root / 'tools/boot-menu/input-resume/rebind.py'
+        runpy.run_path(str(build))["build"](root / "out/bin")
+        panel = root / "out/bin/yudi-native-display"
         name = 'system/bin/yudi-native-display'
         check(panel, files[name])
         sp.run(['install', '-Dm755', panel, overlay / name], check=True)

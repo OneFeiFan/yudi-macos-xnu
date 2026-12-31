@@ -10,7 +10,7 @@
 |---|---|---|
 | `main`（默认） | `yudi-macos-xnu` · `codex/gpu-b13-source` | 访客、驱动、宿主接口、运行包、集成配方及组件清单。沿用历史分支名，现行图形入口见下文。 |
 | `kernel` | `yudi-gki/kernel-rec` · `codex/yudi-fki-rec` | FKI 源码、FIT 回执、ACK 导出和可选修复。独占内存的构建入口为 `patches/rec-exclusive/build.sh`。`patches/fixes/` 只供选择，默认构建读取 `source/`。 |
-| `fox` | `yudi-orangefox/device-yudi-native` · `codex/yudi-macos` | 设备树、原镜像补丁、ramdisk、子模块及版本记录。原菜单用于镜像重建与恢复。 |
+| `fox` | `yudi-orangefox/device-yudi-native` · `codex/yudi-macos` | 设备树、原镜像补丁、ramdisk、子模块及版本记录。用 `macos/choice/repack.py` 从原版镜像生成选择页版。原菜单保留用于重建与回退。 |
 
 **Android 单独开发。** 内核使用 `pad6max`，橙狐使用设备仓的 `main`。沿用各自项目的检查、证据与同步范围。主仓同名的 `main` 保持原用途。不要在现有工作区切到另一项目、暂存对方修改、清理对方文件或套用本项目验收。共享修复确有复用价值时，在原记录标明来源提交、适用条件和目标分支。需要时再按目标项目独立移植和验证。不能根据一边退役或通过测试推断另一边也可删除或免测。
 
@@ -28,7 +28,7 @@ python3 -IB tools/verify.py status --repo all
 
 ## 当前启动链
 
-[三仓配套](KERNEL.md)固定内核、恢复镜像和主仓版本。OrangeFox 启动环境加载[原生运行包](../tools/gpu-native/launch/README.md)，临时菜单接管启动、出帧检查和正常停机。图形使用 YudiGpu 与 TurnipMetal，显示桥仍使用 Anland 的生产端和共用协议。旧 Android 守护进程、旧跑分与主仓重复菜单已退役。恢复镜像原菜单的校验与构建输入仍须保留。
+[原正式配套](KERNEL.md)固定内核、恢复镜像和主仓版本。当前开发版的配对见下方[开发基线](#26b123-开发基线)。OrangeFox 启动环境加载[原生运行包](../tools/gpu-native/launch/README.md)，当前 A 槽从橙狐内置选择页启动，运行包负责出帧检查和正常停机。图形使用 YudiGpu 与 TurnipMetal，显示桥仍使用 Anland 的生产端和共用协议。旧 Android 守护进程、旧跑分与主仓重复菜单已退役。恢复镜像原菜单的校验与构建输入仍须保留。
 
 ## 26B123 开发基线
 
@@ -36,9 +36,10 @@ python3 -IB tools/verify.py status --repo all
 
 - **日常开发。** [默认打包入口](../tools/gpu-native/launch/README.md#离线复现)按[19 项组件](../manifests/native-components.json)和 55 项共享文件核对。键盘盖控制程序和脚本均由宿主构建提供。开发版 XNU `86427bc2` 和原 KC `f563d9f2` 已全量编入 0032 至 0034。七驱动、NFS 布局和原厂代码度量检查通过。虚拟机通过[内存压缩读回](UPSTREAM-PORTS.md#0034-内存压缩)，[橙狐退出及恢复](../tools/gpu-native/launch/README.md#启动后退出橙狐)通过进程隔离测试。KC `f563d9f2` 已在平板完成[桌面压缩与解压实测](UPSTREAM-PORTS.md#0034-内存压缩)。保留该 XNU，先更新 XnuInput 得到 KC `e735ebac`，本轮再更新 XnuDisplay 得到 KC `a7765cd0`，与显示程序 `805cb6d1` 一同装入原生指针包。
 - **此前实机记录。** XNU `6c412497` 和 KC `e4d23c45` 的 19 项原生组件和 55 项共享文件均已通过离线装配检查。同一工作盘上的 `kit-598d400d049dfebb` 已恢复[无线启动](REC-WIFI-NATIVE.md#当前证据)，实机可从 macOS 菜单扫描、连接开放热点并经 `en2` 访问外网。一次请求超时后同一连接恢复访问。该版本在 3 Mbps 下持续报蓝牙组帧错误。`kit-b472c9ff863c6538` 用 KC `e4d23c45` 进入 Finder，关机首轮跳过 Preboot，最终卸载全部 APFS 卷，正常返回橙狐。[蓝牙](REC-BLUETOOTH.md#芯片休眠)两轮扫描通过，焦点笔未连上。[键盘盖](REC-KEYBOARD-COVER.md)输入节点可用，触点仍报错。[退役记录](UPSTREAM-PORTS.md#2026-12-31-访客-kc-签名校验)保留旧信任补丁的出处。信任缓存由原厂输入与两项驱动生成，共 18,482 条。
-- **当前平板内存配套。** 16 GiB 实机 A 槽使用[橙狐独占内存](../tools/boot-menu/memory/exclusive/README.md#独占构建的变更)的 boot_a `2ec1b2c8` 和 `kit-402d47011376315b`。当前包已进入桌面，`kit-a3f62a887e151f05` 保留作上版回退。更早的 `kit-08190b08148d39ef` 和 `kit-18d3a56ebf89883c` 此前均已进入桌面并正常关机。[橙狐退出实测](../tools/gpu-native/launch/README.md#启动后退出橙狐)宿主可用内存从 1,440,628 KiB 增至 1,704,476 KiB，净增 257.66 MiB。ADB 已重连。临时开关已撤销，本轮 macOS 仍运行，正常关机会重启平板。旧固定预留和宿主 GPU 借页已移除。登录后 macOS 实测 12,608 MiB 连续池。1 GiB 是宿主加载阶段空闲下限，宿主总量约 2.85 GiB。若需回退宿主，使用此前同容量的 boot_a `88285cbd` 与 `kit-f8d9385e96e5664a`。恢复环境重启后仍须启用所选包的临时菜单。普通 Android 仅做过离线启动分支验证。
+- **当前平板内存配套。** 16 GiB 实机 A 槽使用[内置选择页](../tools/boot-menu/memory/exclusive/README.md#带系统选择页的橙狐)，`recovery_a 55739d3c`、`boot_a 6d102e83`、`kit-251d6ab3363b6f83`。2026-12-31 实测选择 macOS 后 XNU 领取整块 12,608 MiB，橙狐在确认画面后[自动退出](../tools/gpu-native/launch/README.md#启动后退出橙狐)，ADB 自动重连。桌面会话随后显示锁屏，解锁后已看到桌面。旧固定预留和宿主 GPU 借页已移除。宿主总量约 2.85 GiB，加载时空闲下限 1 GiB。新内核的普通 Android 启动仅做过离线验证。
+- **上版回退。** 原版 `recovery_a 47e83909`、`boot_a 2ec1b2c8`、`kit-402d47011376315b` 整套保留。该配对已进入桌面并正常关机，原版恢复环境使用临时菜单。两套配对共用同一份工作盘。
 - **当前平板输入与无线。** [Wi-Fi](REC-WIFI-NATIVE.md) 在橙狐退出后从 macOS 连接开放热点，`en2` 的 HTTPS 请求成功。[焦点笔](REC-STYLUS.md) 已自动回连并在 Safari 画圈。[键盘盖](REC-KEYBOARD-COVER.md) 启动收到 `0x23`，实测 Esc 和触控板移动。实机确认[原生指针](REC-TRACKPAD.md)在滑动和停下后都可见，[组合验收](REC-TRACKPAD.md#组合验收)已完成。[蓝牙面板](REC-BLUETOOTH.md#焦点笔回连)的状态仍未同步。
-- **启动。** 新盘按[单用户初装](../tools/gpu-native/launch/README.md#从-66-层盘首次启动)使用 `--install-mode`。已有正常安装回执的工作盘使用与宿主内核匹配的桌面包。橙狐重启后核对工作盘、所选运行包和访客状态，再启用临时菜单。
+- **启动。** 新盘按[单用户初装](../tools/gpu-native/launch/README.md#从-66-层盘首次启动)使用 `--install-mode`。已有正常安装回执的工作盘使用与宿主内核匹配的桌面包。当前镜像在橙狐解锁后显示“选择系统”，点 macOS 即可，无需启动前手动挂载或创建 `solo` 文件。
 - **接续。** 同版本同条件沿用现有结果。只检查本次变更影响的部分，渲染改动沿用专项验收。[原正式配套](../manifests/native-rec.json)及[对应摘要](../manifests/native-paired.json)仅供配套核对。接手和同步预览不触发重制盘、重装或切包。
 
 **历史回放。** 旧组合菜单与切换生成器已经退出。音频、首次取件、[FIT1 启动回执](REC-FIT-START.md#离线回放)及历史双热点配对仍可独立核对。原镜像重建见[橙狐配方](../tools/reproduce/fox/README.md)。`status` 只列仍待复核的调用，登记问题不会豁免删除检查。

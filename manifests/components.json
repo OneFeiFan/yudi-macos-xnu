@@ -25,6 +25,7 @@
       "label": "FKI 内核、独占内存与宿主模块接口",
       "required": [
         "tools/boot-menu/memory/exclusive/budget.sh.in",
+        "tools/boot-menu/memory/exclusive/choice.py",
         "tools/boot-menu/memory/exclusive/claim.h",
         "tools/boot-menu/memory/exclusive/compact.h",
         "tools/boot-menu/memory/exclusive/pair.py",
@@ -41,9 +42,10 @@
     },
     "recovery": {
       "state": "active",
-      "label": "OrangeFox 镜像构建和原菜单配套",
+      "label": "OrangeFox 基础镜像与启动配套",
       "required": [
         "tools/boot-menu/build-recovery.sh",
+        "tools/boot-menu/check-ramdisk.py",
         "tools/boot-menu/recovery-kit.py",
         "tools/reproduce/fox/build.sh",
         "tools/reproduce/fox/recipe.sha256",
@@ -60,7 +62,6 @@
         "tools/boot-menu/fox16.refs",
         "tools/boot-menu/prepare.py",
         "tools/boot-menu/fox-inputs.py",
-        "tools/boot-menu/check-ramdisk.py",
         "tools/boot-menu/rec-radio.py",
         "tools/boot-menu/rec-wlan.py",
         "tools/boot-menu/device-tree/yudi-device-all.patch",
@@ -294,7 +295,7 @@
     },
     "desktop": {
       "state": "active",
-      "label": "REC 临时菜单、启动、显示与正常停机",
+      "label": "REC 选择页、临时菜单、显示与正常停机",
       "needs": [
         "recovery",
         "payload",
@@ -591,6 +592,10 @@
             "source/Makefile",
             "source/Kconfig",
             "tools/prepare-build.sh",
+            "patches/rec-exclusive/build.sh",
+            "patches/rec-exclusive/project.py",
+            "patches/rec-exclusive/fox.py",
+            "patches/rec-exclusive/fki_fox.h.in",
             "patches/rec-fit/fit.json",
             "patches/rec-fit/kernel.sha256"
           ],
@@ -690,7 +695,7 @@
         },
         "fox-stock": {
           "state": "dependency",
-          "label": "原菜单与 ramdisk，仅供恢复镜像重建和恢复",
+          "label": "原菜单与 ramdisk，供基础镜像重建、选择页生成与回退",
           "required": [
             "macos/ramdisk.sha256",
             "macos/patches/0008-standalone-recovery.patch",
@@ -712,7 +717,7 @@
           "affects": [
             "recovery"
           ],
-          "until": "原镜像构建、回退与摘要核对均已解除依赖后复核。当前桌面入口由主仓提供。"
+          "until": "原镜像构建、选择页生成、回退与摘要核对均已解除依赖后复核。"
         },
         "fox-pair": {
           "state": "active",
@@ -728,6 +733,25 @@
           ],
           "affects": [
             "pair"
+          ]
+        },
+        "fox-choice": {
+          "state": "active",
+          "label": "解锁后系统选择页与原生启动交接",
+          "required": [
+            "macos/choice/repack.py",
+            "macos/choice/test_repack.py"
+          ],
+          "watch": [
+            "macos/choice/*"
+          ],
+          "needs": [
+            "fox-stock"
+          ],
+          "affects": [
+            "recovery",
+            "fki",
+            "desktop"
           ]
         }
       },
