@@ -111,15 +111,18 @@ def runtime(slot, lock, stock, active):
          (root/'REC-INPUT.sha256').read_bytes() == active, 'wrong REC overlay')
     for script in ('menu.sh', 'activate.sh', 'yudi-recovery.sh', 'yudi-stop.sh', 'yudi-frames.sh'):
         check_file(root/'rec'/script, digest((HERE/script).read_bytes()))
-    files = json.loads((ROOT/'manifests/native-components.json').read_bytes())['files']
+    paired = json.loads((ROOT/'manifests/native-paired.json').read_bytes())
+    files = paired['files']
     info = json.loads((root/'NATIVE-INPUT.json').read_bytes())
     rec = json.loads((root/'REC-INPUT.json').read_bytes())
     need(info['components'] == files and info['graphics'] == 'YudiGpu' and
          rec['graphics'] == 'native' and rec['kc_sha256'] == files['firmware/kc.bin']
          and rec['rec'] == digest(active), 'runtime component pairing')
-    check_file(HERE/'package.py', rec['source'])
+    need(rec['source'] == paired['packager_sha256'], 'unexpected paired packager')
     check_file(root/'NATIVE-INPUT.json', rec['payload'])
-    check_file(root/'firmware/trustcache.bin', rec['trustcache'])
+    cache_pin = paired['trustcache_sha256']
+    need(rec['trustcache'] == cache_pin, 'unexpected trust cache for locked driver')
+    check_file(root/'firmware/trustcache.bin', cache_pin)
     check_file(root/'guest/TurnipMetal.json', rec['driver'])
     for path, checksum in files.items():
         check_file(root/path, checksum)

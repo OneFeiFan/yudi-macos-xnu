@@ -1,0 +1,285 @@
+--- a/skywalk-family.h
++++ b/skywalk-family.h
+@@ -36,6 +36,7 @@
+                                 IOSkywalkPacket *const *, unsigned, void *);
+     static IOSkywalkTxSubmissionQueue *withPool(IOSkywalkPacketBufferPool *, unsigned, unsigned,
+                                                 OSObject *, Action, void *, unsigned);
++    IOReturn requestDequeue(void *, unsigned);
+ };
+ class IOSkywalkTxCompletionQueue : public IOSkywalkPacketQueue {
+ public:
+--- a/skywalk-port.inc
++++ b/skywalk-port.inc
+@@ -86,15 +86,20 @@
+     unsigned n = 0;
+     while (s->completeTx() && n < count) {
+         auto *p = packets[n];
+-        if (!p || p->getPacketBufferPool() != s->txPool || p->getPacketBufferCount() != 1) break;
++        if (!p || p->getPacketBufferPool() != s->txPool) break;
+         unsigned offset = p->getDataOffset(), length = p->getDataLength(), capacity = p->getBufferSize();
+         auto *base = p->getDataVirtualAddress();
+-        if (!base || length < 14 || length > YW_FRAME_BYTES ||
+-            capacity < length || offset > capacity-length) break;
++        // A packet that cannot be sent is completed without sending. Left in
++        // the queue it is offered again for ever and holds up all behind it.
++        IOReturn sent = kIOReturnBadArgument;
++        if (base && p->getPacketBufferCount() == 1 && length >= 14 && length <= YW_FRAME_BYTES &&
++            capacity >= length && offset <= capacity-length) {
+         __builtin_memcpy(s->session->netFrame, base+offset, length);
+         yw_transfer tx{yw_io::transmit,nullptr,s,s->session->identity.generation,s->attachment,
+                        s->session->netFrame,length,s->netToken};
+-        if (s->doTransfer(tx)) break;
++        sent = s->doTransfer(tx);
++        }
++        if (sent && sent != kIOReturnBadArgument) break;
+         // Consumed even if the completion FIFO is busy. Retry only that
+         // completion, never retransmit or free a stack-owned TX packet.
+         s->pendingTx = p;
+--- a/skywalk-workloop.inc
++++ b/skywalk-workloop.inc
+@@ -52,6 +52,37 @@
+     s->serviceData();
+ }
+
++// The family leaves the queues to the driver: IO80211SkywalkInterface's own
++// enableDatapath() is empty. Closed, a submission queue answers each doorbell
++// with not-ready and en2 sends nothing at all. submitPackets() takes packets
++// only on this path, so that is when they are open.
++void YudiStationProbe::openQueues(bool open)
++{
++    IOSkywalkPacketQueue *queues[] = {rxComplete, txComplete, submit};
++    for (auto *queue : queues) if (queue) {
++        if (open) queue->enable();
++        else queue->disable();
++    }
++}
++
++// WCLNetManager leaves a network when no link quality report with received
++// beacons came for 60 s. The family makes them from LQM_STATISTICS, which this
++// station does not have. REC has just confirmed the association, and there the
++// firmware watches the beacons. Say that much: no signal strength, no rates.
++void YudiStationProbe::reportLink(UInt64 now)
++{
++    if (now < nextReport) return;
++    nextReport = now + leaseTicks * 5;
++    enum { YW_LQM_UPDATE = 0x27, YW_LQM_BYTES = 0x250 };
++    alignas(8) unsigned char report[YW_LQM_BYTES]{};
++    report[0x78] = 1;                       // beacons, valid by the next one
++    report[0x80] = 1;
++    report[0x230] = report[0x231] = 1;      // associated, complete report
++    session->notifying = true;
++    postMessage(YW_LQM_UPDATE, report, sizeof report, true);
++    session->notifying = false;
++}
++
+ void YudiStationProbe::settleChoice(IOReturn status)
+ {
+     if (path != Path::acquiring) return;
+@@ -60,6 +91,8 @@
+         missed = 0;
+         session->rxStatus = kIOReturnSuccess;
+         session->rxStep = 0;
++        nextReport = 0;
++        openQueues(true);
+     } else {
+         retirePort();
+     }
+@@ -79,6 +112,7 @@
+             IOReturn rc=pollDeparture();
+             if (rc!=kIOReturnBusy) IOLog("YudiWifi: REC leave result %x\n", (unsigned)rc);
+         }
++        resumeChoice();
+         return;
+     }
+     UInt64 now = mach_continuous_time();
+@@ -121,6 +155,7 @@
+         if (rc) return retirePort();
+         until = now + leaseTicks;
+         nextRenewal = now + leaseTicks / 4;
++        reportLink(now);
+     }
+     // xnu0 has no readable event. Run bounded batches on this station's
+     // workloop with the same active/idle intervals as the Ethernet worker.
+@@ -136,6 +171,8 @@
+     }
+     if (disabled || !netService || netToken != claim.lease || !bsdInterface())
+         return retirePort();
++    // The queue hands out nothing more until its driver asks again.
++    if (completeTx()) submit->requestDequeue(nullptr, 0);
+     if (delivered || rc == kIOReturnNotReady) missed = 0; // empty FIFO
+     else if (++missed >= 8) return retirePort();
+     if (wakeTimer->setTimeoutMS(delivered ? 1 : 10) != kIOReturnSuccess)
+@@ -160,6 +197,7 @@
+               (unsigned)observedLink, (unsigned)(mach_continuous_time() >= until));
+     }
+     path = Path::retiring;
++    openQueues(false);
+     session->bssMHz = 0;
+     __builtin_memset(&session->currentBss, 0, sizeof session->currentBss);
+     closeAttempts = 0;
+@@ -187,9 +225,27 @@
+     if (local) pollDeparture();
+ }
+
++// en2 belongs to the system for as long as this station lives. The family does
++// not take an interface back when a network is left: a second one could not be
++// registered beside it, and every later join was refused. Give xnu0 back, keep
++// the interface with its queues closed. What the old network left in them has
++// its private address, and submitPackets() completes that without sending.
++IOReturn YudiStationProbe::parkInterface()
++{
++    if (!matched || network.holder != this || !submit || !bsdInterface() ||
++        !session->accepting || session->ending || isInactive()) return kIOReturnUnsupported;
++    if (changing) return kIOReturnBusy;
++    disabled = true;
++    if (returnNet(false) == kIOReturnBusy) return kIOReturnBusy;
++    if (pumping || !completeTx()) return kIOReturnBusy;
++    disabled = linked = false;
++    return kIOReturnSuccess;
++}
++
+ void YudiStationProbe::attemptRelease()
+ {
+-    IOReturn status = removeInterface();
++    IOReturn status = parkInterface();
++    if (status == kIOReturnUnsupported) status = removeInterface();
+     if (!status) {
+         path = Path::idle;
+         if (departure.abi && closeAttempts) pollDeparture();
+@@ -207,20 +263,72 @@
+     IOLog("YudiStation: native queue retirement deferred to stop (%x)\n", (unsigned)status);
+ }
+
++// en2 has already left when this is reached, only REC takes longer. WCL gives
++// up the whole change of networks when the first half of it reads busy.
++static IOReturn leaveAccepted(IOReturn status)
++{
++    return status == kIOReturnBusy ? kIOReturnSuccess : status;
++}
++
++IOReturn YudiStationProbe::holdChoice()
++{
++    if (!wakeTimer || wakeTimer->setTimeoutMS(50) != kIOReturnSuccess) return kIOReturnBusy;
++    session->heldTarget = session->target;
++    session->heldSecret = session->secret;
++    session->heldUntil = mach_continuous_time() + 5 * leaseTicks;
++    return kIOReturnSuccess;
++}
++
++void YudiStationProbe::dropChoice()
++{
++    yw_wipe(&session->heldSecret, sizeof session->heldSecret);
++    session->heldUntil = 0;
++}
++
++// On the resting path only, after each poll of the departure.
++void YudiStationProbe::resumeChoice()
++{
++    if (!session->heldUntil) return;
++    const bool late = mach_continuous_time() >= session->heldUntil;
++    yw_radio radio{};
++    const unsigned state = yw_bound_radio(&session->identity, &radio);
++    if (!late && (state == YW_BUSY || (state == YW_READY && (radio.flags & YW_RADIO_ASSOC)) ||
++                  (departure.abi && (departure.status == YW_PENDING || departure.status == YW_BUSY))) &&
++        wakeTimer->setTimeoutMS(50) == kIOReturnSuccess) return;
++    session->target = session->heldTarget;
++    session->secret = session->heldSecret;
++    dropChoice();
++    IOReturn rc = kIOReturnNotReady;
++    if (!late && state == YW_READY && (radio.flags & YW_RADIO_ON) && !(radio.flags & YW_RADIO_ASSOC) &&
++        !requested && !observedLink && !netService && !session->joining)
++        rc = submitChoice(true);
++    yw_wipe(&session->secret, sizeof session->secret);
++    if (!rc) return;
++    // WCL already counts on this join. It gets a result, not silence.
++    IOLog("YudiWifi: held join failed rc=%#x late=%u\n", (unsigned)rc, late);
++    if (session->joining || session->accepted) return;
++    session->joining = session->accepted = true;
++    publishResult(rc);
++}
++
+ IOReturn YudiStationProbe::cancelChoice(bool leave)
+ {
+     if (!matched) return kIOReturnUnsupported;
++    if (session->heldUntil) {
++        dropChoice();
++        if (!leave) return kIOReturnSuccess;
++    }
+     if (leave && path == Path::attaching) {
+         retirePort();
+         return kIOReturnUnsupported;
+     }
+     if (leave && departure.abi) {
+         if (path==Path::retiring && closeAttempts>=5) attemptRelease();
+-        return pollDeparture();
++        return leaveAccepted(pollDeparture());
+     }
+     if (leave && (path==Path::online || path==Path::acquiring)) {
+         requestDeparture();
+-        return pollDeparture();
++        return leaveAccepted(pollDeparture());
+     }
+     if (path == Path::acquiring) {
+         settleChoice(kIOReturnAborted);
+--- a/station-probe.cpp
++++ b/station-probe.cpp
+@@ -101,6 +101,10 @@
+         bool accepting, accepted, ending, joining, notifying;
+         yw_target target;
+         yw_credential secret;
++        // One join that waits until REC has left the previous network.
++        yw_credential heldSecret{};
++        yw_target heldTarget{};
++        UInt64 heldUntil = 0;
+         yw_station identity;
+         unsigned char endpoint[6];
+     };
+@@ -152,7 +156,13 @@
+     IOTimerEventSource *wakeTimer = nullptr;
+     bool matched = false, requested = false;
+     unsigned closeAttempts = 0, missed = 0;
+-    UInt64 until = 0, nextRenewal = 0, leaseTicks = 0;
++    UInt64 until = 0, nextRenewal = 0, leaseTicks = 0, nextReport = 0;
++    void openQueues(bool);
++    IOReturn parkInterface();
++    IOReturn holdChoice();
++    void resumeChoice();
++    void dropChoice();
++    void reportLink(UInt64 now);
+     yw_transfer claim{};
+     yw_key choice{};
+     yw_depart departure{};
+@@ -522,7 +532,12 @@
+     // A disconnected radio can be observed before the LEAVE receipt.
+     // Only the existing workloop timer (or a LEAVE poll) advances it.
+     if (departure.abi && (path==Path::retiring || departure.status==YW_PENDING ||
+-                          departure.status==YW_BUSY)) return kIOReturnBusy;
++                          departure.status==YW_BUSY)) {
++        // Going from one network to another, WCL leaves and asks for the
++        // next at once. REC needs a second or two for the first half.
++        return join && matched && !requested && !observedLink && !session->joining
++            ? holdChoice() : kIOReturnBusy;
++    }
+     if (join) {
+         IOReturn submitted = kIOReturnNotReady;
+         if (radio.flags & YW_RADIO_ASSOC) submitted = kIOReturnBusy;
+--- a/wifi-interface.inc
++++ b/wifi-interface.inc
+@@ -147,9 +147,17 @@
+             // During an unleased explicit join the prior AP can drop before
+             // REC selects the new target. Identity and power must still hold.
+             if (requested && !netService && !observedLink && !up) linked = false;
++            // Left alone, the interface has no part in REC's association. That
++            // one ends a moment after ours, and must not take en2 with it.
++            const bool resting = matched && path == Path::idle && !observedLink;
++            if (resting) linked = false;
+ #endif
+             if (state != YW_READY || !bsdInterface() || (linked && !up)) disabled = true;
++#ifdef YUDI_WIFI_SKYWALK
++            if (up && !resting) linked = true;
++#else
+             if (up) linked = true;
++#endif
+         }
+         if (observedLink && !up) {
+             // Only withdraw a link actually reported by this station.

@@ -2,7 +2,7 @@
 
 小米 Pad 6 Max 14（yudi）的 macOS 26B123 实验环境。当前主线使用 OrangeFox、YudiGpu、TurnipMetal、macOS 原生 Wi‑Fi 和 NFS。
 
-**原生显卡已在平板上驱动 macOS 桌面。** [独立启动试验包](tools/gpu-native/launch/README.md)已完成 Safari 多窗口负载和 4K Main10 前台播放。锁屏、唤醒、解锁和解锁后的组合负载仍待验证。内核集合、两个宿主模块、显卡服务、触控板显示端、显示桥、Wi‑Fi、共享网络、蓝牙和维护工具按同一份清单核对。不要把离线目录装入平板的 releases，也不要把历史记录当作安装说明。
+**当前开发基线已在平板上从新盘冷启动进入 Finder。** 从[66 层基础盘](docs/BUILD-IMAGE.md)展开 Preboot，首次安装驱动后使用[桌面包](tools/gpu-native/launch/README.md#独立盘冷启动)。[实测索引](docs/REPRODUCIBLE-RESULTS.md)按版本区分本轮启动和早期的 Safari、4K 播放结果。
 
 ## 开始
 
@@ -13,7 +13,7 @@
 - [原生显卡](tools/gpu-native/README.md)、[Wi‑Fi](docs/REC-WIFI-NATIVE.md)、[共享文件夹](docs/REC-SHARE.md)、[触控板](docs/REC-TRACKPAD.md)、[蓝牙](docs/REC-BLUETOOTH.md)与[维护工具](docs/REC-TOOLS.md)分别说明机制及诊断方法。
 - [组件摘要](manifests/native-components.json)约束离线成品。[源码清单](manifests/source-inputs.json)与 [导出检查器](tools/export-source.py)约束源码交付。Apple SDK、原厂固件、配套内核输入、磁盘镜像和用户资料需要单独保管。
 
-[独立数据装配](tools/reproduce/host/README.md#独立装配-rec-数据)已从源码和固定上游输入复现全部 55 项共享文件。原生组件还缺独立构建的 `kc.bin`。[原启动包打包器](tools/gpu-native/launch/package.py)仍依赖固定的 REC 归档。原生路径使用 YudiGpu 和 NFS，不接受旧图形服务、XnuCpuMetal 或 XnuDrm。
+[新版启动包](tools/gpu-native/launch/README.md#离线复现)从本轮输出、固定的上游输入和工作盘身份组装。55 项共享文件、17 项原生组件、启动探针和[信任缓存](tools/gpu-native/launch/README.md#独立生成信任缓存)均已独立生成，无需旧 REC 归档。原生图形使用 YudiGpu 和 TurnipMetal，KC 包含 NFS 客户端。正式配套的历史摘要只用于核对。
 
 ## 本地检查
 

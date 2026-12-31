@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import importlib.util
 import os
+import runpy
 from pathlib import Path
 import shutil
 import stat
@@ -137,6 +138,9 @@ def build(layers, output):
         run_stage("02-assemble.sh", layers, work)
         run_stage("03-asif2raw.sh", work)
         run_stage("04-verify.sh", work / "disk.raw")
+        # A valid partition table alone cannot detect shifted APFS metadata.
+        layout = runpy.run_path(str(Path(__file__).with_name("disk_layout.py")))
+        layout["read_layout"](work / "disk.raw", 50_000_000_000)
         # Publish exclusively after verification. A concurrent build cannot replace this directory or file.
         output.mkdir(mode=0o700)
         try:

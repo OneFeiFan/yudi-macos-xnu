@@ -103,9 +103,10 @@
       "state": "active",
       "label": "原生 Wi-Fi、共享网络与 NFS",
       "required": [
-        "tools/boot-menu/wifi/native/link.py",
+        "tools/boot-menu/wifi/native/stage.py",
         "tools/boot-menu/wifi/native/pair.py",
-        "tools/boot-menu/share/build.sh"
+        "tools/boot-menu/share/build.sh",
+        "tools/boot-menu/wifi/native/datapath.patch"
       ],
       "watch": [
         "tools/boot-menu/wifi/*",
@@ -113,7 +114,10 @@
         "tools/reproduce/wifi/*",
         "tools/installer/network/*",
         "source/xnulinux/kexts/XnuEthernet/*",
-        "tools/boot-menu/rebuild/layout.json"
+        "tools/boot-menu/rebuild/layout.json",
+        "tests/fox_wifi_*",
+        "tests/test_rec_wifi_native_driver*",
+        "docs/REC-WIFI-NATIVE.md"
       ]
     },
     "input": {
@@ -158,7 +162,10 @@
         "tools/boot-menu/rec-local.py",
         "tools/boot-menu/rec-memory.py",
         "vendor/anland/SOURCE.md",
-        "tools/boot-menu/rebuild/layout.json"
+        "tools/boot-menu/rebuild/layout.json",
+        "docs/REC-FILES.md",
+        "docs/REC-GUEST-SPACE.md",
+        "docs/REC-BLUETOOTH.md"
       ]
     },
     "kernel": {
@@ -171,7 +178,19 @@
         "gpu"
       ],
       "required": [
-        "tools/gpu-native/build/collection.py"
+        "tools/gpu-native/build/collection.py",
+        "tools/gpu-native/build/native-kc.py",
+        "tools/gpu-native/build/relink-k27.py",
+        "source/xnulinux/scripts/apply-hosted-patches.py",
+        "source/xnulinux/xnu-patches/0003-linux64-boot-without-iboot.patch",
+        "tools/boot-menu/wifi/native/nfs-layout.py",
+        "tools/gpu-native/guest/YudiGpu.json",
+        "source/xnulinux/kexts/XnuCPU/XnuCPU.json",
+        "source/xnulinux/kexts/XnuDisk/XnuDisk.json",
+        "source/xnulinux/kexts/XnuDisplay/XnuDisplay.json",
+        "source/xnulinux/kexts/XnuEAN/XnuEAN.json",
+        "source/xnulinux/kexts/XnuInput/XnuInput.json",
+        "source/xnulinux/kexts/XnuEthernet/XnuEthernet.json"
       ],
       "watch": [
         "source/xnulinux/xnu-ko/*",
@@ -183,7 +202,11 @@
         "tools/boot-menu/read-cpu.sh",
         "tools/boot-menu/memory/*",
         "source/xnulinux/scripts/vm-xnu-rebuild.sh",
-        "tools/prepare-kit.py"
+        "tools/prepare-kit.py",
+        "source/xnulinux/scripts/install-service.sh",
+        "source/xnulinux/scripts/verify-hosted-kc.py",
+        "docs/UPSTREAM-PORTS.md",
+        "tests/test_gpu_native_kit.py"
       ]
     },
     "payload": {
@@ -194,9 +217,10 @@
         "kernel"
       ],
       "required": [
-        "tools/gpu-native/build/payload.sh",
         "tools/gpu-native/build/kit.py",
         "tools/gpu-native/launch/shared.py",
+        "tools/gpu-native/launch/apple-stock.py",
+        "tools/build-guest-trustcache.py",
         "tools/gpu-native/launch/shared-lock.json",
         "tools/reproduce/host/freedreno_icd.json",
         "tools/reproduce/host/producer.py",
@@ -213,13 +237,38 @@
       ]
     },
     "shared-rec": {
-      "state": "retiring",
-      "label": "启动包对固定 REC 归档的依赖",
+      "state": "active",
+      "label": "独立构建共享文件与启动探针",
       "required": [
-        "tools/gpu-native/launch/package.py"
+        "tools/gpu-native/launch/probe.py",
+        "tools/gpu-native/launch/fit-guard.sh.in",
+        "tools/gpu-native/launch/rec-budget.sh.in",
+        "tools/device-launch/boot-probe.sh"
       ],
-      "replacement": "payload",
-      "until": "55 项共享文件已经独立复现。等启动所需的固件、探针和基础输入均有独立来源，完整启动包装配不再打开旧归档且内容、权限通过核对后退役。"
+      "watch": [
+        "tools/gpu-native/launch/probe.py",
+        "tools/gpu-native/launch/*.sh.in",
+        "tools/device-launch/boot-probe.sh",
+        "tools/boot-menu/rec-memory.py"
+      ]
+    },
+    "image": {
+      "state": "active",
+      "label": "26B123 基础盘转换和 Preboot 展开",
+      "required": [
+        "tools/assemble_image.py",
+        "tools/fetch_macos_layers.py",
+        "tools/disk_layout.py",
+        "tools/prepare_preboot.py",
+        "docs/BUILD-IMAGE.md"
+      ],
+      "watch": [
+        "source/yudi-integration/macos27/*",
+        "vendor/macos27/*",
+        "tests/test_assemble_image.py",
+        "tests/test_fetch_macos_layers.py",
+        "tests/test_disk_layout.py"
+      ]
     },
     "desktop": {
       "state": "active",
@@ -227,14 +276,19 @@
       "needs": [
         "recovery",
         "payload",
-        "shared-rec"
+        "shared-rec",
+        "image"
       ],
       "required": [
         "tools/gpu-native/launch/package.py",
+        "tools/gpu-native/launch/first-install.py",
+        "tools/gpu-native/launch/install-metal.sh",
         "tools/gpu-native/launch/menu.sh",
         "tools/gpu-native/launch/yudi-stop.sh",
         "tools/gpu-native/launch/yudi-frames.sh",
-        "tools/gpu-native/launch/start-main.sh"
+        "tools/gpu-native/launch/start-main.sh",
+        "tools/gpu-native/launch/install-rec-power.sh",
+        "tools/gpu-native/launch/prepare-watchdog.sh"
       ],
       "watch": [
         "tools/gpu-native/launch/*.sh",
@@ -242,7 +296,9 @@
         "tools/gpu-native/launch/*.go",
         "tools/gpu-native/launch/*.c",
         "tools/gpu-native/launch/migration.py",
-        "tools/boot-menu/yudi-recovery.sh"
+        "tools/boot-menu/yudi-recovery.sh",
+        "tests/test_gpu_native_launch.py",
+        "tools/device-launch/README.md"
       ]
     },
     "pair": {
@@ -254,7 +310,10 @@
       "required": [
         "tools/gpu-native/launch/verify-rec.py",
         "manifests/native-rec.json",
-        "tests/test_gpu_native_rec.py"
+        "tests/test_gpu_native_rec.py",
+        "manifests/native-paired.json",
+        "tools/boot-menu/wifi/native/link.py",
+        "tools/boot-menu/wifi/native/receipt.py"
       ],
       "checks": [
         "pair"
@@ -290,6 +349,26 @@
         ".github/workflows/audio-hal.yml"
       ],
       "until": "有实装入口及验收记录后转为现役，放弃时移除独立工作流。"
+    },
+    "legacy-payload": {
+      "state": "retired",
+      "label": "旧运行包取件、蓝牙源码回退和增量覆盖表",
+      "replacement": "payload",
+      "absent": [
+        "tools/gpu-native/build/payload.sh",
+        "tools/reproduce/host/installed-bt.patch",
+        "manifests/native-rebuild.json"
+      ]
+    },
+    "legacy-image": {
+      "state": "retired",
+      "label": "旧宿主挂载与批量访客服务改写",
+      "replacement": "image",
+      "absent": [
+        "source/yudi-integration/macos27/scripts/05-preboot.sh",
+        "source/yudi-integration/macos27/scripts/disk-prep.py",
+        "source/yudi-integration/macos27/scripts/disk-prep.sh"
+      ]
     },
     "android-desktop": {
       "state": "retired",
@@ -448,7 +527,9 @@
     "docs/REC-FIT-START.md",
     "docs/REC-DESKTOP-FETCH.md",
     "docs/REC-ONBOARD.md",
-    "docs/REC-INPUT-RESUME.md"
+    "docs/REC-INPUT-RESUME.md",
+    "docs/CI-20261212.md",
+    "docs/REC-CONFERENCING.md"
   ],
   "repositories": {
     "kernel": {

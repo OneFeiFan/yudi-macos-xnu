@@ -28,7 +28,7 @@ python3 -IB tools/gpu-native/launch/verify-rec.py "$FOX" "$GKI" \
 
 ## 运行时模块
 
-[组件清单](../manifests/native-components.json)锁定配套的 `xnu.ko` 与 `yudi_gpu.ko`。显示池继续使用已核对的 DMA 和扫描输出模块。准备工作区后按[构建与验收](REC-AI-GUIDE.md)核对 KMI、显示端和实际成品。宿主内核、访客 KC 和 GPU 模块各有独立摘要。
+[原配套清单](../manifests/native-paired.json)记录当时的打包器和信任缓存摘要，供 `--slot` 核对。日常打包按[开发清单](../manifests/native-components.json)执行。两份清单使用相同的 `xnu.ko` 与 `yudi_gpu.ko`。显示池继续使用已核对的 DMA 和扫描输出模块。准备工作区后按[构建与验收](REC-AI-GUIDE.md)核对 KMI、显示端和实际成品。宿主内核、访客 KC 和 GPU 模块各有独立摘要。
 
 ## 新增的磁盘同步接口
 

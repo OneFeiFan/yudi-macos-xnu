@@ -126,7 +126,6 @@ void linux64_ipi_take(void);
 void linux64_cpu_signal(unsigned int cpu);
 /* bsd/kern/kern_trustcache.c, libkern/amfi/amfi.c */
 void linux64_trust_cache_late_init(void);
-int linux64_amfi_off(void);
 /* osfmk/arm64/cswitch.s, sleh.c: user space while hosted */
 void linux64_el0_run(void *saved_state, unsigned long arg) __attribute__((noreturn));
 /* osfmk/arm/machine_routines_common.c: in a spin-wait, let the host take this CPU now and then (see arm/locks.h) */

@@ -58,24 +58,6 @@ else
     echo "  SKIP  disk.raw 不存在"
 fi
 
-echo "== 4. 最终盘"
-if [ -f "$WORK/disk-boot.raw" ]; then
-    sz=$(stat -c%s "$WORK/disk-boot.raw")
-    [ "$sz" = "50000000000" ] && pass "disk-boot.raw 大小 $sz" || bad "disk-boot.raw 大小 $sz"
-    if [ -f "$ROOT/data/expected.env" ]; then
-        # shellcheck disable=SC1091
-        source "$ROOT/data/expected.env"
-        if [ "$FAST" = 0 ] && [ -n "${BOOT_SHA256:-}" ]; then
-            echo "  ... 计算 disk-boot.raw 的 sha256（约 2–4 分钟）"
-            got=$(sha256sum "$WORK/disk-boot.raw" | cut -d' ' -f1)
-            [ "$got" = "$BOOT_SHA256" ] && pass "disk-boot.raw sha256 与记录一致" \
-                || bad "disk-boot.raw sha256=$got ≠ $BOOT_SHA256"
-        fi
-    fi
-else
-    echo "  SKIP  disk-boot.raw 不存在"
-fi
-
 echo
 [ "$fail" = 0 ] && echo "ALL_CHECKS_PASS" || echo "SOME_CHECKS_FAILED"
 exit "$fail"

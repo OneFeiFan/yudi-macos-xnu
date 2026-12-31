@@ -28,7 +28,9 @@ jobs:
       - name: Validate export and native-only assembly
         run: |
           python3 -IB tools/export-source.py "$RUNNER_TEMP/source"
-          bash -n tools/gpu-native/build/payload.sh
+          sh -n tools/gpu-native/launch/install-rec-power.sh
+          sh -n tools/gpu-native/launch/prepare-watchdog.sh
+          python3 -IB tests/test_gpu_native_shared.py
           python3 -IB tests/test_rec_native_receipt.py
           python3 -IB tests/test_gpu_native_kit.py
           python3 -IB tests/test_gpu_native_launch.py

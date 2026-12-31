@@ -24,6 +24,32 @@ def files():
     return names
 
 
+class SigningPolicy(unittest.TestCase):
+    def test_no_retired_override(self):
+        patches = SCRIPT.parents[1]/'xnu-patches'
+        for p in [*patches.rglob('*.patch'), patches/'include/linux64.h']:
+            self.assertNotIn(b'linux64_amfi_off', p.read_bytes(), str(p))
+
+    def test_stale_source_is_not_published(self):
+        # A clean hunk can apply even when an obsolete helper survives elsewhere.
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            tree, patches = root/'tree', root/'patches'
+            source = tree/'bsd/kern/kern_exec.c'
+            source.parent.mkdir(parents=True)
+            patches.mkdir()
+            original = 'first\nold\nlast\n/* linux64_amfi_off */\n'
+            source.write_text(original)
+            (patches/'update.patch').write_text(
+                '--- a/bsd/kern/kern_exec.c\n+++ b/bsd/kern/kern_exec.c\n'
+                '@@ -1,3 +1,3 @@\n first\n-old\n+new\n last\n')
+            result = sp.run(['python3', '-IB', SCRIPT.with_name('apply-hosted-patches.py'),
+                             tree, patches], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Retired signing override', result.stderr)
+            self.assertEqual(source.read_text(), original)
+
+
 @unittest.skipUnless(SOURCE, 'set K27_SOURCE to the prepared k27 tree')
 class Assertions(unittest.TestCase):
     def test_switch(self):

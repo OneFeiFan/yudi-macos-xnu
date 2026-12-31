@@ -57,6 +57,12 @@ def apply_series(tree, series):
         # No deletes in the yudi series. A failed checkout never implies a new file.
         if any(not (stage / path).is_file() for path in files):
             raise ValueError('Unexpected deletion in k27 patch series')
+        # Reversing only today's hunks can leave retired code in an incremental tree.
+        # Check the staged result before publishing any of the changed files.
+        for name in ('kern_descrip.c', 'kern_exec.c', 'kern_mman.c'):
+            source = stage / 'bsd/kern' / name
+            if source.is_file() and b'linux64_amfi_off' in source.read_bytes():
+                raise ValueError(f'Retired signing override in {name}. Use a clean k27 source tree.')
         changes = 0
         for path in sorted(files):
             dest = tree / path

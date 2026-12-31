@@ -6,7 +6,6 @@ from pathlib import Path
 import argparse
 import json
 import os
-import re
 import runpy
 import shutil
 import subprocess
@@ -16,14 +15,10 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 KIT = runpy.run_path(str(HERE.parent/'build/kit.py'))
-BOOT = '74b37fdc08570824ec8cd3c518986e560dca38488af40434716d1958dd988432'
+PROBE = runpy.run_path(str(HERE/'probe.py'))
 TC = runpy.run_path(str(ROOT/'tools/build-guest-trustcache.py'))
+APPLE = runpy.run_path(str(HERE/'apple-stock.py'))
 SHA = KIT['sha']
-# The immutable REC firmware and the shared display ABI come from this pairing.
-SHARED = {'WORK-DISK', 'MACOS-BUILD', 'REC-INPUT.sha256', 'bin/yudi-rec-mem',
-          'modules/yudi_dma16.ko', 'modules/yudi_scanout.ko',
-          'run-startup-worker.sh', 'pool-watch.sh', 'capture-startup-kernel.sh',
-          'watch-iosurface-import.sh', 'share/freedreno_icd.json'}
 PROGRAMS = ('start-main.sh', 'bridge-runtime.sh')
 CONTROL = ('yudi-recovery.sh','yudi-stop.sh','yudi-frames.sh','menu.sh','activate.sh')
 RETIRED = {'bin/xm2v-hostcall', 'bin/yudi-tu-server', 'lib/libxnu_m2v.so', 'host-runtime.sh',
@@ -36,42 +31,7 @@ def need(ok, why):
         raise ValueError(why)
 
 
-def paired(archive, folder, files):
-    need(SHA(archive) == BOOT, 'unexpected shared REC inputs')
-    with tarfile.open(archive, 'r:gz') as ar:
-        def contents(name):
-            item = ar.getmember('./'+name)
-            need(item.isfile(), 'unexpected archive entry '+name)
-            return ar.extractfile(item).read()
-        rows = dict()
-        for line in contents('sha256.installed').decode().splitlines():
-            digest, name = line.split('  ')
-            rows[name] = digest
-        include = SHARED | {name for name in rows if name.startswith(('lib/', 'share/licenses/', 'rec-wifi/'))}
-        for name in sorted(include - RETIRED - files.keys()):
-            dest = folder/name
-            need(dest.resolve().is_relative_to(folder) and name in rows, 'invalid input path')
-            data = contents(name)
-            need(sha256(data).hexdigest() == rows[name], 'bad shared input '+name)
-            dest.parent.mkdir(exist_ok=True, parents=True)
-            dest.write_bytes(data)
-            dest.chmod(ar.getmember('./'+name).mode & 0o755)
-        return rows, contents('boot-probe.sh').decode(), contents('firmware/trustcache.bin')
-
-
-def bind(probe, old, new):
-    for key in ('modules/xnu.ko','firmware/kc.bin','firmware/trustcache.bin'):
-        need(probe.count(old[key]) == 1, 'missing boot binding '+key)
-        probe = probe.replace(old[key], new[key])
-    label = old['modules/xnu.ko'][:16]
-    need(probe.count(label)==1 and probe.count('rec_wifi_native=1')==1, 'FIT label or radio')
-    probe = probe.replace(label, new['modules/xnu.ko'][:16])
-    probe = probe.replace('paired B13 boot probe', 'native boot probe')
-    probe = probe.replace('original trustcache checksum', 'native trustcache checksum')
-    return probe
-
-
-def driver(kit, product, archive, base, work):
+def driver(kit, product, archive, apple_member, work):
     receipt = json.loads((product/'TurnipMetal.json').read_bytes())
     lock = json.loads((HERE/'metal-lock.json').read_bytes())
     need(receipt == lock['build'] and SHA(archive) == lock['archive'], 'unpaired driver build')
@@ -87,10 +47,16 @@ def driver(kit, product, archive, base, work):
                  and files[name] == sha256(tar.extractfile(m).read()).hexdigest(), 'driver archive contents')
             names.add(name)
         need(names == set(files), 'incomplete driver archive')
-    (work/'base').write_bytes(base)
+    (work/'base').write_bytes(APPLE['read'](apple_member))
+    (kit/'firmware').mkdir(exist_ok=True)
     trusted = kit/'firmware/trustcache.bin'
     tc = TC['build']([root], trusted, kit/'firmware/trustcache-manifest.json', work/'base')
-    need(tc['added_entries']==2 and SHA(trusted)==lock['trustcache'], 'native driver trust cache')
+    approved = {'Contents/MacOS/TurnipMetal', 'Contents/Resources/libAdrenoCompiler.dylib'}
+    need(tc['base_sha256'] == APPLE['BASE_DIGEST'] and tc['base_entries'] == APPLE['BASE_COUNT']
+         and tc['added_entries'] == 2 and tc['total_entries'] == APPLE['BASE_COUNT'] + 2
+         and {item['path']: item['sha256'] for item in tc['binaries']} ==
+         {name: lock['build']['files'][name] for name in approved}, 'unexpected driver trust set')
+    need(SHA(trusted) == lock['trustcache'], 'native driver trust cache')
     guest = kit/'guest'
     guest.mkdir()
     shutil.copyfile(product/'TurnipMetal.json', guest/'TurnipMetal.json')
@@ -99,29 +65,76 @@ def driver(kit, product, archive, base, work):
     return SHA(trusted)
 
 
-def build(inputs, work, product, archive, output):
-    need(not output.exists() and not output.is_symlink(), 'use a new output')
-    files = KIT['sources'](work)
-    lock = json.loads(KIT['LOCK'].read_bytes())
-    KIT['check_files'](files, lock['files'])
-    raw = KIT['REC']['prepare'](work, files, lock)
-    KIT['verify'](work/'native', raw)
+def driver_only(product, archive, apple_member, output):
+    """Build and check the driver payload in isolation, without a launcher or disk."""
+    need(not os.path.lexists(output), 'choose a new driver output directory')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        work = Path(tmp)
+        kit = work/'driver'
+        kit.mkdir()
+        digest = driver(kit, product, archive, apple_member, work)
+        need(not os.path.lexists(output), 'output already exists')
+        kit.rename(output)
+    return digest
+
+
+def prepare(work):
+    # Always verify the full development lock against this build's files.
+    profile = PROBE['SHARED']['desktop']()
+    pins = profile['files']
+    files = {name: PROBE['SHARED']['regular'](work.absolute(), name) for name in pins}
+    KIT['check_files'](files, pins)
+    # The Wi-Fi staging tools only accept disposable outputs under the project.
+    (ROOT/'out').mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=ROOT/'out') as temp:
+        abi, scripts = KIT['REC']['channel'](Path(temp))
+    need(abi == profile['scan_abi'], 'unpaired station ABI')
+    need(all(pins['rec-wifi/'+n] == v for n, v in scripts.items()), 'unpaired station scripts')
+    receipt = dict(schema='yudi-native-desktop-v1', bootable=False, graphics='YudiGpu',
+                   wifi='native-v1', nfs=True, scan_abi=abi, components=pins,
+                   kernel=profile['kernel'])
+    return files, (json.dumps(receipt, indent=2, sort_keys=True)+'\n').encode()
+
+
+def launcher_script(name, install_mode=False):
+    # Keep the host and memory preflights in the same mode as the real load.
+    text = (HERE/name).read_text()
+    if install_mode:
+        call = 'boot-probe.sh" desktop'
+        expected = {'start-main.sh': 1, 'start.sh.in': 2, 'bridge-runtime.sh': 0}
+        need(text.count(call) == expected[name], 'unexpected boot-probe calls in ' + name)
+        text = text.replace(call, 'boot-probe.sh" install')
+    return text
+
+
+def build(shared, work, product, archive, output, apple_member, image, disk, inode,
+          install_mode=False):
+    need(not os.path.lexists(output), 'use a new output')
+    files, raw = prepare(work)
     receipt = json.loads(raw)
     need(receipt['bootable'] is False, 'expected component receipt')
+    pins = receipt['components']
     output.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         tmp = Path(tmp)
         slot, kit = tmp/'runtime', tmp/'runtime/releases/staged'
-        shutil.copytree(work/'native',kit)
-        rows, probe, base = paired(inputs,kit,files)
-        tc = driver(kit, product, archive, base, tmp)
-        new = dict(lock['files'], **{'firmware/trustcache.bin':tc})
-        (kit/'boot-probe.sh').write_text(bind(probe, rows, new))
+        kit.mkdir(parents=True)
+        for name, source in files.items():
+            dest = kit/name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, dest)
+            dest.chmod(0o600 if name.startswith(('modules/', 'firmware/')) else 0o700)
+        (kit/'NATIVE-INPUT.json').write_bytes(raw)
+        PROBE['copy_shared'](shared, kit, disk)
+        tc = driver(kit, product, archive, apple_member, tmp)
+        new = dict(pins, **{'firmware/trustcache.bin':tc})
+        (kit/'boot-probe.sh').write_text(PROBE['render'](kit, new, image, disk, inode))
         (kit/'GRAPHICS').write_text('native\n')
         (kit/'WIFI-ONCE').write_text(receipt['scan_abi']+'\n')
         need((kit/'MACOS-BUILD').read_text().strip()=='26B123','guest build mismatch')
         for name in PROGRAMS:
-            shutil.copyfile(HERE/name,kit/name)
+            (kit/name).write_text(launcher_script(name, install_mode))
         for name in CONTROL:
             shutil.copyfile(HERE/name,kit/'rec'/name)
         for name in ('boot-probe.sh',*PROGRAMS,*('rec/'+name for name in CONTROL)):
@@ -136,14 +149,14 @@ def build(inputs, work, product, archive, output):
                     driver=SHA(kit/'guest/TurnipMetal.json'),kc_sha256=new['firmware/kc.bin'],trustcache=tc,
                     rec=SHA(kit/'REC-INPUT.sha256'),source=SHA(HERE/'package.py'))
         (kit/'REC-INPUT.json').write_text(json.dumps(meta,sort_keys=True,indent=2)+'\n')
-        for name,digest in lock['files'].items():
+        for name,digest in pins.items():
             need(SHA(kit/name)==digest,'changed '+name)
         names = sorted(str(p.relative_to(kit)) for p in kit.rglob('*') if p.is_file())
         need(not RETIRED.intersection(names), 'legacy service')
         manifest = kit/'sha256.installed'
         manifest.write_text(''.join(f'{SHA(kit/n)}  {n}\n' for n in names))
         start = kit/'start.sh'
-        start.write_text((HERE/'start.sh.in').read_text().replace('@MANIFEST@',SHA(manifest)))
+        start.write_text(launcher_script('start.sh.in', install_mode).replace('@MANIFEST@',SHA(manifest)))
         start.chmod(0o700)
         for p in kit.rglob('*.sh'):
             subprocess.run(['sh','-n',p],check=True)
@@ -160,7 +173,28 @@ def build(inputs, work, product, archive, output):
 if __name__ == '__main__':
     os.umask(0o077)
     cli=argparse.ArgumentParser(description=__doc__)
-    for name in ('rec_archive','components','metal_build','driver_archive','output'):
-        cli.add_argument(name,type=Path)
-    args=cli.parse_args()
-    print('NATIVE_LAUNCHER',build(args.rec_archive,args.components,args.metal_build,args.driver_archive,args.output.absolute()))
+    cli.add_argument('--apple-member', type=Path, required=True,
+                     help='original 26B123 static cache member, verified offline')
+    cli.add_argument('--driver-only', action='store_true',
+                     help='only build the locked graphics payload, no REC inputs')
+    cli.add_argument('--install-mode', action='store_true',
+                     help='make a separate single-user slot for first installation')
+    cli.add_argument('--disk-image', type=Path)
+    cli.add_argument('--work-disk')
+    cli.add_argument('--inode', type=int)
+    cli.add_argument('shared', type=Path, nargs='?')
+    cli.add_argument('components', type=Path, nargs='?')
+    for name in ('metal_build', 'driver_archive', 'output'):
+        cli.add_argument(name, type=Path)
+    args = cli.parse_args()
+    if args.driver_only:
+        if any((args.shared, args.components, args.install_mode, args.disk_image, args.work_disk, args.inode)):
+            cli.error('--driver-only takes only metal_build, driver_archive and output')
+        print('NATIVE_DRIVER', driver_only(args.metal_build, args.driver_archive,
+                                           args.apple_member, args.output.absolute()))
+    else:
+        if not all((args.shared, args.components, args.disk_image, args.work_disk, args.inode)):
+            cli.error('runtime requires shared files, components, --disk-image, --work-disk and --inode')
+        print('NATIVE_LAUNCHER', build(args.shared, args.components, args.metal_build,
+                                       args.driver_archive, args.output.absolute(), args.apple_member,
+                                       args.disk_image, args.work_disk, args.inode, args.install_mode))

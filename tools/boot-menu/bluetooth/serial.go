@@ -13,8 +13,9 @@ import (
 // Raw H4 transport on the controller's UART. Only used until the kernel's
 // line discipline takes over.
 type uart struct {
-	f   *os.File
-	buf []byte
+	f     *os.File
+	buf   []byte
+	awake bool
 }
 
 const (
@@ -30,6 +31,8 @@ const (
 	bother           = 0x1000
 	crtscts          = 0x80000000
 	tiocmRTS         = 4
+	tiocpmGet        = 0x54ed // msm_geni_serial.ko: keep the port's clocks on
+	tiocpmPut        = 0x54ee
 )
 
 type termios2 struct {
@@ -61,11 +64,22 @@ func openUART(path string) (*uart, error) {
 		return nil, err
 	}
 	u := &uart{f: f}
+	u.stayAwake()
 	if err = u.speed(115200, true); err != nil {
-		f.Close()
+		u.close()
 		return nil, err
 	}
 	return u, nil
+}
+
+// The tablet's port suspends when it is idle. Woken by the controller it then
+// drops everything up to a byte of 0xfd, qcom,wakeup-byte in the device tree,
+// which only a controller with in-band sleep sends. patchNVM() turns that off,
+// so the port has to stay awake for as long as it is open. Other drivers do not
+// know the request and do not sleep.
+func (u *uart) stayAwake() {
+	_, err := u.ioctl(tiocpmGet, 0)
+	u.awake = err == nil
 }
 
 func (u *uart) speed(baud uint32, flow bool) error {
@@ -154,6 +168,13 @@ func (u *uart) command(opcode uint16, params []byte, timeout time.Duration) ([]b
 func (u *uart) detach() {
 	line := int32(0) // N_TTY
 	u.ioctl(tiocsetd, uintptr(unsafe.Pointer(&line)))
+	u.close()
+}
+
+func (u *uart) close() {
+	if u.awake {
+		u.ioctl(tiocpmPut, 0)
+	}
 	u.f.Close()
 }
 

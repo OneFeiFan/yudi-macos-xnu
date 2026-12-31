@@ -87,19 +87,12 @@ def build_bridge(inputs, work):
 
 
 def build_bluetooth(work):
-    # Reproduce the installed profile from tracked source. The diagnostic
-    # CLI and its tests stay in the developer tree.
-    src = work/'bt-src'
-    src.mkdir()
-    for p in (MENU/'bluetooth').iterdir():
-        if p.suffix == '.go' or p.name == 'go.mod':
-            shutil.copyfile(p, src/p.name)
-    run('patch', '--batch', '--forward', '--fuzz=0', '-p4', '-i', HERE/'installed-bt.patch', cwd=src)
-    if digest(src/'main.go') != 'c90ff077c65ab459c346390d0076bae43354870630bda9fbcfc030e24c1c0cdd':
-        raise ValueError('unexpected Bluetooth source projection')
+    # Build the tracked sources with the same flags as the validated desktop.
+    src = MENU/'bluetooth'
     dest = work/'bluetooth'
     dest.mkdir()
-    run('go', 'build', '-trimpath', '-buildvcs=false', '-o', dest/'yudi-bt', '.', cwd=src,
+    run('go', 'build', '-trimpath', '-buildvcs=false', '-ldflags=-s -w -buildid=',
+        '-o', dest/'yudi-bt', '.', cwd=src,
         env=dict(os.environ, GOOS='linux', GOARCH='arm64', CGO_ENABLED='0'))
 
 

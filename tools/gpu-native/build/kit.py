@@ -17,7 +17,8 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 REC = runpy.run_path(str(ROOT/'tools/boot-menu/wifi/native/receipt.py'))
-LOCK = ROOT/'manifests/native-components.json'
+# The original pairing proof has different KC and object inputs.
+LOCK = ROOT/'manifests/native-paired.json'
 RECEIPT = 'NATIVE-INPUT.json'
 FILES = {
     'firmware/kc.bin': 'gpu-kc/kc.bin',

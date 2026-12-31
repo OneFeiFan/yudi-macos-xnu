@@ -21,6 +21,32 @@ class Kit(unittest.TestCase):
         self.d = Path(self.tmp.name)
         self.addCleanup(self.tmp.cleanup)
 
+    def test_native_driver_manifests(self):
+        import json
+        kc = runpy.run_path(str(BUILD/'native-kc.py'))
+        gpu = runpy.run_path(str(BUILD.parent/'guest/stage.py'))
+        expected = {
+            'YudiGpu': sorted(Path(n).stem for n in (*gpu['CORE'], *gpu['OURS']) if n.endswith('.cpp')),
+            'XnuEthernet': ['controller-probe', 'scan-guest', 'scan-client', 'station-probe', 'XnuEthernet'],
+        }
+        inputs = []
+        for name in kc['DRIVERS']:
+            objects = [self.d/(n+'.o') for n in expected.get(name, [name])]
+            for path in objects:
+                path.touch()
+            item = self.d/(name+'.objects.json')
+            item.write_text(json.dumps(list(map(str, objects))))
+            inputs.append(item)
+        specs = {p.stem: json.loads(p.read_bytes()) for p in kc['driver_specs'](inputs, self.d)}
+        self.assertEqual(list(specs), list(kc['DRIVERS']))
+        self.assertIn('org.xnulinux.driver.YudiGpu', specs['XnuDisplay']['libraries'])
+        wifi = specs['XnuEthernet']
+        self.assertEqual([v['slots'] for v in wifi['vtable']], [400, 471, 684])
+        self.assertEqual(wifi['personalities']['YudiWifiAbi']['IOResourceMatch'], 'YudiXnu0Gate')
+        inputs[0], inputs[1] = inputs[1], inputs[0]
+        with self.assertRaisesRegex(ValueError, 'objects for XnuCPU'):
+            kc['driver_specs'](inputs, self.d)
+
     def test_exact_inventory(self):
         import json
         lock = json.loads(KIT['LOCK'].read_bytes())['files']

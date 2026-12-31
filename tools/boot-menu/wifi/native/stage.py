@@ -39,7 +39,9 @@ def finish(folder, side):
 
 def guest(output):
     """Station driver and scan client for the hosted kernel collection."""
-    return finish(runpy.run_path(str(WIFI/'queue/segments/stage.py'))['stage'](output), 'guest')
+    folder = finish(runpy.run_path(str(WIFI/'queue/segments/stage.py'))['stage'](output), 'guest')
+    apply(folder, 'datapath.patch')
+    return folder
 
 
 stage = guest  # the name that the shared link recipe imports

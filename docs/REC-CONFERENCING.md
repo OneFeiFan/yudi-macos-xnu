@@ -14,7 +14,7 @@
 
 [生产端库](https://github.com/SuperTurtleDev/anland/blob/c1f3916fc10f1c13b862e0672b7d2ed5c7d7b80d/libdisplay_producer/producer.cmake#L15)会编入 PipeWire 音视频实现。[B13 显示桥](../source/graphics/display-bridge/mac-anland-fixed-shared.c)未调用[音频描述符和相机请求接口](../source/graphics/display-bridge/anland_device.h#L249)。仅链接该库无法把 macOS 应用接进来。
 
-**访客端还有一道独立缺口。** [上游 XnuAudio](https://github.com/AFK-surf/xnulinux/blob/e1aacf6ce3018139ac3457b0e540056818fd3af1/tools/hosted/xnu-sound/XnuAudio.c#L1)是 48 kHz 双声道输出插件，依赖 `XnuShm` 共享环。本仓[八个打包驱动](../tools/prepare-kit.py#L16)没有 `XnuShm`。[历史制盘脚本](../source/yudi-integration/macos27/scripts/disk-prep.py#L5)还会禁用 `coreaudiod` 和 `audiomxd`。现用盘状态未知，不能据此直接更改服务。
+**访客端还有一道独立缺口。** [上游 XnuAudio](https://github.com/AFK-surf/xnulinux/blob/e1aacf6ce3018139ac3457b0e540056818fd3af1/tools/hosted/xnu-sound/XnuAudio.c#L1)是 48 kHz 双声道输出插件，依赖 `XnuShm` 共享环。本仓[八个打包驱动](../tools/prepare-kit.py#L16)没有 `XnuShm`。历史制盘流程曾禁用 `coreaudiod` 和 `audiomxd`。[现行新盘配置](../tools/gpu-native/launch/prepare-watchdog.sh)保留这两个音频服务，音频可用性需另行验证。
 
 ## 保留什么
 

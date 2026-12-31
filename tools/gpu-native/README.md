@@ -69,4 +69,4 @@ K27_SOURCE=/path/to/k27/xnu python3 -IB tests/test_rec_assertions.py          # 
 
 ## 构建与交接
 
-按照[构建与验收](../../docs/REC-AI-GUIDE.md)准备输入。使用 [payload.sh](build/payload.sh) 或其中的分步命令。最终 KC 只接受 YudiGpu，配套模块为 yudi_gpu.ko 与 xnu.ko。离线目录不带启动器。另见[实际启动链与故障边界](launch/README.md)。
+按照[构建与验收](../../docs/REC-AI-GUIDE.md)准备输入。按[离线复现](launch/README.md#离线复现)分别装配组件和启动包。最终 KC 只接受 YudiGpu，配套模块为 yudi_gpu.ko 与 xnu.ko。离线目录不带启动器。另见[实际启动链与故障边界](launch/README.md)。

@@ -81,6 +81,11 @@ bool XnuDisk::start(IOService *provider)
     UInt64 bytes = linux64_disk_size();
     if (bytes < kBlockSize || !IOBlockStorageDevice::start(provider))
         return false;
+    // Before the first read: the host writes to where this says.
+    fLock = IOLockAlloc();
+    fBounce = (uint8_t *)IOMallocData(kBounce);
+    if (!fLock || !fBounce)
+        return false;
     // Only select 4 KiB sectors on a positive match. Do not infer geometry
     // from an interrupted read of LBA 1 on a 512 B disk.
     if (bytes >= 8192 && !(bytes & 4095) &&
@@ -88,10 +93,6 @@ bool XnuDisk::start(IOService *provider)
         linux64_disk_rw(0, fBounce, 8, 4096) == 8 && !memcmp(fBounce, "EFI PART", 8))
         fBlockSize = 4096;
     fBlocks = bytes / fBlockSize;
-    fLock = IOLockAlloc();
-    fBounce = (uint8_t *)IOMallocData(kBounce);
-    if (!fLock || !fBounce)
-        return false;
     // an internal disk, as the Mac's own: APFS and the system treat the container on it as the boot disk's
     OSDictionary *protocol = OSDictionary::withCapacity(2);
     OSDictionary *device = OSDictionary::withCapacity(2);

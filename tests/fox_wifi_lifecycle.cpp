@@ -106,7 +106,11 @@ static UInt64 mach_continuous_time();
 static void clock_interval_to_absolutetime_interval(unsigned,unsigned,UInt64 *);
 #endif
 #ifdef YUDI_WIFI_SKYWALK
-struct IOEventSource : OSObject {};
+struct IOEventSource : OSObject {
+    bool open = false;
+    void enable() { open = true; }
+    void disable() { open = false; }
+};
 static std::vector<IOEventSource *> activeQueues;
 static unsigned failSource;
 static bool gated=true;

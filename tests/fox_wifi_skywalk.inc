@@ -12,6 +12,7 @@ static bool blockTx, blockRx, noMemory, rejectSize;
 static IOSkywalkTxSubmissionQueue::Action callback;
 static OSObject *target;
 static IOSkywalkTxSubmissionQueue *submission;
+static bool asked;                       // the driver wants more packets
 
 IOSkywalkPacketBufferPool *IOSkywalkPacketBufferPool::withName(
     const char *name,OSObject *owner,unsigned kind,const PoolOptions *opt)
@@ -51,6 +52,12 @@ IOReturn IOSkywalkPacket::setDataOffsetAndLength(unsigned short offset,unsigned 
     return kIOReturnSuccess;
 }
 
+IOReturn IOSkywalkTxSubmissionQueue::requestDequeue(void *, unsigned)
+{
+    assert(open && loop.inGate());
+    asked = true;
+    return kIOReturnSuccess;
+}
 IOSkywalkTxSubmissionQueue *IOSkywalkTxSubmissionQueue::withPool(
     IOSkywalkPacketBufferPool *pool,unsigned count,unsigned index,OSObject *owner,
     Action action,void *ctx,unsigned flags)

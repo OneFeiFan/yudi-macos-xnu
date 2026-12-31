@@ -8,7 +8,7 @@
 
 当前有三个限制。
 
-* [启动脚本](../tools/device-launch/boot-probe.sh)给 `hostdisk` 绑定只读的安装载荷。[安装器](../tools/guest-install.sh.in)从 `/dev/rmd0` 读取并校验。这个设备没有可供访达浏览的普通文件系统。不能拿它换盘或开启写入。
+* [启动脚本](../tools/device-launch/boot-probe.sh)给 `hostdisk` 绑定只读安装载荷。[新盘安装器](../tools/gpu-native/launch/first-install.py)从 `/dev/rmd0` 读取、检查补齐块并验证归档，随后由[驱动安装器](../tools/gpu-native/launch/install-metal.sh)核对签名与安装结果。访达不能浏览这个块设备，保持只读。
 * 橙狐的现有 MTP 面向已挂载媒体目录。固定设备树的 `init.recovery.qcom.rc` 同时启动 ADB。[空闲省电修改](../tools/boot-menu/idle-mtp.patch)还可能在独立会话期间暂停无缆 MTP。不能假定 USB 一直在线，或自动开放整个用户目录。优先考虑 Android 文件管理器预先选中的副本和可移除介质。设备树有 `/usb_otg` 入口，实机读写仍待验。
 * [无线启动](../tools/boot-menu/wifi/auto.sh)当前先等站点进程。[访客网络](../tools/boot-menu/wifi/guest.sh)已支持无租约待机，持有唯一的 `guest.lock`。[网络进程](../tools/installer/network/xnu_net.c)在待机时只收 DHCP 和 ARP，降权后无法访问无线私有目录。
 
@@ -313,7 +313,7 @@ YUDI_PICK_ORANGEFOX="$B/menu-base" \
 
 ## 文件菜单联合装配
 
-此选项用于 B13 的 `fki-loans-v1` 实验包。工具链与输入见[独立启动联合装配](REC-JOINT-INPUT.md)。先按上一节增量重链。`INSTALLER` 指向同批解包目录，需含 `rec-radio/`、`rec-wlan/`、`rec-files/` 和 `rec/`。`STATE` 与 `FIRMWARE` 是本机记录和对应固件，`GUEST` 为原访客配套目录，`BRIDGE`、`PEN`、`SCAN` 是输入桥、笔和扫描配套，`ROUTE_KC` 是本批无线访客目录。使用绝对路径和全新的输出目录。
+此选项用于 B13 的 `fki-loans-v1` 实验包。旧版工具链与输入可在历史提交 `9bff44a` 的 `docs/REC-JOINT-INPUT.md` 中查阅。现行流程见[原生启动包](../tools/gpu-native/launch/README.md)。先按上一节增量重链。`INSTALLER` 指向同批解包目录，需含 `rec-radio/`、`rec-wlan/`、`rec-files/` 和 `rec/`。`STATE` 与 `FIRMWARE` 是本机记录和对应固件，`GUEST` 为原访客配套目录，`BRIDGE`、`PEN`、`SCAN` 是输入桥、笔和扫描配套，`ROUTE_KC` 是本批无线访客目录。使用绝对路径和全新的输出目录。
 
 ```bash
 set -eu

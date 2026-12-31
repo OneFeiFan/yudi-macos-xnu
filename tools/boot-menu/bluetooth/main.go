@@ -79,7 +79,7 @@ func start(port, node, firmware string, address []byte, slowOnly bool) (u *uart,
 		if r, err = u.boot(firmware, fast, address); err == nil {
 			return u, r, nil
 		}
-		u.f.Close()
+		u.close()
 		fmt.Printf("YUDI_BT_RETRY fast=%t %v\n", fast, err)
 	}
 	return nil, r, err
@@ -131,7 +131,7 @@ func up(args []string) error {
 		}
 		fmt.Printf("YUDI_BT_BONDS imported=%d\n", len(names))
 	}
-	fmt.Printf("YUDI_BT_READY hci%d rom=%s board=%x patch=%s nvm=%s baud=%d\n", index, r.Version.suffix(), r.Board, r.Patch, r.NVM, r.Baud)
+	fmt.Printf("YUDI_BT_READY hci%d rom=%s board=%x patch=%s nvm=%s baud=%d awake=%t\n", index, r.Version.suffix(), r.Board, r.Patch, r.NVM, r.Baud, u.awake)
 	model := ""
 	set := func(m string, on bool) {
 		if err := penMode(*touch, m, on); err != nil {

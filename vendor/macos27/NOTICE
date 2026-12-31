@@ -2,7 +2,8 @@ Source provenance
 
 The MIT sources are from xnulinux-gpu at commit
 b66bf45ddb202c483e1157edc0d0aaa62a3a75fc, directory macos27.
-bin/bv41.c and bin/asif2raw.py are copied unchanged.
+bin/bv41.c is copied unchanged. bin/asif2raw.py is adapted to pad the final
+short physical chunk at its mapped logical offset.
 scripts/02-assemble.sh, 03-asif2raw.sh, 04-verify.sh and lib/check_asif.py
 are adapted from the corresponding files there. See LICENSE for their MIT terms.
 

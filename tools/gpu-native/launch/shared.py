@@ -22,12 +22,25 @@ def need(test, message):
         raise ValueError(message)
 
 
+def desktop():
+    profile = json.loads((ROOT/'manifests/native-components.json').read_bytes())
+    need(profile['schema'] == 'yudi-desktop-v1' and profile['macos_build'] == '26B123'
+         and len(profile['files']) == 17, 'unexpected desktop profile')
+    for value in (profile['kernel'], profile['scan_abi'], *profile['files'].values()):
+        need(re.fullmatch('[0-9a-f]{64}', value), 'invalid desktop digest')
+    for name in profile['files']:
+        path = Path(name)
+        need(not path.is_absolute() and '..' not in path.parts and path.as_posix() == name
+             and name not in ('', '.', STOCK, DISK), 'invalid native entry '+name)
+    return profile
+
+
 def catalog():
     rows = json.loads((HERE/'shared-lock.json').read_text())
     stock = json.loads((ROOT/'manifests/native-rec.json').read_text())['stock_sha256']
     need(len(rows) == 53 and DISK not in rows and STOCK not in rows, 'shared inventory')
     rows[STOCK] = dict(mode='0600', sha256=stock)
-    native = json.loads((ROOT/'manifests/native-components.json').read_text())['files']
+    native = desktop()['files']
     for name, entry in rows.items():
         path = Path(name)
         need(not path.is_absolute() and '..' not in path.parts and path.as_posix() == name
@@ -87,7 +100,8 @@ def collect(args):
     files, missing = inspect_shared(args.shared, args.work_disk)
     rules = catalog()
     rules[DISK]['sha256'] = sha256(disk_line(args.work_disk)).hexdigest()
-    native = json.loads((ROOT/'manifests/native-components.json').read_text())['files']
+    profile = desktop()
+    native = profile['files']
     for name, digest in native.items():
         if name.startswith('modules/'):
             candidate = args.modules/Path(name).name
@@ -110,6 +124,7 @@ def collect(args):
         folder.mkdir(parents=True)
         receipt = dict(schema='rec-data-v1', bootable=False, complete=not missing,
                        missing=sorted(missing), files={})
+        receipt['profile'] = profile['schema']
         for name, source in sorted(files.items()):
             dest = folder/name
             need(dest.resolve() == dest and dest.is_relative_to(folder), 'unsafe destination')

@@ -120,6 +120,19 @@ class Tests(unittest.TestCase):
                     tool.build(base, output)
                 self.assertEqual(list(base.iterdir()), [])
 
+    def test_partial_physical_chunk_in_middle(self):
+        decoder = load("asif2raw", vendor / "bin" / "asif2raw.py")
+        with tempfile.TemporaryFile() as backing:
+            backing.write(b"abcdefghxy")
+            backing.seek(8)
+            short = decoder.read_chunk(backing, backing, 8, 8)
+            backing.seek(0)
+            full = decoder.read_chunk(backing, backing, 8, 8)
+            self.assertEqual(short+full, b"xy"+bytes(6)+b"abcdefgh")
+            backing.seek(9)
+            with self.assertRaisesRegex(ValueError, "short ASIF"):
+                decoder.read_chunk(backing, backing, 8, 8)
+
     def test_asif(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)

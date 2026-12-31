@@ -28,7 +28,7 @@ bash tools/reproduce/isolated.sh host "$P" "$OUT/host"
 bash tools/reproduce/isolated.sh wifi "$P" "$OUT/wifi"
 ~~~
 
-各组的 `files/receipt.json` 记录核对值。宿主组含 10 项，Wi-Fi 组含 5 项。实装蓝牙采用 Go 1.25.0 的原始编译参数，以 [版本差异](installed-bt.patch) 在临时目录生成实装对应的源码。开发树保留低速诊断入口。实装版不支持 `--slow-only`。
+各组的 `files/receipt.json` 记录核对值。宿主组含 10 项，Wi-Fi 组含 5 项。蓝牙直接编译本仓源码，使用 Go 1.25.0 和 `-trimpath -buildvcs=false -ldflags='-s -w -buildid='`，与本轮实机文件一致。
 
 显示桥从上游源码编出链接用的生产端库。原来的已链接程序不参与新构建。构建器核对直接依赖、强符号和各个提供者的符号版本。临时链接依赖不作为设备上的运行库交付。
 
@@ -50,7 +50,7 @@ bash tools/reproduce/host/display-modules.sh --native "$OUT/fki" "$OUT/display"
 
 ## 独立装配 REC 数据
 
-以下步骤只在需要独立重建时执行。先按上文构建本轮的宿主、Wi-Fi、FKI 与四个模块。`DEVICE` 指向配套的 macOS 橙狐设备仓。`WORK_DISK` 明确写成目标路径，如 `/data/local/tmp/yudi-test/work.img`。命令只生成该路径的文本行，不连接设备。
+以下步骤只在需要独立重建时执行。先按上文构建本轮的宿主、Wi-Fi、FKI 与四个模块。`DEVICE` 指向配套的 macOS 橙狐设备仓。`WORK_DISK` 明确写成目标路径，如 `/data/local/tmp/yudi-test/work.img`。命令只生成该路径的文本行，不连接设备。`KC` 指向[本轮 KC 构建目录](../../gpu-native/launch/README.md#离线复现)，其中应有 `kc.bin`。
 
 - `$P/runtime/ubuntu` 按原文件名放置 [Ubuntu ARM64 依赖表](runtime-ubuntu.json)中的 21 个发行包。使用 Ubuntu Ports 的 noble 与 resolute，过期版本可在 [Ubuntu 快照](https://snapshot.ubuntu.com/)按日期取回。`libexpat1` 来自 `20261212T000000Z` 的 noble-updates。另放 [lfdevs 的 Turnip 上游包](https://github.com/lfdevs/mesa-for-android-container/releases/tag/mesa-27.0.0-devel-20261025-r2) `mesa-for-android-container_27.0.0-devel-20261025-r2_debian_trixie_arm64.tar.gz`。构建器核对归档和库文件，仅读取对应的动态库。
 - `$P/runtime/compiler` 按原文件名放置 [编译工具包清单](producer.sha256)中的 Ubuntu 发行包。amd64 来自 jammy，arm64 来自 noble。[生产端库构建器](producer.py)在临时目录解包，使用 QEMU 和 ARM64 GCC 13.3 编译固定 Anland 提交，不安装系统工具。链接显示桥用的临时库不可充当实装库。
@@ -66,7 +66,7 @@ python3 -IB tools/reproduce/host/shared.py \
 python3 -IB tools/gpu-native/launch/shared.py \
     --shared "$OUT/shared/files" --host "$OUT/host/files" \
     --wifi "$OUT/wifi/files" --modules "$OUT/display" \
-    --work-disk "$WORK_DISK" --output "$OUT/data"
+    --firmware "$KC" --work-disk "$WORK_DISK" --output "$OUT/data"
 ~~~
 
-两步均输出 `files/` 和 `receipt.json`。第一步核对 55 项共享文件，摘要不符的来源只记录差异。第二步重新核对文件内容、权限、目标路径并合入 17 项原生组件。仅在有同轮独立生成的固件时为第二步指定 `--firmware` 目录。返回码 2 表示有缺项，其他错误看日志。当前结果为 55/55 与 71/72，后者缺 `firmware/kc.bin`。数据目录始终不可直接启动，不含启动探针或基础信任材料。
+两步均输出 `files/` 与 `receipt.json`。首步核对 55 项共享文件。次步按目标路径和权限装配 17 项原生组件。返回码 2 表示有缺项。本轮[开发基线](../../../manifests/native-components.json)核对结果为 72/72。数据目录不含启动探针和基础信任材料，不能直接启动。

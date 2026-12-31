@@ -30,11 +30,13 @@ python3 -IB tools/verify.py status --repo all
 
 [三仓配套](KERNEL.md)固定内核、恢复镜像和主仓版本。OrangeFox 启动环境加载[原生运行包](../tools/gpu-native/launch/README.md)，临时菜单接管启动、出帧检查和正常停机。图形使用 YudiGpu 与 TurnipMetal，显示桥仍使用 Anland 的生产端和共用协议。旧 Android 守护进程、旧跑分与主仓重复菜单已退役。恢复镜像原菜单的校验与构建输入仍须保留。
 
-## 接下来处理什么
+## 26B123 开发基线
 
-1. **旧归档依赖。** [独立数据装配](../tools/reproduce/host/README.md#独立装配-rec-数据)可生成全部 55 个共享文件，缺件按清单报告。主清单仍缺独立重建的 `kc.bin`。[正式启动包](../tools/gpu-native/launch/package.py)还依赖旧归档的探针和基础输入。不要从平板、旧包或旧构建目录取件填补缺口。
-2. **独立重建。** [独立构建说明](REC-AI-GUIDE.md)记录本轮实装比对。OrangeFox 全量构图和宿主 XNU 模块已完成，继续分开记录源码构建、成品摘要与设备验收。
-3. **实机验证。** 沿用同构建同条件结果。检查工具不连接设备，不授予切包或发布权限。渲染改动仍按专项约定逐轮完整验收，保留第一处严重故障。
+**2026-12-31 已验证。** [66 层新盘](BUILD-IMAGE.md)展开 Preboot，在单用户模式安装驱动并准备访客服务后，桌面包 `kit-4226137e145a7847` 冷启动到 Finder。WindowServer 已加载 TurnipMetal 和编译插件，面板可交互。[实机记录](../tools/gpu-native/launch/README.md#独立盘冷启动)同时保留恢复盘副本的对照结果。包号对应本次工作盘和打包器，换盘或改打包器后按新回执识别。
+
+- **日常开发。** [默认打包入口](../tools/gpu-native/launch/README.md#离线复现)按[17 项组件](../manifests/native-components.json)和 55 项共享文件核对。KC `bcefb120` 包含 0033、NFS 及驱动修复，保留签名校验。[退役记录](UPSTREAM-PORTS.md#2026-12-31-访客-kc-签名校验)保留旧信任补丁的出处。信任缓存由原厂输入与两项驱动生成，共 18,482 条。
+- **启动。** 新盘按[单用户初装](../tools/gpu-native/launch/README.md#从-66-层盘首次启动)使用 `--install-mode`。已有正常安装回执的工作盘直接使用默认桌面包。橙狐重启后核对工作盘、所选运行包和访客状态，再启用临时菜单。
+- **接续。** 同版本同条件沿用现有结果。只检查本次变更影响的部分，渲染改动沿用专项验收。[原正式配套](../manifests/native-rec.json)及[对应摘要](../manifests/native-paired.json)仅供配套核对。接手和同步预览不触发重制盘、重装或切包。
 
 **历史回放。** 旧组合菜单与切换生成器已经退出。音频、首次取件、[FIT1 启动回执](REC-FIT-START.md#离线回放)及历史双热点配对仍可独立核对。原镜像重建见[橙狐配方](../tools/reproduce/fox/README.md)。`status` 只列仍待复核的调用，登记问题不会豁免删除检查。
 

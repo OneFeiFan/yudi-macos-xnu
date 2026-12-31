@@ -10,6 +10,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import struct
+import sys
 
 HERE = Path(__file__).resolve().parent
 STOCK = '01332067965f721b7e6984348510b717ff346d253d7639212dcd9f6c6161afaf'
@@ -160,11 +161,18 @@ def verify(stock, result):
 
 def main():
     root = Path.cwd()/'scripts'
-    layout = json.loads((HERE.parents[1]/'rebuild/layout.json').read_text())
-    files = layout['installer']
-    for name in ('kc-build.py', 'fileset_kc.py', 'kc_reloc.py', 'kc_native.py'):
-        need(sha256((root/name).read_bytes()).hexdigest() == files['kernel/scripts/'+name][-1],
-             'installer input '+name)
+    if sys.argv[1:2] == ['--native-k27']:
+        import runpy
+        cfg = runpy.run_path(str(HERE.parents[2]/'gpu-native/build/native-kc.py'))
+        files = dict(cfg['TOOLS'])
+        files['kc-build.py'] = cfg['MEASURED']
+        sys.argv.pop(1)
+    else:
+        layout = json.loads((HERE.parents[1]/'rebuild/layout.json').read_text())
+        files = {n: layout['installer']['kernel/scripts/'+n][-1]
+                 for n in ('kc-build.py', 'fileset_kc.py', 'kc_reloc.py', 'kc_native.py')}
+    for name, expected in files.items():
+        need(sha256((root/name).read_bytes()).hexdigest() == expected, 'installer input '+name)
     path = root/'kc-build.py'
     source = path.read_text()
     # The original builder handles all other code, stand-ins and measurements.

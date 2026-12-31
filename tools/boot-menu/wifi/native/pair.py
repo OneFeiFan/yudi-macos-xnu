@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import struct
 
 HERE = Path(__file__).resolve().parent
 PREBOOT = HERE.parents[1]/'cpu-core/preboot.py'
@@ -62,8 +63,25 @@ def check_layout(image, sections):
 
 
 def check_kernel(image, kernel):
-    executable = runpy.run_path(str(PREBOOT.parent/'halt/trace/pair.py'))['executable']
-    check_layout(image, executable(kernel))
+    """Read executable sections directly, without loading the old trace kit."""
+    data = kernel.read_bytes()
+    magic, arch, subtype, kind, count = struct.unpack_from('<5I', data)
+    if (magic, arch, subtype & 0xffffff, kind) != (0xfeedfacf, 0x100000c, 2, 2):
+        raise ValueError('expected an arm64e kernel')
+    offset, sections = 32, {}
+    for _ in range(count):
+        cmd, size = struct.unpack_from('<II', data, offset)
+        if size < 8 or offset+size > len(data):
+            raise ValueError('invalid kernel command')
+        if cmd == 25:
+            for i in range(struct.unpack_from('<I', data, offset+64)[0]):
+                name, seg, va, n, pos = struct.unpack_from('<16s16sQQI', data, offset+72+i*80)
+                if seg.rstrip(b'\0') == b'__TEXT_EXEC':
+                    if pos+n > len(data):
+                        raise ValueError('truncated executable section')
+                    sections[name.rstrip(b'\0')] = va, data[pos:pos+n]
+        offset += size
+    check_layout(image, sections)
 
 
 def recipe(previous, nfs, turnip=None):

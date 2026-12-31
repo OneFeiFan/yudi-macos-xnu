@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
+from hashlib import sha256
+import json
+import plistlib
 from pathlib import Path
 import runpy
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 DIR = ROOT/'tools/gpu-native/launch'
@@ -12,6 +17,106 @@ PKG = runpy.run_path(str(DIR/'package.py'))
 HOST = 'yudi-gpu: chip 07030002, 192 GiB at 0x1000000000, tile memory'
 BRIDGE = 'source=shared snapshot=0 gpu_blits=2 sync_fd_sent=2 host_uploads=0 presented=12'
 FRAMES = '100,11,shared,1,0\n101,12,shared,1,0\n'
+
+
+class DesktopInputs(unittest.TestCase):
+    def test_wifi_stage_uses_project_scratch_and_measured_pins(self):
+        profile = PKG['PROBE']['SHARED']['desktop']()
+        pins = profile['files']
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            def channel(work):
+                self.assertEqual(work.parent, root/'out')
+                return profile['scan_abi'], {n: pins['rec-wifi/'+n] for n in ('link.sh', 'lease.sh')}
+            for name in pins:
+                item = root/'files'/name
+                item.parent.mkdir(parents=True, exist_ok=True)
+                item.touch()
+            with patch.dict(PKG['prepare'].__globals__, ROOT=root), \
+                    patch.dict(PKG['KIT']['REC'], channel=channel), \
+                    patch.dict(PKG['KIT'], check_files=Mock()) as kit:
+                files, raw = PKG['prepare'](root/'files')
+                kit['check_files'].assert_called_once_with(files, pins)
+            self.assertEqual(json.loads(raw)['components'], pins)
+            self.assertEqual(list((root/'out').iterdir()), [])
+
+
+class FirstBoot(unittest.TestCase):
+    def test_guest_power_accepts_exact_halt_only(self):
+        script = (DIR/'install-rec-power.sh').read_text()
+        plist = script.split("<<'PLIST'\n", 1)[1].split("\nPLIST\n", 1)[0]
+        args = plistlib.loads(plist.encode())['ProgramArguments']
+        self.assertEqual(args[:2], ['/bin/sh', '-c'])
+        cmd = '/bin/sync && /sbin/shutdown -h now'
+        self.assertIn(cmd, (DIR/'yudi-stop.sh').read_text())
+        self.assertIn("'" + cmd + "')", args[2])
+        # Substitute the case label as well as its action before simulating stdin.
+        stub = args[2].replace(cmd, 'echo HALT_REQUEST')
+        self.assertNotIn('shutdown', stub)
+        result = subprocess.run(['sh', '-c', stub], text=True, capture_output=True, check=True,
+                                input='echo ignored\necho HALT_REQUEST extra\necho HALT_REQUEST\n',
+                                timeout=5)
+        self.assertEqual(result.stdout.splitlines(), ['YUDI_REC_POWER_READY', 'HALT_REQUEST'])
+
+    def test_install_checks_match_load_and_default_stays_desktop(self):
+        for name, count in [('start.sh.in', 2), ('start-main.sh', 1), ('bridge-runtime.sh', 0)]:
+            original = (DIR/name).read_text()
+            self.assertEqual(PKG['launcher_script'](name), original)
+            single = PKG['launcher_script'](name, True)
+            self.assertEqual(single.count('boot-probe.sh" install'), count)
+            self.assertNotIn('boot-probe.sh" desktop', single)
+            self.assertEqual(single.replace('boot-probe.sh" install', 'boot-probe.sh" desktop'), original)
+
+
+class AppleStock(unittest.TestCase):
+    def test_exact_range_and_local_reuse(self):
+        stock = PKG['APPLE']
+        raw = b'fixture' * 50
+        compressed = zlib.compress(raw)[2:-4]
+        response = Mock(status=206, headers={'Content-Range': f'bytes 2-{len(compressed)+1}/500'})
+        response.geturl.return_value = stock['URL']
+        response.read.return_value = compressed
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        # A small, synthetic component exercises the same two digest checks.
+        with patch.dict(stock['download'].__globals__, FIRST=2, LENGTH=len(compressed), TOTAL=500,
+                        MEMBER_SIZE=len(raw), MEMBER_DIGEST=stock['sha384'](raw).hexdigest(),
+                        BASE_DIGEST=stock['sha256'](raw[25:]).hexdigest(), urlopen=Mock(return_value=response)):
+            with tempfile.TemporaryDirectory() as tmp:
+                target = Path(tmp)/'original'
+                stock['obtain'](target)
+                self.assertEqual(stock['read'](target), raw[25:])
+                stock['obtain'](target)
+                target.write_bytes(b'x'+raw[1:])
+                with self.assertRaisesRegex(ValueError, 'original Apple'):
+                    stock['obtain'](target)
+                self.assertEqual(target.read_bytes(), b'x'+raw[1:])
+                response.read.assert_called_once_with(len(compressed)+1)
+
+    def test_refuse_full_image_and_wrong_range(self):
+        stock = PKG['APPLE']
+        for status in (200, 206):
+            response = Mock(status=status, headers={'Content-Range': 'bytes 0-1/2'})
+            response.geturl.return_value = stock['URL']
+            response.__enter__ = Mock(return_value=response)
+            response.__exit__ = Mock(return_value=False)
+            with patch.dict(stock['download'].__globals__, urlopen=Mock(return_value=response)):
+                with self.assertRaisesRegex(ValueError, 'Refusing'):
+                    stock['download']()
+                response.read.assert_not_called()
+
+    def test_no_rec_archive_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shared = root/'shared'
+            shared.mkdir()
+            disk = '/data/local/tmp/new-test/work.img'
+            with self.assertRaisesRegex(ValueError, 'missing REC inputs'):
+                PKG['PROBE']['copy_shared'](shared, root, disk)
+            (shared/'boot-probe.sh').write_text('stale probe')
+            with self.assertRaisesRegex(ValueError, 'unexpected shared file'):
+                PKG['PROBE']['copy_shared'](shared, root, disk)
+            self.assertFalse((root/'boot-probe.sh').exists())
 
 
 class NativeLaunch(unittest.TestCase):
@@ -48,14 +153,46 @@ verify_frames
                 self.assertNotEqual(result.returncode,0)
                 self.assertNotIn('YUDI_SHARED_FRAME',result.stdout)
 
+    def test_first_install(self):
+        render = runpy.run_path(str(DIR/'first-install.py'))['render']
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive, payload = root/'metal.tgz', root/'payload'
+            archive.write_bytes(b'x'*4100)
+            payload.write_bytes(archive.read_bytes()+bytes(4092))
+            lock = json.loads((DIR/'metal-lock.json').read_bytes())
+            lock['archive'] = sha256(archive.read_bytes()).hexdigest()
+            (root/'metal-lock.json').write_text(json.dumps(lock))
+            (root/'install-metal.sh').write_bytes((DIR/'install-metal.sh').read_bytes())
+            with patch.dict(render.__globals__, HERE=root):
+                job = render(archive, payload)
+                self.assertIn('if=/dev/rmd0 of=blocks bs=4096 count=2', job)
+                self.assertIn('if=blocks of=metal.tgz bs=4100 count=1', job)
+                self.assertIn('/usr/bin/codesign --verify --deep --strict', job)
+                self.assertIn(' absent <<', job)
+                self.assertNotIn('of=/dev/', job)
+                subprocess.run(['sh','-n'], input=job, text=True, check=True)
+                payload.write_bytes(archive.read_bytes())
+                with self.assertRaisesRegex(ValueError, 'payload'):
+                    render(archive, payload)
+                archive.write_bytes(b'changed')
+                with self.assertRaisesRegex(ValueError, 'archive'):
+                    render(archive, payload)
+
     def test_binding(self):
-        old = {s:c*64 for s,c in zip(('modules/xnu.ko','firmware/kc.bin','firmware/trustcache.bin'),'abc')}
-        new = {s:c*64 for s,c in zip(old,'def')}
-        probe = ' '.join(old.values())+' '+('a'*16)+' rec_wifi_native=1'
-        result = PKG['bind'](probe,old,new)
-        self.assertTrue(all(pin in result for pin in new.values()))
-        with self.assertRaises(ValueError):
-            PKG['bind'](probe+' '+old['firmware/kc.bin'],old,new)
+        probe = PKG['PROBE']
+        disk = '/data/local/tmp/new-test/work.img'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'WORK-DISK').write_bytes(probe['SHARED']['disk_line'](disk))
+            for target, inode in [(disk, 0), (disk, True), (disk.replace('new-', 'old-'), 42)]:
+                with self.assertRaisesRegex(ValueError, 'work disk identity mismatch'):
+                    probe['render'](root, {}, None, target, inode)
+            with self.assertRaisesRegex(ValueError, 'explicit yudi work disk'):
+                probe['SHARED']['disk_line']('/data/local/tmp/../work.img')
+        for text in ('', '@KC_SHA@ @KC_SHA@'):
+            with self.assertRaisesRegex(ValueError, 'one probe field'):
+                probe['change'](text, '@KC_SHA@', 'a'*64)
 
     def test_guest_gpu_gate(self):
         s=(DIR/'start-main.sh').read_text()

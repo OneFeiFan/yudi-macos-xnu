@@ -103,20 +103,30 @@ static void native(IOService &provider)
         // macOS sees association, link and completion, and owns the traffic.
         assert(lastLink && !wiredPoll() && !host.active);
         assert(events==(std::vector<unsigned>{YW_ASSOC_DONE,YW_LINK_STATUS,YW_CONNECTED})); events.clear();
+        // The family opens no queue by itself. Closed, en2 is up and mute.
+        assert(submission->open && s->getTxCompQueue()->open && s->getRxCompQueue()->open);
+        asked=false; now+=300; wakeMock->delay=0; wakeMock->fn(wakeMock->target,wakeMock);
+        assert(asked && events==std::vector<unsigned>{0x27}); events.clear(); // still hears the access point
+        for (int i=0;i<3;i++) { now+=300; wakeMock->delay=0; wakeMock->fn(wakeMock->target,wakeMock); }
+        assert(events.empty());                                               // not with every tick
     };
-    auto leave=[&] {
-        assert(s->setWCL_LEAVE_NETWORK(nullptr)==kIOReturnBusy);
+    auto leave=[&](bool hold=false) {
+        // Accepted at once: WCL drops a change of networks over a busy leave.
+        assert(!s->setWCL_LEAVE_NETWORK(nullptr));
         queryBss(0);
-        assert(!lastLink && !registeredBSD && wakeMock->delay==100);
+        // en2 stays, silent. The family cannot take a second one beside it.
+        assert(!lastLink && registeredBSD && !submission->open && wakeMock->delay==100);
         wiredDrain(); bool up; assert(lane.beginCarrier(up) && up); lane.endCarrier(up,true); assert(wiredPoll()); lane.endPoll();
         // A click before the old link is gone waits its turn.
-        assert(click(5,0,0,nullptr,0)==kIOReturnBusy);
+        if (hold) assert(!click(5,0,0,nullptr,0) && !host.active);
         radioFlags=YW_RADIO_ON;
         yw_station_query live{{YW_STATION_ABI,YW_READY,{YW_RADIO_ON,0,0}},reported};
         auto q=departureSlot.ticket; q.status=YW_READY;
         assert(yw_depart_ack(&departureSlot,&q,mach_continuous_time(),3000,&live));
         now+=100; wakeMock->delay=0; wakeMock->fn(wakeMock->target,wakeMock);
-        assert(!s->setWCL_LEAVE_NETWORK(nullptr)); events.clear();
+        assert(host.active == (hold ? YW_JOIN : 0));
+        if (!hold) assert(!s->setWCL_LEAVE_NETWORK(nullptr));
+        events.clear();
     };
 
     // Nothing has been seen yet: refused, without harming the first real try.
@@ -130,19 +140,17 @@ static void native(IOService &provider)
     connected(5,YW_SEC_OPEN,nullptr,0);
     leave();
 
-    // A successful deregistration and the disappearance of the old BSD
-    // endpoint need not be synchronous. Test this independently of the AP.
+    // The next network uses the same interface and queues.
     scan();
     const auto beforeBind=bindCalls;
-    lingeringBSD=true;
     factoryStep=0;
-    assert(click(5,0,0,nullptr,0)==kIOReturnNotReady);
-    assert(!registeredBSD && !host.active && !lastLink && activeQueues.empty());
-    assert(bindCalls==beforeBind);
-    std::printf("LINGERING_BSD refused=1 queues_created=%u\n",unsigned(factoryStep));
-    lingeringBSD=false;
     assert(!click(5,0,0,nullptr,0));
     connected(5,YW_SEC_OPEN,nullptr,0);
+    assert(bindCalls==beforeBind && !factoryStep);
+    // Straight from one network to another.
+    leave(true);
+    connected(5,YW_SEC_OPEN,nullptr,0);
+    std::printf("SAME_INTERFACE binds=%u queues_created=%u held_join=1\n",unsigned(bindCalls-beforeBind),unsigned(factoryStep));
     leave();
 
     // WPA2 with the PMK from the keychain, then the typed passphrase, WPA3.
@@ -201,7 +209,7 @@ static void native(IOService &provider)
     const unsigned beforeRx=rxDone, beforeReturn=rxReturned, beforeRead=received;
     const unsigned beforePrepare=prepareCalls;
     const unsigned reads=hostRx, writes=hostTx;
-    failPrepare=true; dataTick(1); failPrepare=false;
+    failPrepare=true; dataTick(10); failPrepare=false;
     assert(prepareCalls==beforePrepare+1 && rxReturned==beforeReturn+1 && received==beforeRead);
     for (auto fragments : {0u,2u}) {
         prepareFragments=fragments;
@@ -242,12 +250,13 @@ static void native(IOService &provider)
     auto offer=[&] { return callback(target,submission,&packet,1,target); };
     const auto txBefore=txDone, sentBefore=sent;
     sendCount=64;
-    request.fragments=2; assert(!offer()); request.fragments=1;
-    request.capacity=79; assert(!offer()); request.capacity=2048;
-    request.bytes[request.start+6]^=2; assert(!offer()); request.bytes[request.start+6]^=2;
-    assert(sent==sentBefore);
+    // What cannot be sent is completed, or it would hold up the queue.
+    request.fragments=2; assert(offer()==1); request.fragments=1;
+    request.capacity=79; assert(offer()==1); request.capacity=2048;
+    request.bytes[request.start+6]^=2; assert(offer()==1); request.bytes[request.start+6]^=2;
+    assert(sent==sentBefore && txDone==txBefore+3);
     blockTx=true;
-    assert(offer()==1 && !offer() && sent==sentBefore+1 && txDone==txBefore);
+    assert(offer()==1 && !offer() && sent==sentBefore+1 && txDone==txBefore+3);
     memcpy(incoming,&mac,6);
     // Same frame length as the interrupted host copy. The mock only sees
     // the station scratch. Check that the stack still sees the exact tail.
@@ -255,10 +264,10 @@ static void native(IOService &provider)
     rxLength=70;
     receiveCount=70;
     dataTick(10);
-    assert(receiveCount==70 && txDone==txBefore && sent==sentBefore+1);
+    assert(receiveCount==70 && txDone==txBefore+3 && sent==sentBefore+1);
     blockTx=false;
     dataTick(10);
-    assert(!receiveCount && txDone==txBefore+1 && sent==sentBefore+1);
+    assert(!receiveCount && txDone==txBefore+4 && sent==sentBefore+1);
     assert(rxDone==beforeRx+2 && rxReturned==beforeReturn+8);
     assert(hostRx==reads+5 && hostTx==writes+1);
     incoming[YW_FRAME_BYTES-1]=0xeb;
@@ -280,14 +289,14 @@ static void native(IOService &provider)
         now+=delay; wakeMock->delay=0; wakeMock->fn(wakeMock->target,wakeMock);
     };
     receiveCount=0;
-    for (unsigned i=0;i<12;++i) wakeData(i ? 10 : 1);
+    for (unsigned i=0;i<12;++i) wakeData(10);
     assert(lastLink && !departureSlot.ticket.status);
     noMemory=true;
     for (unsigned i=0;i<7;++i) wakeData(10);
     assert(lastLink && !departureSlot.ticket.status);
     wakeData(10);
     noMemory=false;
-    assert(!lastLink && !registeredBSD);
+    assert(!lastLink && registeredBSD && !submission->open);
     assert(yw_depart_same(&ticket,&departureSlot.ticket) && departureSlot.ticket.status==YW_PENDING);
     leave();
     scan(); assert(!click(5,0,0,nullptr,0)); connected(5,YW_SEC_OPEN,nullptr,0); leave();

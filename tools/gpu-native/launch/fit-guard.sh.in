@@ -1,0 +1,18 @@
+# FIT1 is tied to both the kernel already running and the kernel on disk.
+# Keep plain "start.sh --check" hardware-independent for staging and recovery.
+phase=fit_pair
+fit_digest() {
+    fit_sum=$(sha256sum "$1") || fail "FIT1 unreadable $3"
+    [ "${fit_sum%% *}" = "$2" ] || fail "FIT1 mismatched $3"
+}
+[ "$(getprop init.svc.recovery)" = running ] &&
+    [ "$(getprop ro.product.device)" = yudi ] &&
+    [ "$(getprop twrp.user.0.decrypt)" = 1 ] || fail 'FIT1 needs decrypted yudi recovery'
+fit_slot=$(getprop ro.boot.slot_suffix) || fail 'FIT1 missing slot'
+case "$fit_slot" in _a|_b) ;; *) fail 'FIT1 invalid slot' ;; esac
+fit_boot=/dev/block/by-name/boot$fit_slot
+[ -b "$fit_boot" ] || fail 'FIT1 missing boot partition'
+fit_digest /sys/kernel/notes @FIT_NOTES@ running-kernel
+fit_digest "$fit_boot" @FIT_BOOT@ slot-boot
+fit_digest "$here/modules/xnu.ko" @MODULE_SHA@ module
+printf 'YUDI_FIT_PAIR_OK slot=%s kernel=%s boot=%s module=%s\n' "$fit_slot" @FIT_ID@ @FIT_TAG@ @FIT_MOD@

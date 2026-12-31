@@ -4,14 +4,21 @@
 
 用法: asif2raw.py <asif.img> <disk.raw> [期望大小]
 
-关键点：ASIF 末尾可能是未分配区，read() 会返回空。
-      必须按 img.size 补零，绝不能 break —— 否则会丢尾部（备份 GPT 就在那里）。
+按逻辑块转换，物理文件的末块可能对应虚拟磁盘中间的任意位置。
 """
 import os
 import sys
 import time
 
-from dissect.hypervisor.disk.asif import ASIF
+def read_chunk(reader, backing, chunk_size, size):
+    """Only the final *physical* ASIF chunk may end inside a virtual read."""
+    buf = reader.read(size)
+    if len(buf) == size:
+        return buf
+    end = os.fstat(backing.fileno()).st_size
+    if not buf or backing.tell() != end or len(buf) != end % chunk_size:
+        raise ValueError("Unexpected short ASIF read")
+    return buf.ljust(size, b"\0")
 
 
 def main() -> int:
@@ -22,7 +29,9 @@ def main() -> int:
     src, dst = sys.argv[1], sys.argv[2]
     expect = int(sys.argv[3]) if len(sys.argv) > 3 else None
 
-    img = ASIF(open(src, "rb"))
+    from dissect.hypervisor.disk.asif import ASIF
+    backing = open(src, "rb")
+    img = ASIF(backing)
     print(f"virtual disk : {img.size} bytes ({img.size / 2**30:.2f} GiB)")
     print(f"chunk        : {img.chunk_size}   block: {img.block_size}   guid: {img.guid}")
     if expect is not None and expect != img.size:
@@ -31,12 +40,12 @@ def main() -> int:
 
     total = 0
     t0 = time.time()
-    with img.open() as reader, open(dst, "wb") as out:
+    with backing, img.open() as reader, open(dst, "xb") as out:
         while total < img.size:
-            n = min(16 << 20, img.size - total)
-            buf = reader.read(n)
-            if not buf:                       # 未分配/零块：补零，不退出
-                buf = b"\0" * n
+            # AlignedStream advances by the requested length even on a short
+            # backing read. Never let one short chunk shift later extents.
+            n = min(img.chunk_size, img.size - total)
+            buf = read_chunk(reader, backing, img.chunk_size, n)
             out.write(buf)
             total += len(buf)
             if total % (1 << 30) < (16 << 20):

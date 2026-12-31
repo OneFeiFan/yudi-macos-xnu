@@ -1,0 +1,27 @@
+{
+  "display_object": "fe6fa2d38c761da6a0561e4a4a66a5afcff5289386710a205306e275c3874d3a",
+  "files": {
+    "bin/display-bridge": "38492e3bf315944a74c2908437a62e010e3cb05330d5d09424fc10d3600a301d",
+    "bin/yudi-gpu": "deebe4dbe71afa2fcc73cde32c5ead8834bad84fe7afcd194a994d9dfd105b92",
+    "bin/yudi-gpu-probe": "0c146864488e85a9f229f40128c7985518bf195ed9b7247e35fde9d26d4e0183",
+    "firmware/kc.bin": "193947df22e3ab7db31e56ac97a2fc6a582e437b4381eb02042981244a4c3f05",
+    "gpu.sh": "8c817a1ba65243005d0d6a6e829b42f3a17fa9787b0f8d9cb8146a27a78ba625",
+    "modules/xnu.ko": "7652618e9ec5db5b75d77445a51be75155822dc5352365f2a16afda824f76d93",
+    "modules/yudi_gpu.ko": "322cd227e3583041c470163045bb899d1907fd8dd8545162cf16ac96a5627d2a",
+    "rec-wifi/guest.sh": "21817d22f83af420e5251692729aac34ea6d90e8d6b3a7349b63b00168288718",
+    "rec-wifi/lease.sh": "5e7ed25aac74c284209bbda4131a33688f029a387268c4c5632b4f37fa2a8e67",
+    "rec-wifi/link.sh": "44966889ad2798e946c543b4275521f5107ea96d440188c5817599a34624c7cb",
+    "rec-wifi/wpa_supplicant": "3e8d3509bb7000f0bdab602187bbb6201be1cbf10a5a2ccdfe864ad047029174",
+    "rec-wifi/xnu-net": "77bb82efd54a94cbfad6a415d4b8ab0295ddf467f391495abc8be311b822a8d5",
+    "rec/yudi-bt": "d0104df572e4cd3f71e425a9657ff3a3e2d67da85ddea1b8504c02d9c58b8c3e",
+    "rec/yudi-bt.sh": "c1dfb3ea7dd8c050deabd44c20624e0817b9968fa97631fc389d0642a625060d",
+    "rec/yudi-host": "6d18e192721d4095b0c02a32aa00a1a938871c8e05c4d4e95aadefda0fe7e493",
+    "rec/yudi-native-display": "2f13b7031f8b4ed9e4eb8aba9f844431fdad938ef4fd99394f3125355bb552cd",
+    "rec/yudi.sh": "ca28570218fa83147fab423d755883c1c11d4a34f6dd0b6d7c9b6b21c3e73709"
+  },
+  "kernel": "5a709031aa664293cc704d8e70c7a7c92ba43deaa4b0f8b252e8dc63a5ff7893",
+  "pen_object": "6896877e82075067655001dc483406f9693e23b0d3c15c986bfeb6ebfcf659df",
+  "schema": 1,
+  "packager_sha256": "f495bc5d2c51efe79d1feae2ebef7eda9caff21a6f5bbc107d5d9b896258f73f",
+  "trustcache_sha256": "2ee3d8181c79fcd2b5af28ca6b6508909b02e6387ea0bb247eb22260d4b883dd"
+}

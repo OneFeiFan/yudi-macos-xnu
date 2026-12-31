@@ -1,5 +1,17 @@
 # yudi 上游移植清单
 
+## 2026-12-31 独立盘集成
+
+[重链接工具](../tools/gpu-native/build/relink-k27.py)在同轮 k27 源码副本上应用 0033、FKI 内存与宿主事件改动，重编 11 个受影响单元。[原生 KC 装配](../tools/gpu-native/build/native-kc.py)按固定顺序链接 XnuCPU、XnuDisk、YudiGpu、XnuDisplay、XnuEAN、XnuInput 和 XnuEthernet，保留 NFS 与签名校验。新内核、KC 及全部宿主组件的摘要见[开发基线](../manifests/native-components.json)。首次安装和早期 WindowServer 退出见[新盘记录](../tools/gpu-native/launch/README.md#新盘首次安装)。
+
+## 2026-12-31 访客 KC 签名校验
+
+**已移除旧信任补丁。** 主仓 `0938318` 的 [0003 启动补丁](../source/xnulinux/xnu-patches/0003-linux64-boot-without-iboot.patch)曾改变程序执行、库验证和内存映射遇到签名拒绝时的处理。现行源码保留 XNU 的判定和原有信任缓存加载逻辑。旧版由 Git 历史保存，补丁文件 SHA-256 为 `f5de437042f06ea7e2533a86b8e417ee4c89878206dfa1060b7aaa69dd5dc0ea`。增量构建发现旧逻辑残留时，会在写回前报告具体文件。
+
+**实机依据。** 新编 KC 的 SHA-256 为 `fbff7651232375d99d3b91ea4db21fd0118a17ad17ea9e6466bab5f661d7cfba`。使用 12 月 31 日的 XnuDisk 和网络驱动修复、原运行包的 `trustcache.bin` 及 26B123 工作盘副本，从 OrangeFox 启动后看到了桌面和 Dock。WindowServer、Finder、Dock 均在运行，关机时访客正常卸载系统卷并退出。该次启动未包含 0033。当前补丁序列在初次和增量应用后，涉及签名处理的三个 C 文件均与实测源码逐字节一致。
+
+**复核条件。** 本次只验证了上述组合进入桌面，未对照启用旧补丁的版本，也未覆盖全新系统盘、其他系统版本及所有应用。后续若同一程序稳定复现加载失败，先核对实际加载的 KC、系统版本、信任缓存与签名拒绝日志。没有对应证据时不恢复旧逻辑。
+
 ## 2026-12-30 XNULinux 主分支复核
 
 将 `1b3b8f8` 至 `e1aacf6` 的 13 个提交与当前 yudi 源码核对。采用 `e5dd545` 的 [NECP 策略匹配修复](../source/xnulinux/xnu-patches/0033-linux64-necp-signing-identifier-without-an-application.patch)。策略只提供签名标识时也核对该标识，应用 UUID 与签名标识同时存在时仍逐项匹配。用固定 XNU 源码验证了补丁重放和 13 组匹配条件。本次校验范围是源码，设备和配套 KC 沿用实装版本。[上游提交](https://github.com/AFK-surf/xnulinux/commit/e5dd545f0ff7456d614d237709841d855dbf0a63)
@@ -17,15 +29,15 @@
 
 ## 2026-12-18 宿主 M2V 直接通信
 
-[单会话命令环](../source/xnulinux/gpu/xnu-m2v-remote/README.md) 使用 XnuDrm 建立共享映射，渲染命令和回执直接经过共享内存。独立宿主不链接 VirGLRenderer，未替换桌面服务。Linux 模型已验证跨进程像素、回收和渲染进程退出，仍待实机验证。[本轮结果](../manifests/host-m2v-ring-20261218.json)
+[单会话命令环](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/source/xnulinux/gpu/xnu-m2v-remote/README.md) 使用 XnuDrm 建立共享映射，渲染命令和回执直接经过共享内存。独立宿主不链接 VirGLRenderer，未替换桌面服务。Linux 模型已验证跨进程像素、回收和渲染进程退出，仍待实机验证。[本轮结果](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/manifests/host-m2v-ring-20261218.json)
 
 ## 2026-12-18 宿主 M2V 映射
 
-[方案二映射实验](../source/xnulinux/gpu/xnu-m2v-remote/README.md) 复用 XnuDrm 的 MAP 和 UNMAP 语义。Linux 双进程模型通过普通缓冲的像素与提前释放检查。独立的 DMA16 映射库已在 GNU/Linux x86_64 和 ARM64 链接，仍需实机验证。默认构建和设备保持原样。[验证数据及边界](../manifests/host-m2v-map-20261218.json)
+[方案二映射实验](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/source/xnulinux/gpu/xnu-m2v-remote/README.md) 复用 XnuDrm 的 MAP 和 UNMAP 语义。Linux 双进程模型通过普通缓冲的像素与提前释放检查。独立的 DMA16 映射库已在 GNU/Linux x86_64 和 ARM64 链接，仍需实机验证。默认构建和设备保持原样。[验证数据及边界](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/manifests/host-m2v-map-20261218.json)
 
 ## 2026-12-17 宿主渲染实验
 
-[方案二的离线移植](../source/xnulinux/gpu/xnu-m2v-remote/README.md) 补入此前遗漏的命令传递目录。两个 Linux 进程间已验证普通 BGRA 清屏、共享缓冲和异步释放。Linux ARM64 已交叉链接，尚未实机运行。默认实机套件未变。[来源和范围](../manifests/host-m2v-20261217.json)
+[方案二的离线移植](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/source/xnulinux/gpu/xnu-m2v-remote/README.md) 补入此前遗漏的命令传递目录。两个 Linux 进程间已验证普通 BGRA 清屏、共享缓冲和异步释放。Linux ARM64 已交叉链接，尚未实机运行。默认实机套件未变。[来源和范围](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/manifests/host-m2v-20261217.json)
 
 ## 2026-12-12 实机候选
 
@@ -84,7 +96,7 @@ Metal 前端和 Rust 桥成对更新。[上游 #158](https://github.com/AFK-surf
 本次在独立目录中对比了从未打补丁的 k27 和原有 5 个补丁两种起点。应用全部 23 个补丁后，涉及的 73 个文件与实际编译输入一致。再次处理已匹配的补丁树时没有重写源码。模拟源文件冲突时，脚本报错且保留了原文件。
 
 - 使用 [访客重建脚本](../source/xnulinux/scripts/vm-xnu-rebuild.sh) 处理配套的 k27 构建树。内核变大后重新求段地址。只有预链接 XML 超出容量时才压缩标签缩进，并在比较两次解析结果后再次检查段边界。保留原有驱动条目和完整性校验。
-- [Metal 构建](../tools/build-guest-metal.sh) 在固定版本的 metal2vulkan 上先覆盖 yudi 源码，再应用 0006–0008。保留现有 arm64e 加载路径。新旧 C 头和 Rust 库不能混用。
+- [Metal 构建](https://github.com/OneFeiFan/yudi-macos-xnu/blob/9bff44ab599ad94904f116ed48c3e9163eabacee/tools/build-guest-metal.sh) 在固定版本的 metal2vulkan 上先覆盖 yudi 源码，再应用 0006–0008。保留现有 arm64e 加载路径。新旧 C 头和 Rust 库不能混用。
 - 本次 [构建记录](../manifests/upstream-ports-20261212.json) 列出本地离线产物与输入版本。GitHub 宿主和 Metal 工作流分别生成对应架构的组件，均不生成整张系统盘。KC 的本地离线链接使用已有的匹配 k27 构建环境。
 - 离线用例可从仓库根目录运行 `python3 -B -m unittest discover -s tests -p 'test_hosted_frames.py'` 和 `python3 -B -m unittest discover -s tests -p 'test_host_receipt.py'`。输入用例位于 `source/xnulinux/tests/tools/test_xnu_input.py`。
 - [四段散页用例](../tools/guest-tests/README.md#区分连续映射与四段散页)已取得同一会话的真实 MAP、完整读回和 UNMAP 回执。[实机数据](../manifests/upstream-device-20261212.json)分开记录初版组合负载和视频分配改动后的专项验证。

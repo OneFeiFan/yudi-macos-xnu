@@ -47,10 +47,11 @@ class SharedFiles(unittest.TestCase):
             (root/source).write_bytes(name.encode())
             files[name] = record(name.encode())['sha256']
         files['firmware/test.bin'] = record(b'example')['sha256']
-        (root/'manifests/native-components.json').write_text(json.dumps(dict(files=files)))
+        self.profile = dict(schema='yudi-desktop-v1', files=files)
 
     def collect(self):
-        with patch.dict(SHARED['collect'].__globals__, ROOT=self.root, catalog=lambda: self.lock), \
+        with patch.dict(SHARED['collect'].__globals__, ROOT=self.root, catalog=lambda: self.lock,
+                        desktop=lambda: self.profile), \
                 redirect_stdout(StringIO()):
             return SHARED['collect'](self.args)
 
@@ -86,6 +87,38 @@ class SharedFiles(unittest.TestCase):
             f = self.args.output/'files'/name
             self.assertEqual(record(f.read_bytes(), format(f.stat().st_mode & 0o777, '04o')), rule)
         self.assertEqual(receipt['files']['bin/ui']['mode'], '0700')
+
+    def test_desktop_uses_direct_host_and_firmware_inputs(self):
+        self.args.firmware = self.root/'firmware'
+        self.args.firmware.mkdir()
+        (self.args.firmware/'test.bin').write_bytes(b'example')
+        for name in ('bin/yudi-gpu-probe', 'rec/yudi-bt', 'firmware/kc.bin'):
+            item = (self.root if name.startswith('firmware/') else self.args.host)/name
+            item.parent.mkdir(parents=True, exist_ok=True)
+            item.write_bytes(name.encode())
+            self.profile['files'][name] = record(name.encode())['sha256']
+        self.assertTrue(self.collect())
+        receipt = json.loads((self.args.output/'receipt.json').read_text())
+        self.assertEqual(receipt['profile'], 'yudi-desktop-v1')
+        for name, pin in self.profile['files'].items():
+            self.assertEqual(receipt['files'][name]['sha256'], pin)
+        self.args.output = self.root/'out/bad'
+        (self.args.host/'rec/yudi-bt').write_bytes(b'previous')
+        with self.assertRaisesRegex(ValueError, 'changed component rec/yudi-bt'):
+            self.collect()
+
+    def test_desktop_lock_is_standalone(self):
+        profile = SHARED['desktop']()
+        self.assertEqual(len(profile['files']), 17)
+        self.assertNotIn('overrides', profile)
+        local = self.root/'manifests/native-components.json'
+        with patch.dict(SHARED['desktop'].__globals__, ROOT=self.root):
+            local.write_text(json.dumps(profile))
+            self.assertEqual(SHARED['desktop'](), profile)
+            del profile['files']['firmware/kc.bin']
+            local.write_text(json.dumps(profile))
+            with self.assertRaisesRegex(ValueError, 'desktop profile'):
+                SHARED['desktop']()
 
     def test_reject_untrusted_inputs(self):
         for path in ('../work.img', '/data/local/tmp/../work.img', DISK+'\n', '/dev/block/sda'):

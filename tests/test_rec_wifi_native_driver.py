@@ -186,7 +186,7 @@ int main() {
                     '-DYUDI_WIFI_SKYWALK=1', unit, work/'client.o', '-o', work/'test'], check=True)
             out = sp.run([work/'test'], env={'YUDI_NATIVE': '1'}, check=True, timeout=20, text=True, stdout=sp.PIPE).stdout
             self.assertIn('NATIVE-DRIVER OK', out)
-            self.assertIn('LINGERING_BSD refused=1 queues_created=0', out)
+            self.assertIn('SAME_INTERFACE binds=0 queues_created=0 held_join=1', out)
 
 
 if __name__ == '__main__':

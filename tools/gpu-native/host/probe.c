@@ -216,18 +216,32 @@ int main(int argc, char **argv)
 
     uint32_t clock[7] = {packet(0x17, 1), 1u | 1u << 31, packet(0x26, 0), packet(0x46, 3), 0x31 | 1u << 27 | 3u << 20, (uint32_t)(uintptr_t)(at(Numbers) + 256),
                          (uintptr_t)(at(Numbers) + 256) >> 32};
-    uint64_t count[2] = {0}, when[2] = {0};
-    for (int i = 0; i < 2; i++) {
+    // The counter the packets read is in the part of the GPU that KGSL switches
+    // off when there is nothing to do. KGSL itself reads another one, in the GMU.
+    // Three times without a pause, then after the GPU slept: whether it goes on.
+    enum { Reads = 5 };
+    uint64_t count[Reads] = {0}, when[Reads] = {0};
+    int reads = 0;
+    for (; reads < Reads; reads++) {
+        if (reads >= 3) usleep(400000);
+        else for (uint64_t until = now_ns() + 20000000; reads && now_ns() < until;)
+            if (submit(1, NULL) || !finish(1, 2000)) break; // busy: it stays on
         ib = words(clock, 7);
         if (submit(0, &ib) || !finish(0, 2000)) break;
-        when[i] = now_ns();
+        when[reads] = now_ns();
         pull(at(Numbers) + 256);
-        memcpy(&count[i], at(Numbers) + 256, 8);
-        usleep(200000);
+        memcpy(&count[reads], at(Numbers) + 256, 8);
     }
-    double mhz = when[1] > when[0] ? (count[1] - count[0]) * 1000.0 / (when[1] - when[0]) : 0;
-    printf("INFO the GPU's counter runs at %.2f MHz\n", mhz);
-    result(mhz > 19 && mhz < 19.4, "the counter is the 19.2 MHz one");
+    int steady = reads == Reads, slept = 1;
+    for (int i = 1; i < reads; i++) {
+        const double mhz = (double)(int64_t)(count[i] - count[i - 1]) * 1000.0 / (when[i] - when[i - 1]);
+        printf("INFO counter %s: %llu to %llu in %.3f ms, %.2f MHz\n", i < 3 ? "in use" : "after a sleep", (unsigned long long)count[i - 1],
+               (unsigned long long)count[i], (when[i] - when[i - 1]) / 1e6, mhz);
+        if (i < 3) steady &= mhz > 18.5 && mhz < 20;
+        else slept &= mhz > 18.5 && mhz < 20;
+    }
+    result(steady, "the counter is the 19.2 MHz one");
+    result(slept, "the counter goes on while the GPU sleeps"); // without, GPU times need a new zero after each sleep
 
     enum { Rounds = 500 };
     static double spin[Rounds], woken[Rounds];

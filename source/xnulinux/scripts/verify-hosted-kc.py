@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only offline checks for yudi's eight native k27 fileset entries."""
+"""Read-only offline checks for yudi's hosted and native GPU k27 fileset entries."""
 import argparse
 import hashlib
 import hmac
@@ -11,6 +11,8 @@ import sys
 
 DRIVERS = ('XnuCPU', 'XnuCpuMetal', 'XnuDisk', 'XnuDisplay',
            'XnuDrm', 'XnuEAN', 'XnuEthernet', 'XnuInput')
+
+NATIVE = ('XnuCPU', 'XnuDisk', 'YudiGpu', 'XnuDisplay', 'XnuEAN', 'XnuInput', 'XnuEthernet')
 
 
 def verify_memory_contract(kc, data, split, loans=False):
@@ -33,7 +35,7 @@ def verify_memory_contract(kc, data, split, loans=False):
             raise ValueError('Invalid FKI memory handoff initializer')
 
 
-def verify(dvm, kc_path, split=False, loans=False):
+def verify(dvm, kc_path, split=False, loans=False, *, native=False):
     sys.path.insert(0, str(dvm / 'scripts'))
     from fileset_kc import Kernelcache
 
@@ -47,7 +49,9 @@ def verify(dvm, kc_path, split=False, loans=False):
     xml = data[start:start + section['size']].split(b'\0', 1)[0]
     entries = plistlib.loads(xml)['_PrelinkInfoDictionary']
     bundles = []
-    for name in DRIVERS:
+    if native and set(kc.entries).intersection({'org.xnulinux.driver.XnuCpuMetal', 'org.xnulinux.driver.XnuDrm'}):
+        raise ValueError('retired graphics present')
+    for name in (NATIVE if native else DRIVERS):
         bundle = 'org.xnulinux.driver.' + name
         image = kc.macho(bundle)
         magic, cpu, subtype, kind = struct.unpack_from('<4I', data, image['header_at'])
@@ -76,5 +80,7 @@ if __name__ == '__main__':
     parser.add_argument('kc', type=Path)
     parser.add_argument('--fki-extents', action='store_true')
     parser.add_argument('--fki-loans', action='store_true')
+    parser.add_argument('--native-gpu', action='store_true')
     args = parser.parse_args()
-    print(json.dumps(verify(args.dvm.resolve(), args.kc, args.fki_extents, args.fki_loans), indent=2))
+    print(json.dumps(verify(args.dvm.resolve(), args.kc, args.fki_extents, args.fki_loans,
+                            native=args.native_gpu), indent=2))
