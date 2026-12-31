@@ -95,6 +95,7 @@
         "source/xnulinux/kexts/XnuDisplay/XnuDisplay.cpp",
         "source/xnulinux/kexts/XnuDisplay/CursorPlane.h",
         "tools/boot-menu/trackpad/cursor-plane.h",
+        "source/xnulinux/shared_scanout.h",
         "source/xnulinux/xnu-ko/panel.h",
         "source/xnulinux/fki-memory/panel-host.patch",
         "tools/boot-native/panel-kms.h",
