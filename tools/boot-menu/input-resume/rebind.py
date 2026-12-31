@@ -15,7 +15,7 @@ BASE = runpy.run_path(str(HERE.parent/'input-day/stage.py'))
 PANEL, FLAGS, digest, require = (BASE[k] for k in ('PANEL','FLAGS','digest','require'))
 BEFORE = '7e3a5d7ce8ac8176cdcc22a3b00ec065488b4ddd25dde1a45e3caabf92afbd7b'
 HEADERS = {
-    'tools/boot-native/pen-evdev.h': 'b3c7f58408d11a315464f47d5bb7acc99ad38f31a5d30c62922d6c7a2dfc575b',
+    'tools/boot-native/pen-evdev.h': '20365539fe8ab5bd19b64e6d6ca5886a0e1e5b4c031a55834a891e932eab126b',
     'tools/boot-native/input-resume.h': 'bfb4ea92fb153c1aca61dd339d25e2d26572d587790d51d53d62fa027c089255',
 }
 

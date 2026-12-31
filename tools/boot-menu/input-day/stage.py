@@ -18,7 +18,7 @@ N = Path('tools/boot-native')
 PEN = N/'pen-evdev.h'
 WAKE = N/'input-resume.h'
 BASE = {
-    PEN: 'd9c215dd0bce9d1b00320a074be51a2fb1c4d636521868f680836798fb8f8e3a',
+    PEN: 'b88a13333448cda282d412f296575880c85a8a911f36cd58fedbdec9da229467',
     WAKE: '797652164dac94eca0a5fadf8f19ee626b93a7a96b0340b746d456e59489b06b',
     KEYS['HEADER']: '7240f9fe1d1f7047badf3c32bb17961d75d07a66f1216af7851894e2b7808bdf',
 }

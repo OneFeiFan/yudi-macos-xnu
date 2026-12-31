@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Runs inside the VM: a QCA6490 on a pty that turns into a virtual controller.
+"""Runs inside the VM: a QCA6490 on the tablet's UART (uart/hs.c) that turns into a virtual controller.
 
 inside.py BUILD [test names]. The chip model checks every firmware byte and the
 UART rate, then relays H4 to btvirt. A pen and a keyboard are LE peripherals
@@ -10,7 +10,6 @@ import fcntl
 import glob
 import os
 from pathlib import Path
-import pty
 import select
 import shutil
 import socket
@@ -41,13 +40,14 @@ def until(check, seconds, what=''):
 
 class Chip(threading.Thread):
     """Boot ROM first, the running firmware after HCI Reset."""
+    ports = 0
+
     def __init__(self, board=0x8c, soc=0x400c0210, stuck_fast=False):
         super().__init__(daemon=True)
-        self.master, slave = pty.openpty()
-        self.port = os.ttyname(slave)
-        self.keep = slave
-        import tty
-        tty.setraw(slave)
+        self.port, wire = f'/dev/ttyHS{Chip.ports}', f'/dev/hs-chip{Chip.ports}'
+        Chip.ports += 1
+        until(lambda: os.path.exists(self.port) and os.path.exists(wire), 5, wire)
+        self.master = os.open(wire, os.O_RDWR)
         self.board, self.soc, self.stuck_fast = board, soc, stuck_fast
         self.expect = 115200
         self.files, self.current, self.mode = [], b'', 0
@@ -56,9 +56,11 @@ class Chip(threading.Thread):
         self.start()
 
     def baud(self):
-        t = array.array('B', bytes(44))
-        fcntl.ioctl(self.master, 0x802c542a, t)
-        return struct.unpack_from('<I', t, 40)[0]
+        return fcntl.ioctl(self.master, 0x4801)
+
+    def dropped(self):
+        """Bytes lost because the port slept."""
+        return fcntl.ioctl(self.master, 0x4802)
 
     def send(self, b):
         os.write(self.master, b)
@@ -145,6 +147,8 @@ class Chip(threading.Thread):
 
 
 PEN_MAP = bytes.fromhex('0600ff0901a1018505150026ff00750895 0e 0902 8102c0'.replace(' ', ''))
+# The side keys, a keyboard of one key in report 2.
+PEN_MAP += bytes.fromhex('05010906a10185020507150025ff190029ff750895018100c0')
 KEY_MAP = bytes.fromhex('05010906a1018501050719e029e71500250175019508810295017508810195067508150025650507190029658100c0')
 
 
@@ -163,7 +167,8 @@ class Peripheral(threading.Thread):
             (7, 0x2800, u(0x1812)), (8, 0x2803, b'\x02'+u(9)+u(0x2a4a)), (9, 0x2a4a, b'\x11\x01\x00\x03'),
             (10, 0x2803, b'\x02'+u(11)+u(0x2a4b)), (11, 0x2a4b, report_map),
             (12, 0x2803, b'\x12'+u(13)+u(0x2a4d)), (13, 0x2a4d, b'\0'), (14, 0x2902, b'\0\0'), (15, 0x2908, bytes([report, 1])),
-            (16, 0x2803, b'\x04'+u(17)+u(0x2a4c)), (17, 0x2a4c, b'\0')]
+            (16, 0x2803, b'\x04'+u(17)+u(0x2a4c)), (17, 0x2a4c, b'\0'),
+            (18, 0x2803, b'\x12'+u(19)+u(0x2a4d)), (19, 0x2a4d, b'\0'), (20, 0x2902, b'\0\0'), (21, 0x2908, b'\x02\x01')]
         self.start()
         self.cmd(0x0c03)
         self.cmd(0x0c01, b'\xff'*8)
@@ -187,8 +192,8 @@ class Peripheral(threading.Thread):
     def att(self, b):
         self.s.sendall(b'\x02'+struct.pack('<HHHH', self.handle, len(b)+4, len(b), 4)+b)
 
-    def notify(self, value):
-        self.att(b'\x1b'+struct.pack('<H', 13)+value)
+    def notify(self, value, handle=13):
+        self.att(b'\x1b'+struct.pack('<H', handle)+value)
 
     def request(self, r):
         op = r[0]
@@ -203,12 +208,12 @@ class Peripheral(threading.Thread):
             if op == 0x08:
                 rows = [x for x in rows if len(x[2]) == len(rows[0][2])][:4]
                 return b'\x09'+bytes([len(rows[0][2])+2])+b''.join(struct.pack('<H', h)+v[:180] for h, _, v in rows)
-            ends = {1: 3, 4: 6, 7: 17}
+            ends = {1: 3, 4: 6, 7: 21}
             return b'\x11\x06'+b''.join(struct.pack('<HH', h, ends[h])+v for h, _, v in rows)
         if op == 0x06:
             a, b, t = struct.unpack_from('<HHH', r, 1)
             rows = [h for h, k, v in self.db if a <= h <= b and k == t and v == r[7:]]
-            return b'\x07'+b''.join(struct.pack('<HH', h, {1: 3, 4: 6, 7: 17}[h]) for h in rows) if rows else err(a, 0x0a)
+            return b'\x07'+b''.join(struct.pack('<HH', h, {1: 3, 4: 6, 7: 21}[h]) for h in rows) if rows else err(a, 0x0a)
         if op == 0x04:
             a, b = struct.unpack_from('<HH', r, 1)
             rows = [(h, k) for h, k, _ in self.db if a <= h <= b][:30]
@@ -228,6 +233,8 @@ class Peripheral(threading.Thread):
                 if not self.encrypted:
                     return err(h, 0x05)
                 self.subscribed = r[3] & 1
+            if h == 20:
+                self.keys = r[3] & 1
             return b'\x13' if op == 0x12 else None
         return err(1, 0x06) if op & 1 == 0 else None
 
@@ -384,11 +391,31 @@ class Bluetooth(unittest.TestCase):
         for r in stroke:
             pen.notify(r)
         until(lambda: Path('/tmp/mipp_pen0').read_bytes() == b''.join(b'\x05'+r for r in stroke), 10, 'pressure')
+        # The side keys: two for the pen's own buttons, the third stays a key.
+        until(lambda: getattr(pen, 'keys', 0), 10, 'side keys')
+        held = lambda: Path('/tmp/yudi-pen-keys').read_bytes()
+        nodes = [os.open('/dev/input/'+os.path.basename(e), os.O_RDONLY | os.O_NONBLOCK) for e in glob.glob('/sys/class/input/event*')
+                 if Path(e, 'device/id/product').read_text().strip() == '4d80']
+        for code, state in ((0x4e, 1), (0, 0), (0x4b, 2), (0, 0), (0x6e, 0), (0, 0)):
+            pen.notify(bytes([code]), 19)
+            until(lambda: held() == bytes([state]), 10, f'side key {code:#x}')
+            time.sleep(0.2)
+        seen = []
+        for n in nodes:
+            try:
+                seen += [(c, v) for _, _, t, c, v in struct.iter_unpack('qqHHi', os.read(n, 24*64)) if t == 1 and v < 2]
+            except BlockingIOError:
+                pass
+            os.close(n)
+        self.assertEqual(seen, [(0x14b, 1), (0x14b, 0), (0x14c, 1), (0x14c, 0), (189, 1), (189, 0)])  # no page keys
+        pen.notify(b'\x4e', 19)
+        until(lambda: held() == b'\1', 10, 'held when it leaves')
         # Out of range in mid stroke: no pressure is left behind, then back again.
         pen.notify(stroke[2])
         pen.s.sendall(bytes([1])+struct.pack('<HBHB', 0x0406, 3, pen.handle, 0x13))
         until(lambda: 'YUDI_PEN_GONE' in (T/'radio.log').read_text(), 20, 'pen gone')
         self.assertTrue(Path('/tmp/mipp_pen0').read_bytes().endswith(b'\x05\x00\x00'))
+        self.assertEqual(held(), b'\0')
         until(lambda: pen.handle is None, 10)
         pen.advertise()
         until(lambda: (T/'radio.log').read_text().count('YUDI_PEN_CONNECTED') == 2, 60, 'pen did not come back')
@@ -396,7 +423,8 @@ class Bluetooth(unittest.TestCase):
     def test_6_keyboard(self):
         keys = self.peripheral('Some Keyboard', 0x5080, KEY_MAP, 1, bytes(range(100, 116)))
         android((keys, 0x1122334455667788, 0xbeef))  # legacy pairing
-        self.up(Chip())
+        chip = Chip()
+        self.up(chip)
         until(lambda: keys.subscribed, 60, 'keyboard did not connect')
         self.assertEqual((keys.wrong, keys.asked), (0, (0x1122334455667788, 0xbeef)))
 
@@ -417,9 +445,12 @@ class Bluetooth(unittest.TestCase):
                     if t == 1:
                         seen.append((c, v))
                 return len(seen) >= 4
-            until(pressed, 10, 'keys')
+            until(pressed, 10, f'keys, {chip.dropped()} bytes lost while the UART slept')
             self.assertEqual(sorted(seen), [(46, 0), (46, 1), (125, 0), (125, 1)])
         self.assertEqual(Path('/tmp/mipp_pen0').read_bytes(), b'')
+        # Idle for longer than the port stays awake by itself, then a key.
+        time.sleep(1)
+        self.assertEqual(chip.dropped(), 0, 'the UART slept')
 
     def test_5_stop_and_restart_keep_bonds(self):
         pen = self.peripheral('Focus Pen', 0x4d80, PEN_MAP, 5, bytes(range(16)))
@@ -433,7 +464,12 @@ class Bluetooth(unittest.TestCase):
         Path('/tmp/bt_config.conf').write_text(f'[Adapter]\nAddress = {TABLET}\n')  # bond now lives in state/
         # As init runs it: in the foreground, taken down by a signal.
         chip = Chip()
-        p = sp.Popen(['/system/bin/sh', Y/'yudi-bt.sh', 'run'], stdout=sp.DEVNULL, env=self.env(chip))
+        # From a launch kit, which has the program but neither BlueZ nor the bonds.
+        kit = Path('/tmp/kit/rec')
+        kit.mkdir(parents=True)
+        for name in ('yudi-bt', 'yudi-bt.sh'):
+            shutil.copy(Y/name, kit)
+        p = sp.Popen(['/system/bin/sh', kit/'yudi-bt.sh', 'run'], stdout=sp.DEVNULL, env=dict(self.env(chip), YUDI_BT_HOME=str(Y)))
         until(lambda: pen.subscribed, 60, 'second')
         self.assertIsNone(p.poll())
         p.terminate()

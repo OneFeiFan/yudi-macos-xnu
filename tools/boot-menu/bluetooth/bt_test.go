@@ -122,3 +122,20 @@ func TestPenModel(t *testing.T) {
 		}
 	}
 }
+
+func TestHeldKeys(t *testing.T) {
+	for _, tt := range []struct {
+		report []byte
+		want   byte
+	}{
+		{[]byte{2, 0x4e}, 1},
+		{[]byte{2, 0x4b}, 2},
+		{[]byte{2, 0, 0x4b, 0x4e}, 3},
+		{[]byte{2, 0x6e}, 0}, // F19 remains a keyboard event.
+		{[]byte{2, 0}, 0},
+	} {
+		if got := heldKeys(tt.report); got != tt.want {
+			t.Errorf("report %x: got %d, want %d", tt.report, got, tt.want)
+		}
+	}
+}

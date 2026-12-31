@@ -132,6 +132,7 @@
       ],
       "watch": [
         "source/xnulinux/kexts/XnuInput/*",
+        "tools/boot-native/pen-evdev.h",
         "tools/boot-menu/trackpad/*",
         "tools/boot-menu/keyboard-*",
         "tools/boot-menu/input-*",

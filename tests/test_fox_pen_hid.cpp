@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 #include "../source/xnulinux/kexts/XnuInput/YudiPenHID.h"
+#include "../source/xnulinux/kexts/XnuInput/YudiPenEvent.h"
 
 extern "C" void replay_host(void);
 static YudiPenHID guest;
@@ -79,8 +80,25 @@ static void dropped() {
     assert(send(65) && !pen.report[0]);
     assert(!pen.release());
 }
+// What WindowServer reads as integers: 0..65535 and -32767..32767.
+static void events() {
+    auto of=[](unsigned flags,unsigned x,unsigned y,unsigned pressure,int tx,int ty) {
+        const uint8_t r[10]={(uint8_t)flags,(uint8_t)x,(uint8_t)(x>>8),(uint8_t)y,(uint8_t)(y>>8),
+            (uint8_t)pressure,(uint8_t)(pressure>>8),(uint8_t)(int8_t)tx,(uint8_t)(int8_t)ty,0};
+        return YudiPenEvent::from(r);
+    };
+    auto e=of(9,32767,0,16383,90,-90);
+    assert(e.inRange && e.touch && e.buttons==1 && e.x==65536 && !e.y && e.pressure==65535 && e.tiltX==32767 && e.tiltY==-32767);
+    assert(of(9,0,0,0,0,0).pressure==1);                      // touching is never nothing
+    assert(!of(8,1,1,0,5,0).pressure && of(8,1,1,0,5,0).tiltX==1820 && !of(8,1,1,0,5,0).touch);
+    e=of(0,100,100,0,0,0);
+    assert(!e.inRange && !e.touch && !e.buttons && !e.pressure && !e.tiltX);
+    int last=0;
+    for (unsigned p=1;p<=16383;p++) { const int now=of(9,0,0,p,0,0).pressure; assert(now>last && now<=65535); last=now; }
+}
 int main() {
     descriptor();
+    events();
     replay_host();
     dropped();
     std::puts("PEN-2 PASS: 2 NVT profiles, 4 Anland packets -> 3 records -> 10-byte HID, loss/release and touch isolation");

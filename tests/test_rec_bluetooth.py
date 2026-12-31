@@ -50,7 +50,8 @@ def kernel():
         part = CACHE/'kernel.part'
         shutil.rmtree(part, ignore_errors=True)
         part.mkdir(parents=True)
-        sh('apt-get download '+' '.join(f'linux-{p}-{version}' for p in ('image-unsigned', 'modules', 'modules-extra')), part)
+        sh('apt-get download '+' '.join(f'linux-{p}-{version}' for p in ('image-unsigned', 'modules', 'modules-extra', 'headers'))+
+           f' linux-headers-{version.removesuffix("-generic")}', part)
         sh('for f in *.deb; do dpkg-deb -x $f .; rm $f; done', part)
         part.rename(root)
     return root, next((root/'lib/modules').iterdir()).name
@@ -96,6 +97,10 @@ class Bluetooth(unittest.TestCase):
         for d in ('bin', 'proc', 'dev', 'host', 'rw', 'new', 'mods'):
             (ird/d).mkdir(parents=True)
         shutil.copy(shutil.which('busybox'), ird/'bin/busybox')
+        # The tablet's UART: it sleeps, and drops what arrives then.
+        shutil.copytree(HERE/'uart', work/'uart')
+        sh(f'make -C {root}/usr/src/linux-headers-{version} M={work}/uart modules', work)
+        shutil.copy(work/'uart/hs.ko', ird/'mods')
         for m in MODULES:
             f = next((root/'lib/modules'/version/'kernel').rglob(m+'.ko.zst'))
             sh(f'zstd -dqf {f} -o {ird}/mods/{m}.ko')

@@ -24,7 +24,24 @@ struct yp_reader {
     const char *dir;
     struct yp_slot slots[YP_COUNT];
     unsigned active;
+    const char *keys; // YP_SIDE_KEYS unless set
+    int keys_fd;      // one more than the descriptor, 0 until there is one
 };
+
+// The panel does not know the pen's side keys. yudi-bt takes them from the
+// Bluetooth link and keeps the ones held in the first byte of this file.
+#define YP_SIDE_KEYS "/tmp/yudi-pen-keys"
+static inline uint32_t yp_side_keys(struct yp_reader *r)
+{
+    uint8_t held=0;
+    if (!r->keys_fd) {
+        int fd=open(r->keys ? r->keys : YP_SIDE_KEYS,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+        if (fd<0) return 0;
+        r->keys_fd=fd+1;
+    }
+    if (pread(r->keys_fd-1,&held,1,0)!=1) return 0;
+    return ((held&1) ? TABLET_BUTTON_PRIMARY : 0) | ((held&2) ? TABLET_BUTTON_SECONDARY : 0);
+}
 
 static inline void yp_close(struct pollfd *fd)
 {
@@ -88,6 +105,7 @@ static inline int yp_publish(struct yp_reader *r, unsigned i, int data,
         wire[j].hdr=(struct data_msg){DATA_MSG_INPUT_EVENT,sizeof ev[j]};
         wire[j].ev=ev[j];
     }
+    if (near) wire[3].ev.tablet_frame.buttons|=yp_side_keys(r);
     ssize_t n;
     do { n=send(data,wire,sizeof wire,MSG_DONTWAIT|MSG_NOSIGNAL); } while (n<0 && errno==EINTR);
     if (n!=(ssize_t)sizeof wire) {

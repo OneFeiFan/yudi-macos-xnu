@@ -5,8 +5,12 @@
 set -u
 umask 077
 here=$(cd "$(dirname "$0")" && pwd -P)
-run=$here/run
-state=$here/state
+# A launch kit brings the current program only. BlueZ and the bonds stay in the
+# folder that was installed once.
+home=$here
+[ -d "$here/run" ] || home=${YUDI_BT_HOME:-/data/adb/yudi-bt}
+run=$home/run
+state=$home/state
 tmp=/tmp/yudi-bt
 bus=$tmp/bus
 export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$bus"
@@ -19,7 +23,7 @@ guard() {
     [ "$(getprop twrp.user.0.decrypt)" = 1 ] || die "请先解锁"
     [ -s "$run/bluetoothd" ] && [ -s "$here/yudi-bt" ] || die "目录不完整，请重新推送"
     # A copy that passed through Windows has lost its execute bits.
-    chmod 700 "$here" "$run" "$here/yudi-bt" "$run"/*
+    chmod 700 "$home" "$run" "$run"/*
 }
 ld() { prog=$1; shift; "$run/ld-linux-aarch64.so.1" --library-path "$run" "$run/$prog" "$@"; }
 alive() { [ -f "$tmp/$1.pid" ] && kill -0 "$(cat "$tmp/$1.pid")" 2>/dev/null; }
@@ -68,6 +72,8 @@ start() {
     if alive bluetoothd; then echo "蓝牙：已在运行"; return 0; fi
     rm -rf "$tmp"
     mkdir -m 700 "$tmp"
+    # Not run from the kit, which could then not be replaced.
+    cp "$here/yudi-bt" "$tmp/yudi-bt" && chmod 700 "$tmp/yudi-bt" || die "不能准备蓝牙程序"
     mkdir -p "$state"
     chmod 700 "$state"
     [ -n "${YUDI_BT_FIRMWARE:-}" ] || firmware || die "读取蓝牙固件失败"
@@ -101,7 +107,7 @@ JustWorksRepairing = confirm
 AutoEnable = true
 CONF
     # shellcheck disable=SC2086
-    service radio "$here/yudi-bt" up --firmware "${YUDI_BT_FIRMWARE:-$tmp/firmware}" --state "$state" ${YUDI_BT_ARGS:-}
+    service radio "$tmp/yudi-bt" up --firmware "${YUDI_BT_FIRMWARE:-$tmp/firmware}" --state "$state" ${YUDI_BT_ARGS:-}
     wait_for 40 started
     if ! ready; then cat "$tmp/radio.log" >&2; stop; die "蓝牙芯片没有启动"; fi
     ln="$run/ld-linux-aarch64.so.1"

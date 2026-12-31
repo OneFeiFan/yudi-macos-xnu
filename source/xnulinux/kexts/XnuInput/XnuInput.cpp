@@ -15,6 +15,7 @@
 #include <IOKit/hidevent/IOHIDEventService.h>
 #if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
 #include "YudiPenHID.h"
+#include "YudiPenEvent.h"
 #include "YudiKeyboardHID.h"
 #endif
 #include <kern/thread.h>
@@ -215,12 +216,87 @@ public:
 
 OSDefineMetaClassAndStructors(XnuScroll, IOHIDEventService)
 
+#if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
+// IOHIDEvent.h is not in the SDK. These are exported by IOHIDFamily.
+extern "C" OSObject *yudiPenEvent(uint64_t time, uint32_t transducer, uint32_t type, bool inRange, uint32_t buttons, IOFixed x, IOFixed y, IOFixed z,
+                                  IOFixed pressure, IOFixed barrel, IOFixed twist, IOFixed tiltX, IOFixed tiltY, IOOptionBits options)
+    __asm("__ZN10IOHIDEvent33digitizerEventWithTiltOrientationEyjjbjiiiiiiiij");
+extern "C" void yudiEventSet(OSObject *event, uint32_t field, int32_t value, IOOptionBits options) __asm("__ZN10IOHIDEvent15setIntegerValueEjij");
+
+// The pen, with events of its own for the pressure and tilt that a HID pen loses (YudiPenEvent.h).
+class XnuPen : public IOHIDEventService {
+  OSDeclareDefaultStructors(XnuPen)
+
+  OSString *fTransport = nullptr, *fManufacturer = nullptr, *fProduct = nullptr;
+  OSArray *fElements = nullptr;
+  YudiPenEvent fLast{};
+
+public:
+  bool handleStart(IOService *provider) override
+  {
+    if (!IOHIDEventService::handleStart(provider))
+      return false;
+    fTransport = OSString::withCString("Virtual");
+    fManufacturer = OSString::withCString("xnulinux");
+    fProduct = OSString::withCString("xnulinux Pen");
+    fElements = OSArray::withCapacity(1);
+    return fTransport && fManufacturer && fProduct && fElements;
+  }
+  void free() override
+  {
+    OSSafeReleaseNULL(fTransport);
+    OSSafeReleaseNULL(fManufacturer);
+    OSSafeReleaseNULL(fProduct);
+    OSSafeReleaseNULL(fElements);
+    IOHIDEventService::free();
+  }
+  OSString *getTransport() override { return fTransport; }
+  OSString *getManufacturer() override { return fManufacturer; }
+  OSString *getProduct() override { return fProduct; }
+  UInt32 getVendorID() override { return 0x1209; }
+  UInt32 getProductID() override { return 0x5804; }
+  UInt32 getLocationID() override { return 0x58550004; }
+  UInt32 getPrimaryUsagePage() override { return kHIDPage_Digitizer; }
+  UInt32 getPrimaryUsage() override { return kHIDUsage_Dig_Pen; }
+  OSArray *getReportElements() override { return fElements; }
+
+  bool pen(const uint8_t (&report)[10])
+  {
+    enum : uint32_t { base = 11u << 16, eventMask = base | 7, touch = base | 9, pressure = base | 10, tiltX = base | 13, tiltY = base | 14 };
+    enum : int32_t { range = 1, touched = 2, position = 4, attribute = 0x40 };
+    const YudiPenEvent e = YudiPenEvent::from(report);
+    int32_t mask = 0;
+    if (e.inRange != fLast.inRange) mask |= range;
+    if (e.touch != fLast.touch) mask |= touched;
+    if (e.x != fLast.x || e.y != fLast.y) mask |= position;
+    if (e.pressure != fLast.pressure || e.tiltX != fLast.tiltX || e.tiltY != fLast.tiltY || e.buttons != fLast.buttons) mask |= attribute;
+    AbsoluteTime now;
+    clock_get_uptime(&now);
+    OSObject *event = yudiPenEvent(now, 1, kDigitizerTransducerTypeStylus, e.inRange, e.buttons, e.x, e.y, 0, 0, 0, 0, 0, 0, 0);
+    if (!event)
+      return false;
+    yudiEventSet(event, eventMask, mask, 0);
+    yudiEventSet(event, touch, e.touch, 0);
+    yudiEventSet(event, pressure, e.pressure, 0);
+    yudiEventSet(event, tiltX, e.tiltX, 0);
+    yudiEventSet(event, tiltY, e.tiltY, 0);
+    dispatchEvent(reinterpret_cast<IOHIDEvent *>(event));
+    event->release();
+    fLast = e;
+    return true;
+  }
+};
+
+OSDefineMetaClassAndStructors(XnuPen, IOHIDEventService)
+#endif
+
 class XnuInput : public IOService {
   OSDeclareDefaultStructors(XnuInput)
 
   XnuHIDDevice *fKeyboard = nullptr, *fTablet = nullptr;
 #if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
-  XnuHIDDevice *fPen = nullptr;
+  XnuHIDDevice *fPen = nullptr;     // yudi_pen_hid=1: a plain HID pen, a pointer without pressure
+  XnuPen *fPenEvents = nullptr;
   YudiPenHID fPenState{};
   bool fPenPending = false;
   void penReport();
@@ -237,7 +313,7 @@ class XnuInput : public IOService {
   Event fEvents[64];
 
   XnuHIDDevice *makeDevice(Kind kind);
-  XnuScroll *makeScroll();
+  template <class T> T *makeService();
   void event(const Event &e);
   void report();
   void scrollReport();
@@ -267,9 +343,9 @@ XnuHIDDevice *XnuInput::makeDevice(Kind kind)
   return device;
 }
 
-XnuScroll *XnuInput::makeScroll()
+template <class T> T *XnuInput::makeService()
 {
-  XnuScroll *scroll = OSTypeAlloc(XnuScroll);
+  T *scroll = OSTypeAlloc(T);
   if (!scroll)
     return nullptr;
   if (!scroll->init(nullptr) || !scroll->attach(this)) {
@@ -293,14 +369,19 @@ bool XnuInput::start(IOService *provider)
       linuxToHid[hidToLinux[usage]] = static_cast<uint8_t>(usage);
   fKeyboard = makeDevice(Kind::keyboard);
   fTablet = makeDevice(Kind::tablet);
-  fScroll = makeScroll();
+  fScroll = makeService<XnuScroll>();
   if (!fKeyboard || !fTablet || !fScroll) {
     IOLog("XnuInput: cannot start the HID devices (keyboard %p, tablet %p, scroll %p)\n", fKeyboard, fTablet, fScroll);
     return false;
   }
 #if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
-  fPen = makeDevice(Kind::pen);
-  IOLog("XnuInput: independent pen %s\n", fPen ? "started" : "unavailable");
+  uint32_t plain = 0;
+  PE_parse_boot_argn("yudi_pen_hid", &plain, sizeof(plain));
+  if (plain)
+    fPen = makeDevice(Kind::pen);
+  else
+    fPenEvents = makeService<XnuPen>();
+  IOLog("XnuInput: independent pen %s\n", fPenEvents ? "started with pressure" : fPen ? "started" : "unavailable");
 #endif
   registerService();
   thread_t thread;
@@ -325,10 +406,14 @@ void XnuInput::keyboardReport(bool reset)
 
 void XnuInput::penReport()
 {
-  if (!fPen) return;
+  if (!fPen && !fPenEvents) return;
   // Keep the latest state pending on transient allocation/report failures.
   // In particular, don't strand a pressed tip after a failed release.
   fPenPending = true;
+  if (fPenEvents) {
+    fPenPending = !fPenEvents->pen(fPenState.report);
+    return;
+  }
   if (IOBufferMemoryDescriptor *r = IOBufferMemoryDescriptor::withBytes(
         fPenState.report, sizeof(fPenState.report), kIODirectionNone)) {
     fPenPending = fPen->handleReport(r) != kIOReturnSuccess;
@@ -339,7 +424,7 @@ void XnuInput::penReport()
 void XnuInput::event(const Event &e)
 {
 #if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
-  if (fPen && fPenState.feed(e.type, e.code, static_cast<uint32_t>(e.value))) penReport();
+  if ((fPen || fPenEvents) && fPenState.feed(e.type, e.code, static_cast<uint32_t>(e.value))) penReport();
   if (e.type == YUDI_PEN_TYPE) return;
   if (e.type == evSyn && YudiKeyboardHID::resetRecord(e.code, e.value)) {
     keyboardReport(true);

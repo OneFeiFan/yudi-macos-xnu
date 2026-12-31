@@ -95,6 +95,7 @@ func up(args []string) error {
 	android := f.String("android", "/data/misc/bluedroid/bt_config.conf", "")
 	touch := f.String("touch", "/dev/xiaomi-touch", "")
 	sink := f.String("pen", "/dev/mipp_pen0", "")
+	keys := f.String("pen-keys", "/tmp/yudi-pen-keys", "笔侧键的状态文件")
 	hidraw := f.String("hidraw", "/sys/class/hidraw", "")
 	if err := f.Parse(args); err != nil {
 		return err
@@ -138,7 +139,7 @@ func up(args []string) error {
 			fmt.Println("触控驱动没有接受笔状态：", err)
 		}
 	}
-	go penNodes{*hidraw, "/dev", *sink}.run(func(m string, on bool) { model = m; set(m, on) })
+	go penNodes{*hidraw, "/dev", *sink, *keys}.run(func(m string, on bool) { model = m; set(m, on) })
 	<-term
 	if model != "" {
 		set(model, false)
