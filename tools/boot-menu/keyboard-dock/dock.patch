@@ -45,3 +45,137 @@
      default: return YK_SOURCES;
      }
  }
+--- a/tools/boot-native/keyboard-hotplug.h
++++ b/tools/boot-native/keyboard-hotplug.h
+@@ -21,4 +21,6 @@
+     bool sampled, boot_clock;
+     int64_t resume_after_us;
++    bool dock, seen_dock, dock_fault;
++    int64_t next_contact_ms;
+ };
+
+@@ -61,4 +63,45 @@
+     yk_close(&pf[YK_DEVICE]);
+     return yk_detach(&h->keys, data, h->keys.owner);
++}
++
++// nanosic keeps its virtual keyboard even when the contacts open.
++// Reading this stock attribute returns cached status; it sends no I2C command.
++#ifndef YK_COVER_STATUS
++#define YK_COVER_STATUS "/sys/class/nanodev/nanodev0/_version176x"
++#endif
++#ifndef YK_COVER_LIVE
++#define YK_COVER_LIVE "/tmp/yudi-cover.lock"
++#endif
++// F_GETLK never takes the writer's lock. A dead manager leaves no valid state.
++static inline int yk_cover_live(void)
++{
++    int fd=open(YK_COVER_LIVE,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
++    if (fd<0) return -1;
++    struct flock lock={.l_type=F_RDLCK,.l_whence=SEEK_SET};
++    char state;
++    int result=-1;
++    if (!fcntl(fd,F_GETLK,&lock) && lock.l_type==F_WRLCK && read(fd,&state,1)==1 &&
++        (state=='0' || state=='1')) result=state-'0';
++    close(fd);
++    return result;
++}
++static inline bool yk_contact_fault(bool previous)
++{
++    int live=yk_cover_live();
++    if (live>=0) return !live;
++    int fd=open(YK_COVER_STATUS, O_RDONLY|O_CLOEXEC);
++    if (fd<0) return previous;
++    char buf[192];
++    ssize_t n=read(fd,buf,sizeof buf-1);
++    close(fd);
++    if (n<=0) return previous;
++    buf[n]=0;
++    if (strstr(buf,"Connected=[0]") || strstr(buf,"Power=[0]") ||
++        strstr(buf,"POGOPIN=[ERROR]")) return true;
++    // A hall query can report OK briefly while the cover still fails to
++    // answer. Do not preempt a working fallback on that reply.
++    if (strstr(buf,"Connected=[1] Power=[1] POGOPIN=[OK]") &&
++        !strstr(buf,"versionKeyboard=[null]")) return false;
++    return previous;
+ }
+
+@@ -77,5 +120,5 @@
+             old.st_dev!=current.st_dev || old.st_ino!=current.st_ino) {
+             if (yk_unplug(h,pf,data)) { closedir(dir); return -1; }
+-        } else if (h->source==YK_I2C) { closedir(dir); return 0; }
++        }
+     }
+     struct dirent *e;
+@@ -83,5 +126,13 @@
+     int winner = -1;
+     struct yk_caps best = {0};
+-    enum yk_source priority = h->source;
++    // Keep the dock as the last resort when it is the only input.
++    bool was_fault=h->dock_fault;
++    if (h->seen_dock) h->dock_fault=yk_contact_fault(was_fault);
++    if (!was_fault && h->keys.owner && h->dock && h->dock_fault) {
++        // Drop queued reports and release held keys when a contact opens.
++        if (yk_unplug(h,pf,data)) { closedir(dir); return -1; }
++    }
++    int priority = h->keys.owner ? (h->dock && h->dock_fault ? -1 : (int)h->source) : -2;
++    bool seen=false;
+     while ((e = readdir(dir))) {
+         if (strncmp(e->d_name, "event", 5) || !e->d_name[5] || strlen(e->d_name)>=sizeof selected ||
+@@ -91,5 +142,11 @@
+         struct yk_caps c;
+         enum yk_source source = yk_probe(fd, &c) ? YK_SOURCES : yk_source_for(&c);
+-        if (source == YK_SOURCES || ((winner >= 0 || h->keys.owner) && source <= priority)) {
++        bool dock = source != YK_SOURCES && yk_dock(&c);
++        if (dock) {
++            if (!h->seen_dock) h->dock_fault=yk_contact_fault(false);
++            seen=true;
++        }
++        int rank=dock && h->dock_fault ? -1 : (int)source;
++        if (source == YK_SOURCES || rank <= priority) {
+             close(fd);
+             continue;
+@@ -99,8 +156,9 @@
+         strcpy(selected,e->d_name);
+         best = c;
+-        priority = source;
+-        if (source == YK_I2C) break;
++        priority = rank;
++        if (rank == YK_I2C) break;
+     }
+     closedir(dir);
++    h->seen_dock=seen || (winner<0 && h->keys.owner && h->dock);
+     if (winner < 0) return 0;
+     if (yk_unplug(h, pf, data) ||
+@@ -115,7 +173,22 @@
+     h->resume_after_us=0;
+     strcpy(h->node,selected);
+-    h->source = priority;
++    h->source = yk_source_for(&best);
++    h->dock = yk_dock(&best);
+     pf[YK_DEVICE] = (struct pollfd){winner, POLLIN, 0};
+     return 0;
++}
++
++// Contact changes do not create or delete an evdev node. The existing
++// poll loop also ticks while idle. No thread or extra wakeup is required.
++static inline int yk_contacts(struct yk_hotplug *h,struct pollfd *pf,int data)
++{
++    if (!h->seen_dock) return 0;
++    struct timespec ts;
++    if (clock_gettime(CLOCK_BOOTTIME,&ts)) return 0;
++    int64_t now=(int64_t)ts.tv_sec*1000+ts.tv_nsec/1000000;
++    if (now<h->next_contact_ms) return 0;
++    h->next_contact_ms=now+500;
++    if (yk_contact_fault(h->dock_fault)==h->dock_fault) return 0;
++    return yk_scan(h,pf,data);
+ }
+
+--- a/tools/boot-native/input-resume.h
++++ b/tools/boot-native/input-resume.h
+@@ -128,4 +146,5 @@
+         if (pens->dir && yp_scan(pens,pen,data)) return -1;
+     }
++    if (hub->dir && yk_contacts(hub,builtin+n,data)) return -1;
+     return in->discard ? yr_discard(in,builtin,n,data) : 0;
+ }

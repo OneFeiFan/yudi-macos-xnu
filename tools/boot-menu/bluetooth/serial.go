@@ -10,8 +10,8 @@ import (
 	"unsafe"
 )
 
-// Raw H4 transport on the controller's UART. Only used until the kernel's
-// line discipline takes over.
+// The controller stays on the physical UART. After firmware setup, link
+// handles in-band sleep and forwards H4 frames to the kernel over a PTY.
 type uart struct {
 	f     *os.File
 	buf   []byte
@@ -72,11 +72,11 @@ func openUART(path string) (*uart, error) {
 	return u, nil
 }
 
-// The tablet's port suspends when it is idle. Woken by the controller it then
-// drops everything up to a byte of 0xfd, qcom,wakeup-byte in the device tree,
-// which only a controller with in-band sleep sends. patchNVM() turns that off,
-// so the port has to stay awake for as long as it is open. Other drivers do not
-// know the request and do not sleep.
+// A suspended tablet UART drops bytes until it sees the device tree's
+// qcom,wakeup-byte (0xfd). Keep the host port clocked so link can receive
+// the controller's wake indications and replies intact. The controller
+// manages its own sleep state independently. Drivers without this power
+// management request can still use the same H4 link.
 func (u *uart) stayAwake() {
 	_, err := u.ioctl(tiocpmGet, 0)
 	u.awake = err == nil
@@ -163,14 +163,8 @@ func (u *uart) command(opcode uint16, params []byte, timeout time.Duration) ([]b
 	}
 }
 
-// Takes the controller away from the kernel even if somebody else still has
-// the port open.
-func (u *uart) detach() {
-	line := int32(0) // N_TTY
-	u.ioctl(tiocsetd, uintptr(unsafe.Pointer(&line)))
-	u.close()
-}
-
+// Return the host clock reference before closing the physical UART.
+// The link releases the kernel line discipline on its own PTY.
 func (u *uart) close() {
 	if u.awake {
 		u.ioctl(tiocpmPut, 0)
@@ -178,9 +172,9 @@ func (u *uart) close() {
 	u.f.Close()
 }
 
-// From here on the kernel owns the wire. The descriptor must stay open.
-func (u *uart) attach() (int, error) {
-	u.flush()
+// discipline attaches the kernel HCI driver to the slave terminal.
+// Keep the descriptor open for the lifetime of the link.
+func (u *uart) discipline() (int, error) {
 	line := int32(nHCI)
 	if _, err := u.ioctl(tiocsetd, uintptr(unsafe.Pointer(&line))); err != nil {
 		return 0, fmt.Errorf("内核不接受 HCI 串口：%w", err)

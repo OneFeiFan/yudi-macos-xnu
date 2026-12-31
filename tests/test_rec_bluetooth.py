@@ -16,6 +16,7 @@ import platform
 import re
 import shutil
 import struct
+import tempfile
 import subprocess as sp
 import unittest
 
@@ -71,6 +72,73 @@ def firmware(target):
         nvm = (tag(2, bytes.fromhex('ad5a00000000'))+tag(17, bytes.fromhex('151122002e00'))+
                tag(27, bytes.fromhex('01010a28000000ffff0000'))+tag(40, os.urandom(700)))
         (target/name).write_bytes(struct.pack('<I', len(nvm) << 8 | 2)+nvm)
+
+
+@unittest.skipUnless(shutil.which('mksh'), 'needs mksh')
+class Reconnect(unittest.TestCase):
+    """Run the REC command with a controlled BlueZ reply stream and HID node."""
+    def replay(self, mode):
+        script = (TOOL/'yudi-bt.sh').read_text()
+        before, dispatch = script.rsplit('\nguard\n', 1)
+        mock = r"""
+alive() { return 0; }
+sleep() { :; }
+ld() {
+    echo "$*" >> calls
+    case "$*" in
+        'bluetoothctl devices Paired') echo 'Device 00:11:22:33:44:55 Xiaomi Focus Pen' ;;
+        'bluetoothctl info 00:11:22:33:44:55')
+            echo 'Name: Xiaomi Focus Pen'
+            echo 'Paired: yes'
+            echo 'Blocked: no'
+            echo 'UUID: Human Interface Device (00001812-0000-1000-8000-00805f9b34fb)'
+            if [ "$mode" = untrusted ] || { [ "$mode" = revoked ] && [ -e scanned ]; }; then
+                echo 'Trusted: no'
+            else echo 'Trusted: yes'; fi
+            if [ -e connected ]; then echo 'Connected: yes'; else echo 'Connected: no'; fi ;;
+        'bluetoothctl --timeout 10 scan le')
+            touch scanned
+            if [ "$mode" = auto ]; then touch connected; fi ;;
+        'bluetoothctl --timeout 12 connect 00:11:22:33:44:55')
+            if [ "$mode" != timeout ]; then touch connected; fi ;;
+        *) exit 90 ;;
+    esac
+}
+"""
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root/'hidraw1/device').mkdir(parents=True)
+            ident = '0006:000015D9:000000A3' if mode == 'nohid' else '0005:00000022:00004D80'
+            (root/'hidraw1/device/uevent').write_text('HID_ID='+ident+'\n')
+            if mode == 'already':
+                (root/'connected').touch()
+            source = before.replace('/sys/class/hidraw/', './') + mock + dispatch
+            r = sp.run(['mksh', '-c', source, 'yudi-bt.sh', 'reconnect-pen'], cwd=d, capture_output=True,
+                       text=True, env=dict(os.environ, mode=mode), timeout=5)
+            calls = (root/'calls').read_text()
+            self.assertNotIn('00:11:22', r.stdout+r.stderr)
+            self.assertNotEqual(r.returncode, 90)
+            return r, calls
+
+    def test_reconnect_or_auto(self):
+        for mode in ('already', 'auto', 'manual'):
+            with self.subTest(mode=mode):
+                r, calls = self.replay(mode)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn('stage=hid', r.stdout)
+                self.assertEqual(calls.count(' scan le'), int(mode != 'already'))
+                self.assertEqual(calls.count(' connect '), int(mode == 'manual'))
+
+    def test_refuse_and_distinguish_link_from_input(self):
+        for mode in ('untrusted', 'revoked', 'timeout', 'nohid'):
+            with self.subTest(mode=mode):
+                r, calls = self.replay(mode)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertNotIn('stage=hid', r.stdout)
+                if mode in ('untrusted', 'revoked'):
+                    self.assertNotIn(' connect ', calls)
+                else:
+                    self.assertIn('HID' if mode == 'nohid' else '未连接', r.stderr)
 
 
 @unittest.skipUnless(READY, 'needs root, x86-64 and '+', '.join(NEED))

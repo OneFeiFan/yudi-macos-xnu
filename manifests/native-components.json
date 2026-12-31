@@ -1,13 +1,13 @@
 {
   "schema": "yudi-desktop-v1",
   "macos_build": "26B123",
-  "kernel": "d0d6a85cd3ea9e3d3ad3b235f23f9d63187924af71ce964ed1fca04297aa7551",
+  "kernel": "6c412497ecfa685b757b05fc533edd92f867b46304a59efdeccf3eed4397d2f4",
   "scan_abi": "e389446aa8f3f7e90b94c2a3cf05a44e695e62d705d1e95ca669e3d71823ec0a",
   "files": {
     "bin/display-bridge": "38492e3bf315944a74c2908437a62e010e3cb05330d5d09424fc10d3600a301d",
     "bin/yudi-gpu": "deebe4dbe71afa2fcc73cde32c5ead8834bad84fe7afcd194a994d9dfd105b92",
     "bin/yudi-gpu-probe": "032caa99d41a98831bd97c3b85dcc4b70c211bc694506856de7142a573c5575b",
-    "firmware/kc.bin": "ee499de4cbbf9021f30adf2085f00328e9142bdb51415918452b826454b1f522",
+    "firmware/kc.bin": "e4d23c453b755a377757dbb0c1f55980acd5fd130d5f091dbffc424a78a29437",
     "gpu.sh": "8c817a1ba65243005d0d6a6e829b42f3a17fa9787b0f8d9cb8146a27a78ba625",
     "modules/xnu.ko": "7652618e9ec5db5b75d77445a51be75155822dc5352365f2a16afda824f76d93",
     "modules/yudi_gpu.ko": "322cd227e3583041c470163045bb899d1907fd8dd8545162cf16ac96a5627d2a",
@@ -16,11 +16,12 @@
     "rec-wifi/link.sh": "44966889ad2798e946c543b4275521f5107ea96d440188c5817599a34624c7cb",
     "rec-wifi/wpa_supplicant": "3e8d3509bb7000f0bdab602187bbb6201be1cbf10a5a2ccdfe864ad047029174",
     "rec-wifi/xnu-net": "77bb82efd54a94cbfad6a415d4b8ab0295ddf467f391495abc8be311b822a8d5",
-    "rec/yudi-bt": "0efa0ff17392b94eedb9fdb30d08512f4df9725b6274d900d840271aae82812b",
-    "rec/yudi-bt.sh": "03a8be9a051d814be4826567a9474b2630864160f1a751491a3962907c1feaa7",
+    "rec/yudi-bt": "f0979a34957622b1b22e34847c47ebfcc6fb09010308ef29bab94f5ff7e580fe",
+    "rec/yudi-bt.sh": "f66d2eab7340576e2ef45aa01c3b3c3ed1fcd93ec197129c2d56ff9403d58ba0",
+    "rec/yudi-cover": "e3d8bb43f3b2ee616e58a66a79989f4f15ea4d56f224f2d6bd30d9ef8b1929dd",
     "rec/yudi-host": "6d18e192721d4095b0c02a32aa00a1a938871c8e05c4d4e95aadefda0fe7e493",
-    "rec/yudi-keyboard.sh": "af4cc4b59a7842c82509a2ddb5463778eaf14de25166a87cc686e3ca1f676551",
-    "rec/yudi-native-display": "abe1e92a961d7c16215366cfb2b9dbda6bf4c12fa4a095ace4854a0e8545f78b",
+    "rec/yudi-keyboard.sh": "c10a1295f9f215b222bc76d6a69b8d47e82cf6e2a7b213997bbb52cb7e14b709",
+    "rec/yudi-native-display": "7ddd2cdc00895ec3b3513e2bfd7f0cad820abb5aef9ceb1f5f1d60e0355a3ac3",
     "rec/yudi.sh": "ca28570218fa83147fab423d755883c1c11d4a34f6dd0b6d7c9b6b21c3e73709"
   }
 }

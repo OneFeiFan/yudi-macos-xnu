@@ -20,7 +20,7 @@ class Dock(unittest.TestCase):
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie', f'-DDOCK={dock}',
                     '-I', tree/'tools/boot-native', '-I', tree/'vendor/anland/common',
                     ROOT/'tests/test_rec_keyboard_dock.c', '-o', exe], check=True)
-            return sp.check_output([exe], text=True)
+            return sp.check_output([exe], text=True, cwd=tree)
 
     def test_before(self):
         self.assertIn('baseline drops', self.run_case(STAGE['DAY']['stage'], 0))

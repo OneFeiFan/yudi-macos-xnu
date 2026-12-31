@@ -135,6 +135,49 @@ status() {
     echo "已连接："
     ld bluetoothctl devices Connected
 }
+# Only a previously paired, trusted pen. No pairing agent, trust changes
+# or retries in the background. The user can wake the pen during discovery.
+pen_info() {
+    info=$(ld bluetoothctl info "$pen" 2>/dev/null) || return 1
+    echo "$info" | grep -Eq '^[[:space:]]*Name: (Xiaomi )?Focus Pen( Pro)?$' &&
+        echo "$info" | grep -Eq '^[[:space:]]*Paired: yes$' &&
+        echo "$info" | grep -Eq '^[[:space:]]*Trusted: yes$' &&
+        echo "$info" | grep -Eq '^[[:space:]]*Blocked: no$' &&
+        echo "$info" | grep -qi '00001812-0000-1000-8000-00805f9b34fb'
+}
+pen_link() { echo "$info" | grep -Eq '^[[:space:]]*Connected: yes$'; }
+pen_input() {
+    for f in /sys/class/hidraw/hidraw*/device/uevent; do
+        grep -Eqi '^HID_ID=0005:00000022:0000(4D80|5081)$' "$f" 2>/dev/null && return 0
+    done
+    return 1
+}
+reconnect_pen() {
+    alive bluetoothd && alive radio || die "蓝牙未启动"
+    target=
+    for pen in $(ld bluetoothctl devices Paired | awk '$1=="Device"{print $2}'); do
+        echo "$pen" | grep -Eqi '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || continue
+        pen_info || continue
+        [ -z "$target" ] || die "有多支已配对的焦点笔，请单独选择"
+        target=$pen
+    done
+    [ -n "$target" ] || die "未找到已配对、受信任且启用的焦点笔"
+    pen=$target
+    pen_info || die "焦点笔状态已变"
+    if ! pen_link; then
+        echo 'YUDI_PEN_RECONNECT stage=scan'
+        ld bluetoothctl --timeout 10 scan le >/dev/null 2>&1
+        pen_info || die "扫描后焦点笔状态已变"
+        if ! pen_link; then
+            echo 'YUDI_PEN_RECONNECT stage=connect'
+            ld bluetoothctl --timeout 12 connect "$pen" >/dev/null 2>&1
+        fi
+    fi
+    pen_info && pen_link || die "焦点笔未连接，请取下并唤醒笔"
+    wait_for 5 pen_input || die "焦点笔已连接，未出现匹配的 HID 节点"
+    pen_info && pen_link || die "焦点笔连接已断开"
+    echo 'YUDI_PEN_RECONNECT stage=hid'
+}
 # A new keyboard, mouse or pen. Put it into pairing mode first.
 pair() {
     alive bluetoothd || die "先运行 yudi-bt.sh start"
@@ -150,6 +193,7 @@ pair() {
 guard
 case "${1:-}" in
     start|stop|status|run) "$1" ;;
+    reconnect-pen) reconnect_pen ;;
     pair) shift; pair "$@" ;;
-    *) echo "用法：sh yudi-bt.sh start | stop | status | run | pair [地址]" >&2; exit 2 ;;
+    *) echo "用法：sh yudi-bt.sh start | stop | status | run | reconnect-pen | pair [地址]" >&2; exit 2 ;;
 esac

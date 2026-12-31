@@ -25,7 +25,7 @@ def need(test, message):
 def desktop():
     profile = json.loads((ROOT/'manifests/native-components.json').read_bytes())
     need(profile['schema'] == 'yudi-desktop-v1' and profile['macos_build'] == '26B123'
-         and len(profile['files']) == 18, 'unexpected desktop profile')
+         and len(profile['files']) == 19, 'unexpected desktop profile')
     for value in (profile['kernel'], profile['scan_abi'], *profile['files'].values()):
         need(re.fullmatch('[0-9a-f]{64}', value), 'invalid desktop digest')
     for name in profile['files']:

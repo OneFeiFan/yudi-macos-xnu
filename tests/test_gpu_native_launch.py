@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 from hashlib import sha256
 import json
+import os
 import plistlib
 from pathlib import Path
 import runpy
@@ -240,6 +241,47 @@ verify_frames
             (root/'WIFI-ONCE').write_text('paired')
             self.assertEqual(replay(0)[-2:], ['event=wifi_armed', 'continuing'])
             self.assertEqual(replay(7)[-2:], ['event=wifi_unavailable status=7', 'continuing'])
+
+    def test_keyboard_cycle_is_one_shot_and_bound_to_selection(self):
+        # Replay the two controller branches in a temporary REC tree.
+        # Retain the actual permission, digest and one-shot checks.
+        ctl = (DIR/'yudi-recovery.sh').read_text()
+        select = ctl[ctl.index('cycle=/tmp/yudi-cover-cycle'):ctl.index('release=$r/releases/$rev')]
+        dispatch = ctl[ctl.index('if [ "$keyboard_cycle" = 1 ]'):ctl.index('step=prepare')]
+        digest = 'a' * 64
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            cycle = root/'cycle'
+            cycle.mkdir(mode=0o700)
+            request = cycle/'request'
+            (root/'yudi-keyboard.sh').write_text('test "$1" = cycle || exit 1\necho PROBE\n')
+            script = ('set -eu\nerror() { echo "$1"; exit 1; }\n'
+                      'publish() { echo "$1"; }\naction=$1; sha=$2; native_bin=$PWD\n'
+                      + select.replace('/tmp/yudi-cover-cycle', '"$PWD/cycle"')
+                      + dispatch.replace('0:0:', f'{os.getuid()}:{os.getgid()}:')
+                      + '\necho DESKTOP\n')
+
+            def invoke(action, rc=0):
+                result = subprocess.run(['sh', '-c', script, 'test', action, digest],
+                                        cwd=root, text=True, capture_output=True)
+                self.assertEqual(result.returncode, rc, result.stderr)
+                return result.stdout.splitlines()
+
+            request.write_text('b' * 64 + '\n')
+            request.chmod(0o600)
+            self.assertEqual(invoke('run', 1), ['keyboard-request'])
+            request.write_text(digest + '\n')
+            self.assertEqual(invoke('check'), ['YUDI_RECOVERY_CHECKED'])
+            self.assertTrue(request.exists())
+            log = cycle/'log'
+            log.write_text('prior')
+            self.assertEqual(invoke('run', 1), ['keyboard-log'])
+            self.assertEqual(log.read_text(), 'prior')
+            log.unlink()
+            self.assertEqual(invoke('run'), [])
+            self.assertEqual(log.read_text(), 'PROBE\n')
+            self.assertFalse(request.exists())
+            self.assertEqual(invoke('run'), ['running', 'DESKTOP'])
 
     def test_lifecycle(self):
         s=(DIR/'start-main.sh').read_text()

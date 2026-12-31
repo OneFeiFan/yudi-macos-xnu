@@ -26,6 +26,7 @@ FILES = {
     'rec/yudi-host': 'helpers/yudi-host',
     'rec/yudi.sh': 'helpers/yudi.sh',
     'rec/yudi-bt': 'bluetooth/yudi-bt',
+    'rec/yudi-cover': 'keyboard/yudi-cover',
     'rec/yudi-bt.sh': MENU/'bluetooth/yudi-bt.sh',
     'rec/yudi-keyboard.sh': MENU/'keyboard/yudi-keyboard.sh',
     'gpu.sh': GPU/'build/gpu.sh',
@@ -115,6 +116,7 @@ def build(inputs, output):
         run('bash', GPU/'build/service.sh', work/'service')
         run('python3', '-IB', MENU/'trackpad/stage.py', work/'panel')
         build_bluetooth(work)
+        run('bash', MENU/'keyboard/build.sh', work/'keyboard')
         run('python3', '-IB', MENU/'rec-tools/pack.py', work/'helpers')
         stage = work/'result'
         stage.mkdir()

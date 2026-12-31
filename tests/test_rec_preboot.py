@@ -13,6 +13,23 @@ PATCH=SRC/'xnu-patches/preboot/0032-linux64-system-preboot.patch'
 UNIT=Path('bsd/vfs/vfs_syscalls.c')
 
 
+class Relink(unittest.TestCase):
+    def test_every_patch_is_compiled(self):
+        """The tablet ran a kernel with 0032 in its source and not in its code."""
+        relink=runpy.run_path(str(ROOT/'tools/gpu-native/build/relink-k27.py'))
+        patches=SRC/'xnu-patches'
+        used=[SRC/'fki-memory'/(n+'.patch') for n in relink['SHARED']]+[patches/n for n in relink['OPTIONS']]
+        used+=[p for p in patches.glob('*.patch') if p.name>=relink['SUFFIX']]
+        self.assertIn(PATCH,used)
+        units=relink['touched'](used)
+        for name in ('bsd/vfs/vfs_syscalls.c','bsd/net/necp.c','osfmk/arm/pmap/pmap.c','osfmk/arm64/arm_vm_init.c'):
+            self.assertIn(name,units)
+        # "adds no unit by hand that the patches would not name" is not claimed:
+        # the list in relink() is for what includes a changed header.
+        text=(ROOT/'tools/gpu-native/build/relink-k27.py').read_text()
+        self.assertIn('| touched(',text)
+
+
 class MountByRole(unittest.TestCase):
     def test_preboot(self):
         import os

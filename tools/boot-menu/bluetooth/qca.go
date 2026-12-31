@@ -118,8 +118,8 @@ func tlvBody(b []byte, kind byte) ([]byte, error) {
 	return b[4:], nil
 }
 
-// Settings that must match how this program drives the UART: plain H4 at the
-// given rate without in-band sleep, and the tablet's own address.
+// Configure the controller's UART rate and the tablet's address.
+// Enable in-band sleep for the handshake implemented in link.go.
 func patchNVM(b []byte, baud byte, address []byte) ([]byte, error) {
 	b = bytes.Clone(b)
 	body, err := tlvBody(b, 2)
@@ -141,11 +141,11 @@ func patchNVM(b []byte, baud byte, address []byte) ([]byte, error) {
 			copy(data, address)
 			seen |= 1
 		case tag == 17 && n >= 2:
-			data[0] &^= 0x80
+			data[0] |= 0x80 // sleeping on the wire, see link.go
 			data[1] = baud
 			seen |= 2
 		case tag == 27 && n >= 1:
-			data[0] &^= 1
+			data[0] |= 1 // and in between
 			seen |= 4
 		}
 		body = body[12+n:]
@@ -231,6 +231,11 @@ func (u *uart) boot(dir string, fast bool, address []byte) (r result, err error)
 		return r, fmt.Errorf("写入 %s 失败：%w", r.Patch, err)
 	}
 	time.Sleep(20 * time.Millisecond)
+	// The boot ROM answers 0. The board is known once the patch runs, which is
+	// also when the drivers of Linux and Android ask.
+	if b := u.board(); b != 0 {
+		r.Board = b
+	}
 	if r.NVM, nvm, err = pick(dir, r.Version.nvmNames(r.Board)...); err != nil {
 		return r, err
 	}

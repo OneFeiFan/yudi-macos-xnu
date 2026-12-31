@@ -120,17 +120,26 @@ func up(args []string) error {
 	// Leave nothing half done when the service is stopped.
 	term := make(chan os.Signal, 1)
 	signal.Notify(term, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
-	defer func() { u.detach(); time.Sleep(200 * time.Millisecond); power(*node, 0) }()
-	index, err := u.attach()
+	l, index, err := u.attach()
+	defer func() {
+		if l != nil {
+			fmt.Println(l)
+			l.detach()
+		} else {
+			u.close()
+		}
+		time.Sleep(200 * time.Millisecond)
+		power(*node, 0)
+	}()
 	if err != nil {
 		return err
 	}
 	if *state != "" {
-		names, err := importBonds(config, *state, r.Address)
+		_, counts, err := importBonds(config, *state, r.Address)
 		if err != nil {
 			fmt.Println("导入安卓配对失败：", err)
 		}
-		fmt.Printf("YUDI_BT_BONDS imported=%d\n", len(names))
+		fmt.Println("YUDI_BT_BONDS", counts)
 	}
 	fmt.Printf("YUDI_BT_READY hci%d rom=%s board=%x patch=%s nvm=%s baud=%d awake=%t\n", index, r.Version.suffix(), r.Board, r.Patch, r.NVM, r.Baud, u.awake)
 	model := ""
@@ -140,11 +149,30 @@ func up(args []string) error {
 		}
 	}
 	go penNodes{*hidraw, "/dev", *sink, *keys}.run(func(m string, on bool) { model = m; set(m, on) })
-	<-term
+	// The figures tell in a log whether the two sides understand each other.
+	tick := time.NewTicker(time.Minute)
+	defer tick.Stop()
+	last := ""
+wait:
+	for early := time.After(5 * time.Second); ; {
+		select {
+		case <-term:
+			break wait
+		case err = <-l.done:
+			err = fmt.Errorf("蓝牙串口中断：%w", err)
+			break wait
+		case <-early:
+		case <-tick.C:
+		}
+		if s := l.String(); s != last {
+			last = s
+			fmt.Println(s)
+		}
+	}
 	if model != "" {
 		set(model, false)
 	}
-	return nil
+	return err
 }
 
 func bonds(args []string) error {
@@ -161,7 +189,7 @@ func bonds(args []string) error {
 	if a == "" {
 		return errors.New("没有读到本机蓝牙地址")
 	}
-	names, err := importBonds(c, args[1], a)
+	names, _, err := importBonds(c, args[1], a)
 	fmt.Println(filepath.Join(args[1], a), strings.Join(names, "、"))
 	return err
 }

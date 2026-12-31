@@ -2,7 +2,13 @@
 
 ## 2026-12-31 独立盘集成
 
-[重链接工具](../tools/gpu-native/build/relink-k27.py)在同轮 k27 源码副本上应用 0033、FKI 内存与宿主事件改动，重编 11 个受影响单元。[原生 KC 装配](../tools/gpu-native/build/native-kc.py)按固定顺序链接 XnuCPU、XnuDisk、YudiGpu、XnuDisplay、XnuEAN、XnuInput 和 XnuEthernet，保留 NFS 与签名校验。新内核、KC 及全部宿主组件的摘要见[开发基线](../manifests/native-components.json)。首次安装和早期 WindowServer 退出见[新盘记录](../tools/gpu-native/launch/README.md#新盘首次安装)。
+[重链接工具](../tools/gpu-native/build/relink-k27.py)在同轮 k27 源码副本上应用 0032、0033、FKI 内存与宿主事件改动，重编补丁涉及的全部单元。[原生 KC 装配](../tools/gpu-native/build/native-kc.py)按固定顺序链接 XnuCPU、XnuDisk、YudiGpu、XnuDisplay、XnuEAN、XnuInput 和 XnuEthernet，保留 NFS 与签名校验。新内核、KC 及全部宿主组件的摘要见[开发基线](../manifests/native-components.json)。首次安装和早期 WindowServer 退出见[新盘记录](../tools/gpu-native/launch/README.md#新盘首次安装)。
+
+### Preboot 卸载顺序
+
+**0032 曾经漏编。** 2026 年 12 月 31 日的 `kit-598d400d049dfebb` 运行 63 分钟后发起关机，第一轮卸载了 Preboot，随后 `launchd` 以总线错误退出，内核 panic，结果为 `halt-unconfirmed`。旧版重链接工具把 0032 写入了 `vfs_syscalls.c`，但固定的重编清单遗漏了这个文件，链接仍用旧对象。新版从补丁中提取改动的源文件，并保留受头文件影响的编译单元。本轮重编 12 个单元，已核对 `kernel.filelist` 选中新的 `vfs_syscalls.o`。
+
+**同一工作盘实测。** 换包前 `kit-86d8a69be0c0ff6e` 第一轮卸载了 Preboot，这次也正常退出。换包后 `kit-b472c9ff863c6538` 登录 Finder，随后记录 `unmount(1) /System/Volumes/Preboot skipped`，到 `unmount(0)` 才卸载 Preboot。APFS 挂载数归零，访客停止，加载器退出码 0，四个模块已卸载，橙狐回执为 `returned / none`。已确认卸载顺序改变，长时间运行后的关机稳定性尚待验证。
 
 ## 2026-12-31 访客 KC 签名校验
 

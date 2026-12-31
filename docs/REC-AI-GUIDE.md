@@ -12,7 +12,9 @@
 
 ### 2026 年 12 月 31 日的独立集成
 
-[新版启动包](../tools/gpu-native/launch/README.md#离线复现)已脱离旧 REC 归档。新增 [k27 重链接](../tools/gpu-native/build/relink-k27.py)、[七驱动 KC](../tools/gpu-native/build/native-kc.py)、[启动探针](../tools/gpu-native/launch/probe.py)和[新盘首次安装](../tools/gpu-native/launch/README.md#新盘首次安装)。已验证的 `kit-4226137e145a7847` 使用 KC `bcefb120`，包含 0033、NFS 和当时的磁盘、无线修复。NFS 布局、原厂代码度量和最终 KC 的接收调用点均已验证。该版本 55 项共享文件、17 项原生组件均已配齐。当前开发包 `kit-598d400d049dfebb` 已配齐 55 项共享文件和 18 项原生组件，沿用 KC `ee499de4`，在同一工作盘[冷启动进入 Finder](../tools/gpu-native/launch/README.md#独立盘冷启动)。[实机已验证](REC-WIFI-NATIVE.md#当前证据)菜单扫描、开放热点连接和经 `en2` 访问外网。后续按需处理[蓝牙组帧错误](REC-BLUETOOTH.md)、键盘就绪判定及手写笔和加密热点实机验证。
+[当前架构](CURRENT.md#26b123-开发基线)区分开发清单、平板选中包和最近进过 Finder 的版本。开发包由 55 项共享文件与 19 项原生组件组成。[k27 重链接](../tools/gpu-native/build/relink-k27.py)将 0032 和 0033 涉及的源文件纳入重编，随后按[七驱动 KC](../tools/gpu-native/build/native-kc.py)和[启动探针](../tools/gpu-native/launch/probe.py)装配。新盘使用[首次安装流程](../tools/gpu-native/launch/README.md#新盘首次安装)。[Preboot 实测](UPSTREAM-PORTS.md#preboot-卸载顺序)已确认卸载次序改变，长时间运行后的关机仍待验证。
+
+[开放热点](REC-WIFI-NATIVE.md#当前证据)已验证扫描、连接和外网访问，加密热点尚未验证。下次有实物操作时，按[键盘盖实测记录](REC-KEYBOARD-COVER.md#实测与限制)在开盖打字姿态下核对唤醒和触点状态，再按[焦点笔回连](REC-BLUETOOTH.md#焦点笔回连)核对实体输入。
 
 ### 2026 年 12 月 30 日的实装比对
 

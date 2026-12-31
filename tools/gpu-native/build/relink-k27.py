@@ -5,11 +5,26 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import re
 from pathlib import Path
 import runpy
 import shlex
 import shutil
 import subprocess
+
+
+# Changes that the hosted k27 objects may not have yet.
+SHARED = ("0001-linux64-exclude-unowned-ranges", "0002-linux64-host-pages-in-holes", "guest-service")
+OPTIONS = ("preboot/0032-linux64-system-preboot.patch", "options/host-events.patch")
+SUFFIX = "0033"
+
+
+def touched(patches):
+    """The sources that these patches change. One left out keeps its old object,
+    and nothing says that the patch is missing: Preboot was still unmounted
+    under launchd, with 0032 in the source."""
+    names = [n for p in patches for n in re.findall(r"^\+\+\+ b/(\S+)", p.read_text(encoding="utf-8"), re.M)]
+    return {n for n in names if Path(n).suffix in {".c", ".cpp", ".s"}}
 
 
 def relink(obj, work):
@@ -30,24 +45,25 @@ def relink(obj, work):
     # Start from this build's hosted k27 objects. Reapply only the missing
     # suffix of each series to the private source copy.
     lib["apply_series"](tree, sorted(patches.glob("*.patch")))
-    lib["apply_series"](tree, [memory/"0001-linux64-exclude-unowned-ranges.patch",
-                               memory/"0002-linux64-host-pages-in-holes.patch",
-                               memory/"guest-service.patch"])
-    for option in ("preboot/0032-linux64-system-preboot.patch", "options/host-events.patch"):
-        lib["apply_series"](tree, [patches/option])
+    shared = [memory/f"{n}.patch" for n in SHARED]
+    lib["apply_series"](tree, shared)
+    options = [patches/n for n in OPTIONS]
+    for option in options:
+        lib["apply_series"](tree, [option])
     include = tree/"EXTERNAL_HEADERS/linux64"
     for h in sorted((patches/'include').glob('*.h')):
         shutil.copyfile(h, include/h.name)
     for h in ('loan.h', 'guest-loan.h', 'guest-exchange.h', 'guest-service.h'):
         shutil.copyfile(memory/h, include/h)
 
-    units = [
+    # Also what includes the changed headers.
+    units = {
         "bsd/net/necp.c", "bsd/kern/kern_exec.c", "bsd/kern/kern_descrip.c", "bsd/kern/kern_mman.c",
         "bsd/vm/vm_unix.c", "bsd/kern/linux64_host.c",
         "osfmk/arm/pmap/pmap.c", "osfmk/arm/pmap/pmap_data.c",
         "osfmk/arm64/arm_vm_init.c", "osfmk/vm/vm_resident.c",
         "osfmk/arm/machine_routines_common.c",
-    ]
+    } | touched(shared+options+[p for p in patches.glob("*.patch") if p.name >= SUFFIX])
 
     def build(unit):
         relative = Path(unit)
@@ -76,7 +92,7 @@ def relink(obj, work):
         return name
 
     with ThreadPoolExecutor(max_workers=12) as pool:
-        changed = set(pool.map(build, units))
+        changed = set(pool.map(build, sorted(units)))
     files = [Path(line) for line in (obj / "link.filelist").read_text().splitlines()]
     for name in changed:
         if sum(item.name == name for item in files) != 1:

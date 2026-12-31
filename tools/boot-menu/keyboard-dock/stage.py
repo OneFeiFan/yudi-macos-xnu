@@ -16,6 +16,8 @@ digest, require, FLAGS, PANEL, N = (DAY[k] for k in ('digest', 'require', 'FLAGS
 HEADER = N/'keyboard-input.h'
 BEFORE = '7240f9fe1d1f7047badf3c32bb17961d75d07a66f1216af7851894e2b7808bdf'
 AFTER = '8b2978a4ba6c5f1eb7874c5bebe23d85bb46aed718e89793e358ef069346bc1d'
+HOTPLUG = '9b79b89b506b76311d94b94e9c0e6f52f92cad1e245f3f9a28c2ac0d180619d3'
+RESUME = 'f31010b927f0079ed467d6fac545a283e836e032925037f9c6d0ead44eac16ad'
 
 
 def stage(tree):
@@ -26,6 +28,10 @@ def stage(tree):
     require(digest(tree/HEADER) == AFTER, 'unexpected keyboard projection')
     for path in (Path(__file__).resolve(), patch):
         record['inputs'][str(path.relative_to(ROOT))] = digest(path)
+    require(digest(tree/N/'keyboard-hotplug.h') == HOTPLUG and digest(tree/N/'input-resume.h') == RESUME,
+            'unexpected contact handling')
+    record['keyboard'] = HOTPLUG
+    record['projected'][str(N/'input-resume.h')] = RESUME
     record['keyboard_input'] = AFTER
     return record
 

@@ -162,26 +162,38 @@ func isInput(s section) bool {
 }
 
 // Writes missing devices below state/<adapter>/. Bonds made here win.
-func importBonds(config []section, state, adapter string) (names []string, err error) {
+// counts tells the log why nothing was imported, without names or addresses.
+func importBonds(config []section, state, adapter string) (names []string, counts string, err error) {
+	devices, input, unusable, kept := 0, 0, 0, 0
+	defer func() {
+		counts = fmt.Sprintf("imported=%d kept=%d android=%d input=%d unusable=%d", len(names), kept, devices, input, unusable)
+	}()
 	for _, s := range config {
-		if !isAddress.MatchString(s.name) || !isInput(s) {
+		if !isAddress.MatchString(s.name) {
 			continue
 		}
+		devices++
+		if !isInput(s) {
+			continue
+		}
+		input++
 		address, info, ok := bluezInfo(s)
 		if !ok {
+			unusable++
 			continue
 		}
 		dir := filepath.Join(state, adapter, address)
 		if _, err := os.Stat(filepath.Join(dir, "info")); err == nil {
+			kept++
 			continue
 		}
 		if err = os.MkdirAll(dir, 0o700); err != nil {
-			return names, err
+			return names, "", err
 		}
 		if err = os.WriteFile(filepath.Join(dir, "info"), []byte(info), 0o600); err != nil {
-			return names, err
+			return names, "", err
 		}
 		names = append(names, s.v["Name"])
 	}
-	return names, nil
+	return names, "", nil
 }

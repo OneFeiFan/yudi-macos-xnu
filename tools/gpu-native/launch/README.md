@@ -48,7 +48,7 @@
 
 ## 独立核对运行文件
 
-[共享文件构建和装配](../../reproduce/host/README.md#独立装配-rec-数据)只使用本轮输出、源码和固定上游输入。[数据装配器](shared.py)分开核对 55 项共享文件和 [18 项原生组件](../../../manifests/native-components.json)。[共享清单](shared-lock.json)中 53 项固定，另两项为恢复镜像输入清单和显式指定的工作盘路径。该入口不打开旧 REC 归档或目标磁盘，也不生成启动器。回执始终标明 `bootable=false`。
+[共享文件构建和装配](../../reproduce/host/README.md#独立装配-rec-数据)只使用本轮输出、源码和固定上游输入。[数据装配器](shared.py)分开核对 55 项共享文件和 [19 项原生组件](../../../manifests/native-components.json)。[共享清单](shared-lock.json)中 53 项固定，另两项为恢复镜像输入清单和显式指定的工作盘路径。该入口不打开旧 REC 归档或目标磁盘，也不生成启动器。回执始终标明 `bootable=false`。
 
 ## 独立生成信任缓存
 
@@ -68,13 +68,13 @@ python3.11 -IB "$G/launch/package.py" --driver-only --apple-member "$APPLE_MEMBE
 
 ## 离线复现
 
-默认按[开发基线](../../../manifests/native-components.json)核对 18 项组件。当前内核 `d0d6a85c` 与 KC `ee499de4` 来自同一轮源码构建，XnuInput 启用 `YUDI_REC_PEN=1`，XnuEthernet 使用原生无线访客源码。重建后按本轮 `kc/verify.json` 核对内核和 KC 的摘要。首次安装和日常桌面共用同一份输入。不要混入平板文件、旧 REC 归档或其他版本的中间文件。[原配套清单](../../../manifests/native-paired.json)只用于核对历史配套。
+默认按[开发基线](../../../manifests/native-components.json)核对 19 项组件。开发版内核 `6c412497` 与 KC `e4d23c45` 来自同一轮增量构建，XnuInput 启用 `YUDI_REC_PEN=1`，XnuEthernet 使用原生无线访客源码。重建后按本轮 `kc/verify.json` 核对内核和 KC 的摘要。首次安装和日常桌面共用同一份输入。不要混入平板文件、旧 REC 归档或其他版本的中间文件。[原配套清单](../../../manifests/native-paired.json)只用于核对历史配套。
 
 从源码根目录执行。按[宿主构建](../../reproduce/host/README.md#独立装配-rec-数据)准备 `SHARED`（55 项共享文件所在目录）、`HOST`、`MODULES` 和 `WIFI`。蓝牙与显卡探针直接取自 `HOST`。输出写入新的私有目录。
 
 - 使用 Python 3.11、bubblewrap、LLVM 21.1.8、ld64 956.6、glslang 16.7.0、rcodesign 0.29.0 和 MacOSX26.1.sdk。把 SDK、交叉链接器前缀、签名工具文件及 glslang 可执行目录分别设为 `SDK`、`PREFIX`、`SIGN` 和 `GLSLANG`。工具链路径和 SDK 摘要检查见 [metal-local.sh](../build/metal-local.sh)。
 - `TURNIPMETAL` 指向固定的干净检出。输入目录 `INPUTS` 需提供 `git/verified` 下的 Mesa Git 仓库，以及 LLVM 21.1.8 的 `llvm`、`cmake`、`third-party` 三份源码压缩包。提交和输入摘要取自 TurnipMetal 固定版本的 pins 及本项目 [驱动回执](metal-lock.json)。构建在不联网的编译环境中进行。
-- `DVM` 指向本轮 [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM) k27 构建树，含 26B123 原厂 KC、按现行签名策略编译的内核对象、编译记录和链接文件列表。实测 `configs/env.lock.json` 的 SHA-256 为 `9b3ad57fc0dd5c521b2794b0a18372188b827f714dff03c698521534b91722e8`，`scripts/build-native-kext.py` 为 `a3c64c0a7a19027c5963ad9a2b1394f3d2e35ebfdee68bd11483086c7e5519f3`。重链接在独立目录补齐 0033、FKI 内存和宿主事件，使用 12 个并行任务。
+- `DVM` 指向本轮 [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM) k27 构建树，含 26B123 原厂 KC、按现行签名策略编译的内核对象、编译记录和链接文件列表。实测 `configs/env.lock.json` 的 SHA-256 为 `9b3ad57fc0dd5c521b2794b0a18372188b827f714dff03c698521534b91722e8`，`scripts/build-native-kext.py` 为 `a3c64c0a7a19027c5963ad9a2b1394f3d2e35ebfdee68bd11483086c7e5519f3`。重链接在独立目录补齐 0032、0033、FKI 内存和宿主事件，使用 12 个并行任务。核对生成的 `kernel.filelist` 中的 `vfs_syscalls.o` 来自本次重编目录。
 - `OBJECTS` 为本轮驱动输出根目录，默认在构建树的 `out/x12377/native-kexts`。每项传入该驱动的 `objects.json`，内容为本轮目标文件的绝对路径。分目录构建时按下方顺序分别指定实际路径。不要把本机绝对路径写回仓库。[装配器](../build/native-kc.py)从仓内定义生成七份链接清单，核对对象顺序，补入显示依赖及 26B123 无线接口描述。
 - GPU 驱动源码由 [stage.py](../guest/stage.py) 准备，显示驱动需 `YUDI_NATIVE_SCANOUT=1`。原生无线使用[访客源码生成器](../../boot-menu/wifi/native/stage.py)的 `guest` 结果，含无线控制器、扫描、站点和以太网对象。八驱动托管实验构建不能作为这里的 KC 输入。
 

@@ -88,7 +88,11 @@ printf 'revision=%s\nlauncher_sha256=%s\n' "$rev" "$sha" | cmp -s - "$r/active.c
 boot=$(cat /proc/sys/kernel/random/boot_id)
 printf '%s\n' "$boot" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' &&
     [ "${#boot}" = 36 ] || error boot-id
-if [ "$action" = run ]; then
+cycle=/tmp/yudi-cover-cycle
+keyboard_cycle=0
+if [ "$action" = run ] && [ -e "$cycle/request" ]; then
+    keyboard_cycle=1
+elif [ "$action" = run ]; then
     owner=$$
     result_ready=1
     publish running none
@@ -111,6 +115,18 @@ sh "$bin/yudi-storage.sh" "$release" "$disk" || {
         *) error storage 74 ;;
     esac
 }
+# Explicit, one-shot keyboard diagnostic after OrangeFox releases DRM.
+# The desktop never gives its live display to the keyboard worker.
+if [ "$keyboard_cycle" = 1 ]; then
+    [ "$(readlink -f "$cycle")" = "$cycle" ] &&
+        [ "$(stat -c '%u:%g:%a' "$cycle")" = 0:0:700 ] &&
+        [ -f "$cycle/request" ] && [ ! -L "$cycle/request" ] &&
+        [ "$(stat -c '%u:%g:%a:%h' "$cycle/request")" = 0:0:600:1 ] &&
+        printf '%s\n' "$sha" | cmp -s - "$cycle/request" || error keyboard-request
+    [ ! -e "$cycle/log" ] && [ ! -L "$cycle/log" ] || error keyboard-log
+    rm "$cycle/request" || error keyboard-consume
+    exec sh "$native_bin/yudi-keyboard.sh" cycle >"$cycle/log" 2>&1
+fi
 if [ "$action" = check ]; then echo YUDI_RECOVERY_CHECKED; exit 0; fi
 
 step=prepare

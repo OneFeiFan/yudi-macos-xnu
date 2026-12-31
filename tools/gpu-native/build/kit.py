@@ -36,11 +36,12 @@ FILES = {
     'rec/yudi-host': 'helpers/yudi-host',
     'rec/yudi.sh': 'helpers/yudi.sh',
     'rec/yudi-bt': 'bluetooth/yudi-bt',
+    'rec/yudi-cover': 'keyboard/yudi-cover',
 }
 SCRIPTS = {'gpu.sh': HERE/'gpu.sh', 'rec/yudi-bt.sh': ROOT/'tools/boot-menu/bluetooth/yudi-bt.sh',
            'rec/yudi-keyboard.sh': ROOT/'tools/boot-menu/keyboard/yudi-keyboard.sh'}
 # Not in the original pairing, which LOCK records.
-ADDED = {'rec/yudi-keyboard.sh'}
+ADDED = {'rec/yudi-keyboard.sh', 'rec/yudi-cover'}
 
 
 def sha(path):

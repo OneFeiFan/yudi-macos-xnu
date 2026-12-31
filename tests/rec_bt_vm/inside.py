@@ -82,7 +82,7 @@ class Chip(threading.Thread):
                 self.files, self.current = [], b''
             self.complete(op, b'\0\x19\x0c'+struct.pack('<IHHI', 0xd, 0, 0x0201, self.soc))
         elif op == 0xfc00 and p[0] == 0x23:
-            self.complete(op, b'\0\x23\x02'+struct.pack('>H', self.board))
+            self.complete(op, b'\0\x23\x02'+struct.pack('>H', self.board if self.files else 0))  # the ROM does not know
         elif op == 0xfc00 and p[0] == 0x1e:
             assert p[1] == len(p)-2 <= 243
             self.current += p[2:]
@@ -113,19 +113,58 @@ class Chip(threading.Thread):
             yield tag, nvm[at+12:at+12+n]
             at += 12+n
 
+    # Once its firmware runs, the controller sleeps on the wire like every one of
+    # its family, whatever the parameter table says (tablet, 31 December 2026):
+    # 0xfe tells that it goes to sleep, 0xfd asks the other side to wake up, every
+    # 10 ms until 0xfc answers. What arrives while it sleeps is lost.
+    IDLE = 0.5
+
+    def nap(self, now):
+        if self.link and not self.asleep and now-self.last > self.IDLE:
+            self.send(b'\xfe')
+            self.asleep, self.called = True, 0
+
+    def say(self, now):
+        """To the host, which has to be awake for it."""
+        if self.waiting and self.asleep:
+            if now-self.called >= 0.01:
+                self.called = now
+                self.send(b'\xfd')
+        elif self.waiting:
+            self.last = now
+            self.send(self.waiting)
+            self.waiting = b''
+
     def run(self):
         buf = b''
+        self.last, self.asleep, self.called, self.waiting, self.lost = time.monotonic(), False, 0, b'', 0
         while True:
-            r, _, _ = select.select([self.master]+([self.link] if self.link else []), [], [], 1)
+            r, _, _ = select.select([self.master]+([self.link] if self.link else []), [], [], 0.005 if self.waiting else 0.1)
+            now = time.monotonic()
+            self.nap(now)
             if self.link in r:
                 b = self.link.recv(4096)
                 if not b:
                     return
-                self.send(b)
+                self.waiting += b
+            self.say(now)
             if self.master not in r:
                 continue
-            buf += os.read(self.master, 4096)
+            got = os.read(self.master, 4096)
+            if self.asleep:
+                at = next((i for i, c in enumerate(got) if c in (0xfd, 0xfc)), len(got))
+                self.lost += at
+                got = got[at:]
+            buf += got
             while buf:
+                if self.link and buf[0] in (0xfc, 0xfd, 0xfe):
+                    if buf[0] == 0xfd:
+                        self.send(b'\xfc')
+                    if buf[0] != 0xfe:
+                        self.asleep, self.last = False, now
+                    buf = buf[1:]
+                    continue
+                self.last = now
                 head = {1: 4, 2: 5, 3: 4, 5: 5}.get(buf[0])
                 if head is None:
                     self.bad.append(('framing', buf[:4]))
@@ -144,6 +183,7 @@ class Chip(threading.Thread):
                     self.complete(op, b'\0'+self.address)
                 else:
                     self.link.sendall(pkt)
+            self.say(now)
 
 
 PEN_MAP = bytes.fromhex('0600ff0901a1018505150026ff00750895 0e 0902 8102c0'.replace(' ', ''))
@@ -350,8 +390,8 @@ class Bluetooth(unittest.TestCase):
         self.assertEqual(patch, (FW/'hpbtfw21.tlv').read_bytes())
         stock = (FW/'hpnv21.b8c').read_bytes()
         changed = {t for (t, a), (_, b) in zip(Chip.tags(stock), Chip.tags(nvm)) if a != b}
-        self.assertEqual((len(nvm), changed), (len(stock), {2, 17, 27}))
-        self.assertEqual((chip.sleep, chip.rate), (0, 14))
+        self.assertEqual((len(nvm), changed), (len(stock), {2, 17}))
+        self.assertEqual((chip.sleep, chip.rate), (1, 14))
         self.assertEqual(chip.address[::-1].hex(':').upper(), TABLET)
         self.assertIn('nvm=hpnv21.b8c baud=3000000', self.sh('status', ok=True))
         self.assertIn(TABLET, sp.run(['hciconfig', '-a'], capture_output=True, text=True).stdout)
@@ -447,10 +487,20 @@ class Bluetooth(unittest.TestCase):
                 return len(seen) >= 4
             until(pressed, 10, f'keys, {chip.dropped()} bytes lost while the UART slept')
             self.assertEqual(sorted(seen), [(46, 0), (46, 1), (125, 0), (125, 1)])
+            # Both the controller and the port have gone to sleep by now.
+            for _ in range(2):
+                time.sleep(3)
+                seen.clear()
+                keys.notify(b'\x08\x00\x06\x00\x00\x00\x00\x00')
+                keys.notify(bytes(8))
+                until(pressed, 5, 'keys after a pause')
         self.assertEqual(Path('/tmp/mipp_pen0').read_bytes(), b'')
         # Idle for longer than the port stays awake by itself, then a key.
         time.sleep(1)
         self.assertEqual(chip.dropped(), 0, 'the UART slept')
+        self.assertEqual((chip.lost, chip.bad), (0, []), 'said to a controller that slept')
+        self.sh('stop', ok=True)
+        self.assertRegex((T/'radio.log').read_text(), r'YUDI_BT_LINK wakes=[1-9]\d* calls=[1-9]\d* silent=0 broken=0 first=\n')
 
     def test_5_stop_and_restart_keep_bonds(self):
         pen = self.peripheral('Focus Pen', 0x4d80, PEN_MAP, 5, bytes(range(16)))

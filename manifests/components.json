@@ -150,8 +150,14 @@
     },
     "host": {
       "state": "active",
-      "label": "蓝牙、文件助手和维护工具",
+      "label": "键盘盖、蓝牙、文件助手和维护工具",
       "required": [
+        "tools/boot-menu/bluetooth/link.go",
+        "tools/boot-menu/keyboard/build.sh",
+        "tools/boot-menu/keyboard/cover.h",
+        "tools/boot-native/kms.h",
+        "tools/boot-menu/keyboard/yudi-cover.c",
+        "tools/boot-menu/keyboard/yudi-keyboard.sh",
         "tools/boot-menu/rec-tools/pack.py",
         "tools/reproduce/host/build.py",
         "tools/reproduce/host/display-modules.sh"
@@ -294,6 +300,7 @@
         "tools/gpu-native/launch/first-install.py",
         "tools/gpu-native/launch/install-metal.sh",
         "tools/gpu-native/launch/menu.sh",
+        "tools/gpu-native/launch/yudi-recovery.sh",
         "tools/gpu-native/launch/yudi-stop.sh",
         "tools/gpu-native/launch/yudi-frames.sh",
         "tools/gpu-native/launch/start-main.sh",

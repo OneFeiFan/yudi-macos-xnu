@@ -19,9 +19,20 @@ TOOLS = {
     'mount': 'case "$*" in *" -t ${FS:-erofs} "*) mkdir -p "$5/lib/modules"; echo vendor > "$5/lib/modules/nanosic_driver.ko" ;; *) exit 1 ;; esac',
     'umount': 'echo "$1" >> $R/umount; rm -rf "$1"/*',
     'dmesg': 'echo "[nanodev] nanosic_803_probe, panel not ready, wait retry!!!"',
-    'sleep': ':',
+    # LATE: the panel, and with it the device, comes after that many waits.
+    'sleep': 'n=$(cat $R/n 2>/dev/null || echo 0); echo $((n+1)) > $R/n; [ "$n" != "${LATE:-}" ] || { mkdir -p $R/sys/bus/i2c/devices/7-004c/driver; echo 803 > $R/sys/bus/i2c/devices/7-004c/name; }',
 }
-ON = 'Connected=[1] Power=[1] POGOPIN=[1] versionKeyboard=[1] versionTouchpad=[1]'
+ON = 'Connected=[1] Power=[1] POGOPIN=[OK] versionKeyboard=[1] versionTouchpad=[1]'
+
+
+class Reports(unittest.TestCase):
+    def test_protocol(self):
+        with TemporaryDirectory() as d:
+            exe = Path(d)/'replay'
+            sp.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-no-pie',
+                    '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                    ROOT/'tests/test_rec_cover.c', '-o', exe], check=True)
+            self.assertIn('protocol replay passed', sp.check_output([exe], text=True))
 
 
 @unittest.skipUnless(MKSH, 'needs mksh')
@@ -82,6 +93,46 @@ class Keyboard(unittest.TestCase):
         shutil.rmtree(self.root/'sys/module/panel_event_notifier')
         self.assertIn('缺少 panel_event_notifier', self.run_()[2])
         self.assertIn('只支持 yudi', self.run_(MODEL='other')[2])
+
+    def test_waits_for_the_panel(self):
+        self.vendor()
+        code, out, err = self.run_(NODEV='1', LATE='200')
+        self.assertEqual((code, err), (0, ''))
+        self.assertIn('connected=unknown power=unknown', out)  # there, without a state
+
+    def test_status_on_the_tablets_class_device(self):
+        (self.root/'sys/module/nanosic_driver').mkdir()
+        bus = self.root/'sys/bus/i2c/devices/7-004c'
+        (bus/'driver').mkdir()
+        (bus/'name').write_text('803\n')
+        state = self.root/'sys/class/nanodev/nanodev0/_version176x'
+        state.parent.mkdir(parents=True)
+        state.write_text('Connected=[1] Power=[1] POGOPIN=[ERROR] versionKeyboard=[null] versionTouchpad=[null]\n')
+        code, out, err = self.run_('status')
+        self.assertEqual(code, 0)
+        self.assertIn('connected=1 power=1 pogo=ERROR', out)
+        self.assertNotIn('已接上触点', out)
+        self.assertIn('触点异常', out+err)
+        state.write_text('Connected=[1] Power=[1] POGOPIN=[OK] versionKeyboard=[null] versionTouchpad=[null]\n')
+        _, out, _ = self.run_('status')
+        self.assertIn('pogo=OK', out)
+        self.assertIn('键盘版本未返回', out)
+        self.assertNotIn('已接上触点', out)
+        state.write_text(ON+'\n')
+        self.assertIn('connected=1 power=1 pogo=OK', self.run_()[1])
+        state.write_text('Connected=[0] Power=[0]\n')
+        self.assertIn('connected=0 power=0 pogo=unknown', self.run_('status')[1])
+        state.write_text('Connected=[1] Power=[1] POGOPIN=[?]\n')
+        self.assertNotIn('已接上触点', self.run_('status')[1])
+        (bus/'_version176x').write_text(ON)
+        state.write_text('')
+        self.assertIn('pogo=OK', self.run_('status')[1])
+
+    def test_module_without_controller(self):
+        (self.root/'sys/module/nanosic_driver').mkdir()
+        code, _, err = self.run_('status')
+        self.assertEqual(code, 1)
+        self.assertIn('控制器', err)
 
     def test_unreadable_state(self):
         self.vendor()

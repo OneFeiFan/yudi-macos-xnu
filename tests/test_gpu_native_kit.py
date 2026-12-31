@@ -55,7 +55,7 @@ class Kit(unittest.TestCase):
         self.assertFalse(set(original) & KIT['ADDED'])
         lock = json.loads((ROOT/'manifests/native-components.json').read_bytes())['files']
         self.assertEqual(set(lock), set(files))
-        self.assertEqual(len(files), 18)
+        self.assertEqual(len(files), 19)
         for n, p in KIT['SCRIPTS'].items():
             self.assertEqual(KIT['sha'](p), lock[n])
         for n in ('start.sh', 'bin/xm2v-hostcall', 'bin/yudi-tu-server', 'lib/libxnu_m2v.so'):
