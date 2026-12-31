@@ -22,13 +22,19 @@
     },
     "fki": {
       "state": "active",
-      "label": "固定的 FKI 内核与宿主模块接口",
+      "label": "FKI 内核、独占内存与宿主模块接口",
       "required": [
+        "tools/boot-menu/memory/exclusive/budget.sh.in",
+        "tools/boot-menu/memory/exclusive/claim.h",
+        "tools/boot-menu/memory/exclusive/compact.h",
+        "tools/boot-menu/memory/exclusive/pair.py",
+        "tools/boot-menu/memory/exclusive/verify.py",
         "tools/boot-menu/memory/fit/host.py",
         "tools/boot-menu/memory/fit/start/read.py"
       ],
       "watch": [
         "source/xnulinux/fki-*",
+        "tools/boot-menu/memory/exclusive/*",
         "tools/boot-menu/memory/fit/*",
         ".github/abi/*"
       ]
@@ -215,7 +221,7 @@
     },
     "payload": {
       "state": "active",
-      "label": "17 项原生组件装配",
+      "label": "原生桌面组件装配",
       "needs": [
         "host",
         "kernel"
@@ -540,7 +546,7 @@
       "components": {
         "fki-source": {
           "state": "active",
-          "label": "REC 宿主实际编译的内核与 FIT 回执",
+          "label": "REC 内核源码、独占构建与 FIT 回执",
           "required": [
             "source/Makefile",
             "source/Kconfig",
@@ -550,6 +556,7 @@
           ],
           "watch": [
             "source/*",
+            "patches/rec-exclusive/*",
             "patches/rec-fit/0001-fki-contig-fill.patch"
           ],
           "affects": [

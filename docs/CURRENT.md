@@ -9,7 +9,7 @@
 | macOS 范围 | 工作区和分支 | 维护内容 |
 |---|---|---|
 | `main`（默认） | `yudi-macos-xnu` · `codex/gpu-b13-source` | 访客、驱动、宿主接口、运行包、集成配方及组件清单。沿用历史分支名，现行图形入口见下文。 |
-| `kernel` | `yudi-gki/kernel-rec` · `codex/yudi-fki-rec` | FKI 源码、FIT 回执、ACK 导出和可选修复。`patches/fixes/` 只供选择，默认构建读取 `source/`。 |
+| `kernel` | `yudi-gki/kernel-rec` · `codex/yudi-fki-rec` | FKI 源码、FIT 回执、ACK 导出和可选修复。独占内存的构建入口为 `patches/rec-exclusive/build.sh`。`patches/fixes/` 只供选择，默认构建读取 `source/`。 |
 | `fox` | `yudi-orangefox/device-yudi-native` · `codex/yudi-macos` | 设备树、原镜像补丁、ramdisk、子模块及版本记录。原菜单用于镜像重建与恢复。 |
 
 **Android 单独开发。** 内核使用 `pad6max`，橙狐使用设备仓的 `main`。沿用各自项目的检查、证据与同步范围。主仓同名的 `main` 保持原用途。不要在现有工作区切到另一项目、暂存对方修改、清理对方文件或套用本项目验收。共享修复确有复用价值时，在原记录标明来源提交、适用条件和目标分支。需要时再按目标项目独立移植和验证。不能根据一边退役或通过测试推断另一边也可删除或免测。
@@ -35,7 +35,8 @@ python3 -IB tools/verify.py status --repo all
 **2026-12-31 已验证。** [66 层新盘](BUILD-IMAGE.md)展开 Preboot，在单用户模式安装驱动并准备访客服务后，在同一工作盘上用新包 `kit-322a582ac8963370` 冷启动到 Finder。WindowServer 已加载 TurnipMetal 和编译插件，解锁后能用触摸打开 Finder 菜单并用 Esc 关闭。[实机记录](../tools/gpu-native/launch/README.md#独立盘冷启动)同时保留恢复盘副本的对照结果。包号对应本次工作盘和打包器，换盘或改打包器后按新回执识别。
 
 - **日常开发。** [默认打包入口](../tools/gpu-native/launch/README.md#离线复现)按[18 项组件](../manifests/native-components.json)和 55 项共享文件核对。键盘盖脚本是第 18 项。本轮 XNU `d0d6a85c` 和 KC `ee499de4` 包含 0033 修复，已通过七驱动、NFS 布局和原厂代码度量检查。手写笔专项待验收。同一工作盘上的 `kit-598d400d049dfebb` 已恢复[无线启动](REC-WIFI-NATIVE.md#当前证据)，实机可从 macOS 菜单扫描、连接开放热点并经 `en2` 访问外网。一次请求超时后同一连接恢复访问。[蓝牙](REC-BLUETOOTH.md)在 3 Mbps 下持续报组帧错误。[退役记录](UPSTREAM-PORTS.md#2026-12-31-访客-kc-签名校验)保留旧信任补丁的出处。信任缓存由原厂输入与两项驱动生成，共 18,482 条。
-- **启动。** 新盘按[单用户初装](../tools/gpu-native/launch/README.md#从-66-层盘首次启动)使用 `--install-mode`。已有正常安装回执的工作盘直接使用默认桌面包。橙狐重启后核对工作盘、所选运行包和访客状态，再启用临时菜单。
+- **当前平板内存配套。** 16 GiB 实机 A 槽使用[橙狐独占内存](../tools/boot-menu/memory/exclusive/README.md#独占构建的变更)的 boot_a `2ec1b2c8` 和 `kit-86d8a69be0c0ff6e`。旧固定预留和宿主 GPU 借页已移除。登录后 macOS 实测 12,608 MiB 连续池。1 GiB 是宿主加载阶段空闲下限，宿主总量约 2.85 GiB。首选回退为清理前同容量的 boot_a `88285cbd` 与 `kit-f8d9385e96e5664a`。恢复环境重启后仍须启用所选包的临时菜单。普通 Android 仅做过离线启动分支验证。
+- **启动。** 新盘按[单用户初装](../tools/gpu-native/launch/README.md#从-66-层盘首次启动)使用 `--install-mode`。已有正常安装回执的工作盘使用与宿主内核匹配的桌面包。橙狐重启后核对工作盘、所选运行包和访客状态，再启用临时菜单。
 - **接续。** 同版本同条件沿用现有结果。只检查本次变更影响的部分，渲染改动沿用专项验收。[原正式配套](../manifests/native-rec.json)及[对应摘要](../manifests/native-paired.json)仅供配套核对。接手和同步预览不触发重制盘、重装或切包。
 
 **历史回放。** 旧组合菜单与切换生成器已经退出。音频、首次取件、[FIT1 启动回执](REC-FIT-START.md#离线回放)及历史双热点配对仍可独立核对。原镜像重建见[橙狐配方](../tools/reproduce/fox/README.md)。`status` 只列仍待复核的调用，登记问题不会豁免删除检查。

@@ -4,8 +4,10 @@
 set -euo pipefail
 umask 077
 native=0
+exclusive=0
+if [[ ${1-} == --exclusive ]]; then native=1; exclusive=1; shift; fi
 if [[ ${1-} == --native ]]; then native=1; shift; fi
-[[ $# == 2 ]] || { echo "usage: $0 [--native] FKI_OUTPUT NEW_DIRECTORY" >&2; exit 2; }
+[[ $# == 2 ]] || { echo "usage: $0 [--native|--exclusive] FKI_OUTPUT NEW_DIRECTORY" >&2; exit 2; }
 here=$(dirname "$(realpath -e "$0")")
 project=$(realpath -e "$here/../../..")
 ack=$(realpath -e "$1")
@@ -13,6 +15,10 @@ ack=$(realpath -e "$1")
 target=$(realpath -m "$2")
 [[ $target == "$project"/out/* && $target/ != "$ack/"* ]]
 clang=$(realpath -e "$ack/src/prebuilts-master/clang/host/linux-x86/clang-r416183b")
+pool=$project/tools/boot-menu/memory/exclusive
+if (( exclusive )); then
+    python3 -IB "$pool/verify.py" "$ack"
+else
 (
     cd "$ack"
     sha256sum --quiet -c <<'EOF'
@@ -21,6 +27,7 @@ clang=$(realpath -e "$ack/src/prebuilts-master/clang/host/linux-x86/clang-r41618
 6aae851b153e523584cd456884aa539c0e1568bf19f847054c4f27f6ecaa0614  out/common/.config
 EOF
 )
+fi
 mkdir -p "$(dirname "$target")"
 scratch=$(mktemp -d "$(dirname "$target")/display.XXXXXXXX")
 cleanup() {
@@ -31,7 +38,9 @@ cleanup() {
 trap cleanup EXIT
 mkdir -p "$scratch"/{graphics,results,yudi-gpu}
 cp -R "$project/source/graphics"/{host,scanout-provider} "$scratch/graphics/"
-patch -s --batch --forward --fuzz=0 -d "$scratch/graphics/host" -p1 < "$project/source/xnulinux/fki-memory/dma-loan.patch"
+if (( ! exclusive )); then
+    patch -s --batch --forward --fuzz=0 -d "$scratch/graphics/host" -p1 < "$project/source/xnulinux/fki-memory/dma-loan.patch"
+fi
 gpu=$project/tools/gpu-native
 cp "$gpu/host"/{yudi_gpu.c,gpu-ioctl.h,gpu-link.h} "$gpu/wire.h" "$scratch/yudi-gpu/"
 printf '%s\n' 'obj-m += yudi_gpu.o' 'ccflags-y += -std=gnu11 -Wno-declaration-after-statement' >"$scratch/yudi-gpu/Makefile"
@@ -50,10 +59,22 @@ if (( native )); then
     cp -R "$x"/{xnu-ko,iosurface_import.h,shared_scanout.h} "$scratch/xnulinux/"
     cp -R "$x/xnu-patches/include" "$scratch/xnulinux/xnu-patches/"
     module="$scratch/xnulinux/xnu-ko"
-    for patchfile in "$x/fki-memory/xnu-ko.patch" "$x/fki-memory/host-service.patch" "$wifi/scan-host.patch"; do
-        patch -s --batch --forward --fuzz=0 -d "$module" -p1 < "$patchfile"
-    done
-    cp "$x/fki-memory"/{loan,host-loan,host-exchange,host-service}.h "$module/"
+    apply_host_patch() {
+        if (( exclusive )); then
+            # Both shared patches anchor their exit hook just before the
+            # optional loan cleanup. Use the next two context lines instead.
+            sed -e 's/^ \txnufb_cleanup();$/ \tif (window_l1) {/' \
+                -e 's/^ \tcancel_delayed_work_sync(&loan_cleanup);$/ \txnufb_cleanup();/' "$1"
+        else
+            cat "$1"
+        fi | patch -s --batch --forward --fuzz=0 -d "$module" -p1
+    }
+    apply_host_patch "$x/fki-memory/xnu-ko.patch"
+    if (( ! exclusive )); then
+        apply_host_patch "$x/fki-memory/host-service.patch"
+        cp "$x/fki-memory"/{loan,host-loan,host-exchange,host-service}.h "$module/"
+    fi
+    apply_host_patch "$wifi/scan-host.patch"
     python3 -IB - "$project" "$scratch" "$module" <<'PY_MODULE'
 from pathlib import Path
 import runpy
@@ -73,7 +94,56 @@ for f in ("scan-abi.h", "scan-host.h", "scan-slot.h"):
 PY_MODULE
     patch -s --batch --forward --fuzz=0 -d "$module" -p1 < "$wifi/after-disk.patch"
     cp "$gpu/host/gpu-link.h" "$gpu/wire.h" "$module/"
-    patch -s --batch --forward --fuzz=0 -d "$module" -p1 < "$gpu/host/xnu-ko.patch"
+    apply_host_patch "$gpu/host/xnu-ko.patch"
+    if (( exclusive )); then
+        profile=$(cat "$ack/exclusive-mib")
+        if [[ $profile == 12608 ]]; then
+            cp "$pool/compact.h" "$module/fox-claim.h"
+        else
+            cp "$pool/claim.h" "$module/fox-claim.h"
+        fi
+        python3 -IB - "$module/xnu_main.c" "$profile" <<'PY_FOX'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+s = p.read_text()
+for old,new in [('#include "fki_extents.h"', '#include "fki_extents.h"\n#include "fox-claim.h"'),
+                ('int err = yudi_ram_alloc(', 'int err = yudi_fox_alloc(')]:
+    if s.count(old)!=1:
+        raise ValueError(old)
+    s=s.replace(old,new)
+if sys.argv[2]=='12608':
+    marker='a_cpu_entry = macho_sym(&img, "_linux64_cpu_entry");'
+    # run_m2b resolves the memory ABI before calling enter_arm_init.
+    # Only addresses in the relocated image survive the final lookup.
+    enter=s[s.index('static int enter_arm_init('):s.index('static int run_m2a(')]
+    caller=s[s.index('static int run_m2b('):s.index('static void xnu_release(void);')]
+    if enter.count(marker)!=1 or 'macho_sym(' in enter.split(marker)[1] or (
+            caller.rfind('macho_sym(') >= caller.index('enter_arm_init(ba)')):
+        raise ValueError('KC firmware still in use')
+    for old,new in [
+        ('static void *blob;', ''),
+        ('err = fki_blob_get(image, &data, &size, &blob);',
+         '''err = yudi_fox_stage(&guest_ram, image, &data, &size,
+			     (fki_u64)host_guard_mb * YUDI_MIB);'''),
+        ('if (blob) fki_blob_put(blob);', ''),
+        (marker, marker+'''
+	/* macho_sym returns relocated addresses, never pointers into the file.
+	 * build_boot has already copied the optional ramdisk and trust cache. */
+	img.file = NULL;
+	img.symtab = NULL;
+	logkv("xnu: FKI pool KC staging bytes", img.file_size);
+	img.file_size = 0;
+	yudi_fox_unstage(&guest_ram);
+	if (tc_blob) { fki_blob_put(tc_blob); tc_blob = NULL; tc_data = NULL; }
+	if (rd_blob) { fki_blob_put(rd_blob); rd_blob = NULL; rd_data = NULL; }
+	logs("xnu: FKI staging cleared");''')]:
+        if s.count(old)!=1:
+            raise ValueError(old)
+        s=s.replace(old,new)
+p.write_text(s)
+PY_FOX
+    fi
     cp "$scratch/yudi-gpu/.scmversion" "$module/.scmversion"
 fi
 inputs=(graphics yudi-gpu)
@@ -118,12 +188,16 @@ BUILD
 (
     cd "$scratch/results"
     sha256sum ./*.ko
+    if (( ! exclusive )); then
+        echo '7d752265350da3032d66d0f5912fea31347a90f78130081016620c52e4e824df  yudi_dma16.ko' | sha256sum -c -
+    fi
     sha256sum -c <<'EOF'
-7d752265350da3032d66d0f5912fea31347a90f78130081016620c52e4e824df  yudi_dma16.ko
 c07dad8d08975767ab54b54f8d9273b97dc680d2b133e599f89baf089f6cc2be  yudi_scanout.ko
 322cd227e3583041c470163045bb899d1907fd8dd8545162cf16ac96a5627d2a  yudi_gpu.ko
 EOF
-    if (( native )); then
+    if (( exclusive )); then
+        python3 -IB "$pool/verify.py" "$ack" xnu.ko
+    elif (( native )); then
         python3 -IB - "$project/manifests/native-components.json" <<'CHECK' | sha256sum -c -
 import json, sys
 from pathlib import Path
@@ -136,4 +210,4 @@ CHECK
 mv -Tn "$scratch/results" "$target"
 test ! -e "$scratch/results"
 echo DISPLAY_MODULES_EXACT
-if (( native )); then echo NATIVE_HOST_MODULE_EXACT; fi
+if (( exclusive )); then echo NATIVE_HOST_MODULE_EXCLUSIVE; elif (( native )); then echo NATIVE_HOST_MODULE_EXACT; fi

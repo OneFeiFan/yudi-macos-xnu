@@ -48,6 +48,8 @@ bash tools/reproduce/host/display-modules.sh --native "$OUT/fki" "$OUT/display"
 
 默认只生成 DMA、Scanout、GPU 三个模块。示例中的 `--native` 同时从源码生成宿主 `xnu.ko`，只链接本轮内核及三个模块的符号表。访客的 `kc.bin` 是另一项输入。
 
+已有 26B123 工作盘的 16 GiB 机型可按[独占内存构建说明](../../boot-menu/memory/exclusive/README.md#离线构建)生成新配对。使用内核仓的 `patches/rec-exclusive/build.sh`、本仓的 `display-modules.sh --exclusive` 和 `pair.py`。普通桌面包作为配对输入保留，替换的两个模块为 `xnu.ko` 与 `yudi_dma16.ko`。
+
 ## 独立装配 REC 数据
 
 以下步骤只在需要独立重建时执行。先按上文构建本轮的宿主、Wi-Fi、FKI 与四个模块。`DEVICE` 指向配套的 macOS 橙狐设备仓。`WORK_DISK` 明确写成目标路径，如 `/data/local/tmp/yudi-test/work.img`。命令只生成该路径的文本行，不连接设备。`KC` 指向[本轮 KC 构建目录](../../gpu-native/launch/README.md#离线复现)，其中应有 `kc.bin`。

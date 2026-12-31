@@ -4,9 +4,11 @@
 
 ## 26B123 开发基线 · 2026 年 12 月 31 日
 
-[66 层新盘](BUILD-IMAGE.md)经 Preboot 展开、单用户驱动安装和访客服务准备后，`kit-4226137e145a7847` 已[冷启动到 Finder](../tools/gpu-native/launch/README.md#独立盘冷启动)。WindowServer 加载了主驱动和编译插件，面板交互正常，记录到 217 个共享帧，宿主上传为 0。另一个包 `kit-269defe5864e46fa` 在恢复盘独立副本上启动成功。
+**当前实机。** 16 GiB yudi 的 [OrangeFox 独占构建](../tools/boot-menu/memory/exclusive/README.md#独占构建的变更)使用 boot_a `2ec1b2c8` 和 `kit-86d8a69be0c0ff6e`。macOS 登录桌面后实测 12,608 MiB，FKI 交接一段连续内存。普通 Android 只验证了模拟启动分支，本次未跑渲染压力测试。
 
-[默认组件清单](../manifests/native-components.json)与实机包的 17 项摘要、内核及扫描接口一致。共享文件 55 项齐全。核对打包入口时复用了同轮构建输出。完整组合负载、网络功能和正式三仓配套分别记录，不能从桌面启动推断。
+**早期独立盘。** [66 层新盘](BUILD-IMAGE.md)经 Preboot 展开、单用户驱动安装和访客服务准备后，`kit-4226137e145a7847` 已[冷启动到 Finder](../tools/gpu-native/launch/README.md#独立盘冷启动)。WindowServer 加载了主驱动和编译插件，面板交互正常，记录到 217 个共享帧，宿主上传为 0。另一个包 `kit-269defe5864e46fa` 在恢复盘独立副本上启动成功。
+
+当时实机包的 17 项摘要、内核及扫描接口与当时的配方一致。现行[普通桌面清单](../manifests/native-components.json)另含键盘盖脚本，共 18 项。共享文件 55 项齐全。核对打包入口时复用了同轮构建输出。完整组合负载、网络功能和正式三仓配套分别记录，不能从桌面启动推断。
 
 ## 原生桌面 · 2026 年 12 月 30 日
 

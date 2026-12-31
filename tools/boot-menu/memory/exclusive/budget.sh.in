@@ -1,0 +1,23 @@
+# Desktop only. Never charge an early reservation to Linux MemFree again.
+test -z "$single" || fail 'the exclusive kit is for a provisioned desktop'
+pool=$(cat /sys/module/fki/parameters/exclusive_mb) || fail 'missing FKI pool'
+test "$pool" = @POOL@ || fail 'missing or unpaired OrangeFox reservation'
+rec_cma_kb=$(awk '$1=="CmaFree:" && $3=="kB"{print $2}' /proc/meminfo)
+case "$rec_cma_kb" in ''|*[!0-9]*|?????????*) fail 'invalid CmaFree' ;; esac
+host_guard=$(( (rec_cma_kb + 1023) / 1024 + 3072 ))
+if [ "$host_guard" -lt 4096 ]; then host_guard=4096; fi
+# Read-only menu checks may predict cache reclaim. The launcher's
+# --check-memory, actual insmod and in-kernel checks require real MemFree.
+reclaim=0
+if [ "$check_host" = 1 ] && [ "$free_kb" -lt $(((host_guard + 256) * 1024)) ]; then
+    available=$(awk '$1=="MemAvailable:" && $3=="kB"{print $2}' /proc/meminfo)
+    case "$available" in ''|*[!0-9]*|?????????*) fail 'invalid MemAvailable' ;; esac
+    [ "$available" -ge $((host_guard * 1024)) ] || fail 'insufficient host headroom'
+    reclaim=1
+else
+    [ "$free_kb" -ge $((host_guard * 1024)) ] || fail 'insufficient host headroom'
+fi
+ram=$((pool - @BOOT_MIB@))
+echo "FKI_BUDGET total_kb=$total_kb free_kb=$free_kb host_guard_mb=$host_guard ram_min_mb=$ram_min ram_mb=$ram"
+echo "FKI_FOX1 pool_mib=$pool free_kb=$free_kb host_guard_mb=$host_guard loan=0 reclaim=$reclaim"
+set -- "ram_mb=$ram" "ram_min_mb=$ram_min" "host_guard_mb=$host_guard"
