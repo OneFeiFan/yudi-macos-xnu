@@ -1306,6 +1306,9 @@
       "source/xnulinux/xnu-ko/panel.h",
       "tests/test_panel_kms.c",
       "tests/test_panel_leases.py",
+      "tests/test_yudi_amp.py",
+      "tools/boot-menu/cpu-core/amp.sh",
+      "tools/boot-menu/cpu-core/desktop.py",
       "tools/boot-menu/panel/README.md",
       "tools/boot-menu/panel/assemble.py",
       "tools/boot-menu/panel/build.py",
@@ -1316,6 +1319,38 @@
       "tools/boot-menu/panel/snapshot.h",
       "tools/boot-menu/panel/verify.sh",
       "tools/boot-native/panel-kms.h"
+    ],
+    "metal_stage_cache": [
+      "tools/gpu-native/launch/refresh-metal.py",
+      "tools/gpu-native/tests/cache-probe.mm",
+      "tools/gpu-native/tests/cache-probe.sh",
+      "tools/gpu-native/tests/metal-latency.js",
+      "tools/gpu-native/tests/stage-cache.cpp",
+      "tools/gpu-native/turnipmetal/cache/StageCache.h",
+      "tools/gpu-native/turnipmetal/cache/stage-cache.patch"
+    ],
+    "settings_benchmark": [
+      "tools/bench/settings/README.md",
+      "tools/bench/settings/measure.py",
+      "tools/bench/settings/pane.c"
+    ],
+    "vidc_benchmark": [
+      "tools/bench/vidc/README.md",
+      "tools/bench/vidc/build.sh",
+      "tools/bench/vidc/guest.c",
+      "tools/bench/vidc/heic.py",
+      "tools/bench/vidc/host.c",
+      "tools/bench/vidc/link.h",
+      "tools/bench/vidc/pair.sh",
+      "tools/bench/vidc/replay.py",
+      "tools/bench/vidc/session/build.sh",
+      "tools/bench/vidc/session/decoder.m",
+      "tools/bench/vidc/session/fixtures.py",
+      "tools/bench/vidc/session/heic.h",
+      "tools/bench/vidc/session/main.m",
+      "tools/bench/vidc/session/replay.py",
+      "tools/bench/vidc/session/stream.c",
+      "tools/bench/vidc/vidc-test.c"
     ]
   },
   "complete_trees": [

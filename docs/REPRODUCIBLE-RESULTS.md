@@ -4,7 +4,11 @@
 
 ## 26B123 开发基线 · 2027 年 1 月 1 日
 
-**当前实机。** 16 GiB yudi 从橙狐 `55739d3c` 启动 `boot_a 95e949c6` 与[直显包](../tools/boot-menu/panel/README.md) `kit-1579ce06ba0c66a7`，KC `8942416e` 进入桌面。FKI 与 `hw.memsize` 确认[分段池](../tools/boot-menu/memory/exclusive/README.md#固定-linux-的份额)共 13,696 MiB。橙狐退出阶段宿主可用内存净增 298.2 MiB，ADB 可用。实测接电时菜单栏显示 100%，用户确认实体亮度键能调光。系统睡眠后用 Shift 唤醒，解锁后终端可用。[睡眠延迟与时间线](REC-BATTERY.md#平板实测与待办)已留档。回退使用 `boot_a ca17d858` 与 `kit-c7324aa32b3ab677`。
+**当前实机。** 16 GiB yudi，橙狐 `55739d3c`、`boot_a 95e949c6`、KC `8942416e` 与 `xnu.ko 8e30c5ec`。八核分组桌面 `880251d5` 更新到 `aaa9218a`，WindowServer 加载 TurnipMetal `c040d282`，[组合验收](../tools/boot-menu/panel/README.md#组合验收-cc0101a)完成。恢复时先用单用户包还原 `c88a666a` 再切换原八核包，详见[驱动迁移](../tools/gpu-native/launch/README.md#更新现有直显桌面的编译缓存)。
+
+**性能与范围。** [设置实测](../tools/bench/settings/README.md)确认显示器扩展跨进程读回 3 个编译结果，重开页面仍需 2033 ms。首次打开未显示稳定提速。[连续解码](../tools/bench/vidc/README.md)分别验证 8 个独立 HEVC 帧和 8 张 HEIC 图像。未安装系统级解码扩展，系统设置、Safari 和 4K 验收播放器均未据此确认硬解。
+
+**分段内存基线。** 16 GiB yudi 从橙狐 `55739d3c` 启动 `boot_a 95e949c6` 与[直显包](../tools/boot-menu/panel/README.md) `kit-1579ce06ba0c66a7`，KC `8942416e` 进入桌面。FKI 与 `hw.memsize` 确认[分段池](../tools/boot-menu/memory/exclusive/README.md#固定-linux-的份额)共 13,696 MiB。橙狐退出阶段宿主可用内存净增 298.2 MiB，ADB 可用。实测接电时菜单栏显示 100%，用户确认实体亮度键能调光。系统睡眠后用 Shift 唤醒，解锁后终端可用。[睡眠延迟与时间线](REC-BATTERY.md#平板实测与待办)已留档。回退使用 `boot_a ca17d858` 与 `kit-c7324aa32b3ab677`。
 
 **无线网络。** 同一版本下，[WPA2 个人版](REC-WIFI-NATIVE.md#wpa2-个人版关联失败)在 `en2` 关联时返回 `-3903`。宿主临时连接同一网络后，访客 `en0` 访问 Apple 联网检测页返回 HTTP 200。
 

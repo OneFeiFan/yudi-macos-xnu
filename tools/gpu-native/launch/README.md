@@ -111,6 +111,19 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags='-s -w' -o "$B
 
 [deliver.go](deliver.go) 只在本机共享套接字空闲时传输一份与摘要相符的归档。中途失败时不要覆盖已有服务。接收端需独立校验归档和安装后的签名。安装文件的签名检查无法证明编译进程能使用插件。
 
+## 更新现有直显桌面的编译缓存
+
+`metal-local.sh` 默认编入 [StageCache](../turnipmetal/cache/StageCache.h)，锁定补丁、头文件、驱动和完整归档。保留进程内缓存。普通用户进程可以在同一用户、同一可执行路径和相同编译身份下复用磁盘结果。沙盒拒绝写入、读取失败或条目损坏时继续本地编译。日志 `YUDI_STAGE_CACHE` 在计数到达 2 的幂时采样，按进程分别记录 ram、disk、builds、writes 和 compile_us。验证时先退出设置并确认旧扩展退出，再比较同一面板新 PID 的 disk 和 builds。不要用同一进程的二次打开代替跨进程验证。
+
+已安装旧驱动的直显桌面可用下列离线命令生成更新包。BASE 是保留完好的旧版 kit 目录。GPU ABI、芯片和编译器必须相同，输出目录须不存在。
+
+~~~sh
+python3.11 -IB "$G/launch/refresh-metal.py" "$BASE" "$BUILD/metal/out" \
+    "$BUILD/metal.tgz" "$APPLE_MEMBER" "$BUILD/refresh"
+~~~
+
+`install` 和 `restore` 是新旧只读载荷的单用户维护包，`desktop` 是正式桌面包。按下节挂载数据卷后，在维护环境用独立 shell 执行生成的 `install.sh`。仅在进程表有效、未运行 WindowServer、旧版摘要匹配时更新。核实 `YUDI_METAL_RESULT 0`，保留 `METAL_SAVED` 所指的原件和原运行包。单用户模式没有桌面帧，须查 APFS 卸载和访客停机记录。正常停机后切换桌面，核对加载路径、摘要和渲染验收。回退时先在单用户环境恢复原驱动并验签，再切回原桌面包。工具本身不写设备。
+
 ## 新盘首次安装
 
 先核对副本的系统版本为 26B123，Preboot 中的 OS 与 App 已展开，访客控制台可用。只对没有旧驱动的独立测试盘使用以下命令，输出在电脑端。

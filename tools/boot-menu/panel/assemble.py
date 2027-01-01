@@ -36,6 +36,20 @@ def change(s,a,b):
     return s.replace(a,b)
 
 
+def amp_probe(probe, module, meta, *, required=False):
+    """Use one selector for both a complete panel build and a CPU-only update."""
+    if b'parmtype=yudi_amp:bool\0' not in module:
+        need(not required, 'missing yudi AMP host module')
+        return probe
+    need(b'xnu: YUDI_AMP E=0-3 P=4-7' in module, 'incomplete AMP host module')
+    need('yudi_amp=' not in probe, 'duplicate AMP selector')
+    marker = 'echo "FKI_REC_CPU cpus=$rec_cpus cpu_first=$rec_first"\n'
+    selector = (HERE.parent/'cpu-core/amp.sh').read_bytes()
+    probe = change(probe, marker, marker + selector.decode())
+    meta['amp_selector'] = sha256(selector).hexdigest()
+    return probe
+
+
 def bind_kernel(kit,slot,probe,meta,kernel,base_boot,selector):
     """Pair this exact kernel, recovery, module and new KC, including its bootstrap."""
     pair=runpy.run_path(str(EXCLUSIVE/'pair.py'))
@@ -167,6 +181,7 @@ def build(base,inputs,out,kernel,base_boot,selector):
             shutil.copyfile(inputs/src,kit/target)
         need(b'YUDI_POWER percent=' in (kit/'rec/yudi-bt').read_bytes(),'missing power service')
         probe=bind_kernel(kit,slot,probe,meta,kernel,base_boot,selector)
+        probe=amp_probe(probe,module,meta)
         (kit/'boot-probe.sh').write_text(change(probe,'yudi-shared-copy-only=1',
                                                'yudi-shared-copy-only=1 yudi-panel-direct=1'))
         receipt.update(kernel=kc['kernel_sha256'],scanout='panel-direct-v3',panel_abi='59504434')

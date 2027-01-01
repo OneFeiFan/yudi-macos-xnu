@@ -171,6 +171,18 @@ verify_frames
                 self.assertIn('if=blocks of=metal.tgz bs=4100 count=1', job)
                 self.assertIn('/usr/bin/codesign --verify --deep --strict', job)
                 self.assertIn(' absent <<', job)
+                self.assertNotIn('/bin/ps -axo', job)
+                prev = '1' * 64
+                upgrade = render(archive, payload, prev)
+                self.assertIn(f' {prev} <<', upgrade)
+                self.assertIn('/bin/ps -axo', upgrade)
+                self.assertIn('WindowServer', upgrade)
+                self.assertIn('kern.bootargs', upgrade)
+                self.assertIn('previous/TurnipMetal.bundle', upgrade)
+                subprocess.run(['sh', '-n'], input=upgrade, text=True, check=True)
+                for invalid in ('', 'x' * 64, lock['build']['files']['Contents/MacOS/TurnipMetal']):
+                    with self.assertRaisesRegex(ValueError, 'previous driver'):
+                        render(archive, payload, invalid)
                 self.assertNotIn('of=/dev/', job)
                 subprocess.run(['sh','-n'], input=job, text=True, check=True)
                 payload.write_bytes(archive.read_bytes())

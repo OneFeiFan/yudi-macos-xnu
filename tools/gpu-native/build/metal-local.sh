@@ -33,6 +33,11 @@ git -C "$M/TurnipMetal" apply --numstat "$patch" | awk -F '\t' '
   $3 !~ /^driver\/[[:alnum:]_.\/-]+$/ {bad=1}
   END {exit (bad || !NR)}'
 git -C "$M/TurnipMetal" apply "$patch"
+if [[ "${YUDI_STAGE_CACHE:-1}" == 1 ]]; then
+    cache="$PWD/tools/gpu-native/turnipmetal/cache"
+    git -C "$M/TurnipMetal" apply "$cache/stage-cache.patch"
+    cp "$cache/StageCache.h" "$M/TurnipMetal/driver/"
+fi
 packet="$PWD/tools/gpu-native/turnipmetal/a730-packets.patch"
 test "$(git -C "$M/TurnipMetal" apply --numstat "$packet" | cut -f3-)" = backend/record.cc
 git -C "$M/TurnipMetal" apply "$packet"
@@ -164,6 +169,10 @@ assert lock['chips']==['0x07030002'],lock['chips']
 lock.update(local_compiler_patch=fn['digest'](Path('tools/gpu-native/turnipmetal/local-compiler.patch')))
 lock.update(packet_patch=fn['digest'](Path('tools/gpu-native/turnipmetal/a730-packets.patch')))
 lock.update(linear_patch=fn['digest'](Path('tools/gpu-native/turnipmetal/linear-scanout.patch')))
+if (p/'driver/StageCache.h').is_file():
+    cache=Path('tools/gpu-native/turnipmetal/cache')
+    lock.update(stage_patch=fn['digest'](cache/'stage-cache.patch'),
+                stage_header=fn['digest'](p/'driver/StageCache.h'))
 assert len(lock['files'])==5
 (dest/'TurnipMetal.json').write_text(json.dumps(lock,indent=2,sort_keys=True)+'\n')
 print('record',lock['gpu_abi'],lock['turnipmetal'],lock['chips'])

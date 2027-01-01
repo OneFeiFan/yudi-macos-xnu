@@ -12,7 +12,7 @@ HERE = Path(__file__).resolve().parent
 BLOCK = 4096
 
 
-def render(archive, payload):
+def render(archive, payload, previous="absent"):
     lock = json.loads((HERE/'metal-lock.json').read_bytes())
     data = archive.read_bytes()
     pins = lock['build']['files']
@@ -28,6 +28,15 @@ def render(archive, payload):
     # The job runs as its own shell script, never interpolated into the tty.
     # Each dd uses a regular destination in a private directory. Keep failure
     # evidence there without ever touching an existing driver.
+    upgrading = previous != "absent"
+    if upgrading and (not re.fullmatch('[a-f0-9]{64}',previous) or previous == args[1]):
+        raise ValueError('wrong previous driver')
+    assert_inactive = """test -d /Library/GPUBundles/TurnipMetal.bundle
+    /sbin/mount | grep -q ' on /System/Volumes/Data '
+    /usr/sbin/sysctl -n kern.bootargs | grep -Eq '(^| )-s( |$)'
+    # Single-user boot has no sysmond for pgrep. Require a valid process table.
+    procs=$(/bin/ps -axo pid=,comm=)
+    printf '%s' "$procs" | /usr/bin/awk '$1 == 1 && $2 == "/sbin/launchd" { init=1 } /WindowServer/ { active=1 } END { exit (!init || active) }'""" if upgrading else "test ! -e /Library/GPUBundles/TurnipMetal.bundle"
     installer = (HERE/'install-metal.sh').read_text()
     return f"""#!/bin/sh
 set -u
@@ -38,7 +47,7 @@ umask 077
     test "$(sw_vers -buildVersion)" = 26B123
     test -c /dev/rmd0
     test -d /Library/GPUBundles && test ! -L /Library/GPUBundles || exit 1
-    test ! -e /Library/GPUBundles/TurnipMetal.bundle
+    {assert_inactive}
     test ! -L /Library/GPUBundles/TurnipMetal.bundle
     test ! -e /Library/GPUBundles/XnuCpuMetal.bundle
     test ! -L /Library/GPUBundles/XnuCpuMetal.bundle
@@ -50,12 +59,12 @@ umask 077
     printf '%s  blocks\\n' '{sha256(padded).hexdigest()}' | /usr/bin/shasum -a 256 -c
     /bin/dd if=blocks of=metal.tgz bs={len(data)} count=1
     test "$(stat -f %z metal.tgz)" = {len(data)}
-    /bin/sh -s -- {' '.join(args)} absent <<'YUDI_SIGNED_INSTALL'
+    /bin/sh -s -- {' '.join(args)} {previous} <<'YUDI_SIGNED_INSTALL'
 {installer.rstrip()}
 YUDI_SIGNED_INSTALL
     rm blocks metal.tgz
     cd /
-    rmdir "$stage"
+    {'test -d "$stage/previous/TurnipMetal.bundle"' if upgrading else 'rmdir "$stage"'}
 )
 result=$?
 echo "YUDI_METAL_RESULT $result"

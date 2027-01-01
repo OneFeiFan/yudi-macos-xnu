@@ -234,6 +234,7 @@
         "source/xnulinux/kexts/XnuDisk/*",
         "source/xnulinux/kexts/XnuCPU/*",
         "tools/boot-menu/cpu-core/*",
+        "tests/test_yudi_amp.py",
         "tools/reproduce/check-drivers.sh",
         "tools/boot-menu/read-cpu.sh",
         "tools/boot-menu/memory/*",
@@ -318,6 +319,7 @@
       "required": [
         "tools/gpu-native/launch/package.py",
         "tools/gpu-native/launch/first-install.py",
+        "tools/gpu-native/launch/refresh-metal.py",
         "tools/gpu-native/launch/install-metal.sh",
         "tools/gpu-native/launch/menu.sh",
         "tools/gpu-native/launch/yudi-recovery.sh",

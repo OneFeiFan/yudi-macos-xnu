@@ -1,0 +1,96 @@
+--- a/driver/Compiler.mm
++++ b/driver/Compiler.mm
+@@ -8,6 +8,8 @@
+ #include <mutex>
+ #include <objc/runtime.h>
+ #include "AirEnvelope.h"
++#include "StageCache.h"
++#include <time.h>
+ #include <sys/sysctl.h>
+ 
+ namespace {
+@@ -153,8 +155,14 @@
+     NSCache<NSData *, NSData *> *cache = nil;
+     bool first = true;
+ 
+-    LocalCompiler() {
+-        NSBundle *bundle = [NSBundle bundleForClass:AdrenoDevice.class];
++    yudi::StageCache disk;
++    uint64_t ramHits=0, diskHits=0, compiles=0, writes=0, compileUs=0;
++    void logStats(uint64_t count) const {
++        if (count && !(count & (count-1)))
++            NSLog(@"YUDI_STAGE_CACHE pid=%d enabled=%d ram=%llu disk=%llu builds=%llu writes=%llu compile_us=%llu",
++                  getpid(), disk.enabled(), ramHits, diskHits, compiles, writes, compileUs);
++    }
++    explicit LocalCompiler(NSBundle *bundle) {
+         NSString *path = [bundle pathForResource:@"libAdrenoCompiler" ofType:@"dylib"];
+         if (!path) return;
+         // The compiler remains resident for the lifetime of this driver.
+@@ -173,6 +181,16 @@
+         cache = [NSCache new];
+         cache.countLimit = 512;
+         cache.totalCostLimit = 32 * 1024 * 1024;
++        // Only a regular user, in its own OS-provided cache directory. If the
++        // sandbox denies access we retain the existing NSCache and compiler.
++        if (geteuid() < 501 || issetugid()) return;
++        char root[PATH_MAX];
++        size_t n=confstr(_CS_DARWIN_USER_CACHE_DIR,root,sizeof root);
++        if (!n || n>sizeof root) return;
++        NSData *idBytes=[NSData dataWithContentsOfURL:[bundle URLForResource:@"compiler" withExtension:@"identity"]];
++        NSData *app=[NSBundle.mainBundle.executablePath dataUsingEncoding:NSUTF8StringEncoding];
++        disk.openRoot(root,{static_cast<const uint8_t *>(idBytes.bytes),idBytes.length},
++                     {static_cast<const uint8_t *>(app.bytes),app.length});
+     }
+ 
+     ~LocalCompiler() { if (instance) destroy(instance); }
+@@ -191,15 +209,32 @@
+         [request appendBytes:&keySize length:sizeof keySize];
+         // The compiler plug-in owns one reply buffer, copied before release.
+         std::lock_guard guard(lock);
+-        if (NSData *hit = [cache objectForKey:request]) return hit;
++        if (NSData *hit = [cache objectForKey:request]) {
++            logStats(++ramHits);
++            return hit;
++        }
++        yudi::Hash idHash{};
++        bool eligible = disk.makeKey({static_cast<const uint8_t *>(request.bytes),request.length},idHash);
++        std::vector<uint8_t> saved;
++        if (eligible && disk.lookup(idHash,key,saved)) {
++            NSData *hit=[NSData dataWithBytes:saved.data() length:saved.size()];
++            if (saved.size()+request.length<=cache.totalCostLimit)
++                [cache setObject:hit forKey:[request copy] cost:saved.size()+request.length];
++            logStats(++diskHits);
++            return hit;
++        }
++        const auto begin=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+         const void *binary = nullptr, *stats = nullptr, *timing = nullptr;
+         size_t bytes = 0, ns = 0, nt = 0;
+         const char *error = nullptr;
+         const int rc = build(instance, request.bytes, keySize, 0, air.data(), air.size(),
+                              &binary, &bytes, &stats, &ns, &timing, &nt, &error);
++        compileUs+=(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-begin)/1000;
+         NSData *result = nil;
+         if (!rc && binary && bytes >= sizeof(shader::CompiledStage)) {
+             result = [NSData dataWithBytes:binary length:bytes];
++            if (eligible && disk.publish(idHash,key,{static_cast<const uint8_t *>(binary),bytes}))
++                ++writes;
+             if (bytes + request.length <= cache.totalCostLimit)
+                 [cache setObject:result forKey:[request copy] cost:bytes + request.length];
+             if (first) {
+@@ -213,6 +248,7 @@
+             if (message) *message = reason;
+         }
+         release(instance);
++        logStats(++compiles);
+         return result;
+     }
+ };
+@@ -230,7 +266,7 @@
+         if (message) *message = reason;
+         return nil;
+     }
+-    static LocalCompiler compiler;
++    static LocalCompiler compiler([NSBundle bundleForClass:AdrenoDevice.class]);
+     NSData *result = compiler.compile(air, key, libraries, message);
+     if (!result) return nil;
+     dispatch_data_t output = dispatch_data_create(result.bytes, result.length, nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT);

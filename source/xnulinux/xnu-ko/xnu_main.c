@@ -65,6 +65,14 @@ static int cpus = 1;
 module_param(cpus, int, 0444);
 static int cpu_first;
 module_param(cpu_first, int, 0444);
+/* Only the yudi desktop launcher opts in after checking all host capacities.
+ * Keep Linux numbering, MPIDR slots and IPI destinations unchanged. */
+static bool yudi_amp;
+module_param(yudi_amp, bool, 0444);
+static unsigned yudi_cluster_type(bool amp, int first, int count, int cpu)
+{
+	return amp && first == 0 && count == 8 && cpu < 4 ? 'E' : 'P';
+}
 static inline int lcpu(int c) { return cpu_first + c; }
 static struct xnu_world worlds[XNU_MAX_CPUS];		/* worlds[0] is xnu_W's twin: see xnu_worlds */
 struct xnu_world *xnu_worlds[LINUX64_CPU_SLOTS];	/* by CPU slot (world.S finds its CPU's save area here) */
@@ -808,6 +816,8 @@ static struct boot_args_v2 *build_boot(unsigned char *base_va, u64_t phys, u64_t
 	u64_t mpidr = cpu_mpidr[0];
 	logkv("xnu: running on MPIDR Aff1:Aff0", mpidr);
 	logkv("xnu: XNU CPUs", (u64_t)cpus);
+	if (yudi_cluster_type(yudi_amp, cpu_first, cpus, 0) == 'E')
+		logs("xnu: YUDI_AMP E=0-3 P=4-7");
 
 	adt_init(&a, base_va + off_dt, 0x40000);
 	adt_node(&a, 3, 6);				/* / */
@@ -916,7 +926,7 @@ static struct boot_args_v2 *build_boot(unsigned char *base_va, u64_t phys, u64_t
 		adt_prop_str(&a, "state", c ? "waiting" : "running");
 		adt_prop_u32(&a, "reg", (unsigned)cpu_mpidr[c]);
 		adt_prop_u64(&a, "timebase-frequency", fki_counter_frequency());
-		adt_prop_u32(&a, "cluster-type", 'P');	/* the AMP scheduler wants E/M/P, not SMP */
+		adt_prop_u32(&a, "cluster-type", yudi_cluster_type(yudi_amp, cpu_first, cpus, c));
 	}
 	adt_node(&a, 1, 0);				/* /defaults: XNU looks these up without checking */
 	adt_prop_str(&a, "name", "defaults");
