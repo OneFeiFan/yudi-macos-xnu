@@ -156,6 +156,8 @@ def build(base,inputs,out,kernel,base_boot,selector):
     need(b'YUDI_PANEL_POWER ' in guest and b'YUDI_PANEL_SLEEP ' in display and
          b'YUDI_PANEL_WAKE ' in display,'missing sleep retirement support')
     need(b'yudi_panel_abi=0x59504434U\0' in module,'incompatible panel module')
+    need((b'YUDI_PANEL_REVIEW ' in module)==(b'YUDI_PANEL_RESAMPLE ' in guest),
+         'panel resampling needs matching host and guest')
     need(b'YUDI_PANEL_PAGES ' in guest and b'yudi_gpu_panel_file' in module and
          b'yudi_gpu_panel_file' in (inputs/'modules/yudi_gpu.ko').read_bytes() and
          b'YUDI_GPU_BATCH ' in (inputs/'service/yudi-gpu').read_bytes() and

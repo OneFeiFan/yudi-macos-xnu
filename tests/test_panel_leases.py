@@ -89,7 +89,7 @@ static void ready(unsigned i, u32 seq) {
     S[i].fingerprint = yudi_scanout_fingerprint(pixels[i], sizeof(pixels[i]));
     S[i].state = YUDI_SLOT_READY;
 }
-static void observe(void *p) {
+static void observe(const void *p) {
     if (inject && p == &S[1].state) {
         inject=0;
         ready(0,UINT32_MAX);
@@ -183,34 +183,57 @@ int main(void) {
     assert(RETIRE(d)==0 && NEXT(a)==-EAGAIN);
     ready(2,6);
     assert(NEXT(d)==0 && d.hit);
-    // f40101a: an unfenced cached candidate changed after publication.
-    // Never export or queue it, or take the real front off scanout.
+    // wf0101a: 15653 (sid 5) stayed on both mixers after an early
+    // fingerprint of 15654 (sid 6). Keep the old writer blocked, but also
+    // keep the only candidate that can release it.
     ready(0,7);
     prior=exports;
     pixels[0][0]++;
+    assert(NEXT(b)==-EBADMSG && exports==prior); // old publisher cannot answer
+    S[0].generation=YUDI_PANEL_CAN_SAMPLE;
     assert(NEXT(b)==-EAGAIN && exports==prior && fb_panel.last==6);
-    assert(S[0].state==YUDI_SLOT_FREE && !fb_panel.leases[0].frame.serial);
-    assert(S[2].state==YUDI_SLOT_READING && yudi_panel(fb_control)->retirement==7);
+    assert(S[0].state==YUDI_SLOT_READING && S[0].generation==YUDI_PANEL_SAMPLE_REQUEST);
+    assert(S[2].state==YUDI_SLOT_READING && fb_panel.reviewing==1);
     assert(!memcmp(&d,&fb_panel.leases[2].frame,sizeof d));
-    assert(NEXT(b)==-EAGAIN);
-    ready(0,7);
-    assert(NEXT(b)==-ESTALE); // do not recycle the rejected serial
-    S[0].state=YUDI_SLOT_FREE;
-    ready(0,8);
+    assert(RETIRE(d)==-EBUSY && RETIRE(fb_panel.leases[0].frame)==-EBUSY);
+    ready(1,8); // a later READY cannot bypass the review
+    assert(NEXT(b)==-EAGAIN && S[1].state==YUDI_SLOT_READY);
+    S[0].generation=YUDI_PANEL_SAMPLE_FAILED;
+    assert(NEXT(b)==-EBADMSG && exports==prior);
+    S[0].generation=YUDI_PANEL_SAMPLE_DONE;
+    assert(NEXT(b)==-EBADMSG); // guest still disagrees
+    S[0].fingerprint=yudi_scanout_fingerprint(pixels[0],sizeof pixels[0]);
     pixels[0][0]++;
-    assert(NEXT(b)==-EBADMSG && S[0].state==YUDI_SLOT_READY && exports==prior);
+    assert(NEXT(b)==-EBADMSG); // pixel changed after both observations
     pixels[0][0]--;
-    assert(NEXT(b)==0 && b.hit && b.bank==a.bank && b.serial==8 && !fb_panel.discarded);
+    S[0].groups[1]++;
+    assert(NEXT(b)==-EBADMSG);
+    S[0].groups[1]--;
+    yudi_panel(fb_control)->frames[0].seed++;
+    assert(NEXT(b)==-EBADMSG);
+    yudi_panel(fb_control)->frames[0].seed--;
+    fault=1;
+    assert(NEXT(b)==-EFAULT && fb_panel.reviewing && S[2].state==YUDI_SLOT_READING);
+    fault=0;
+    assert(NEXT(b)==0 && b.hit && b.bank==a.bank && b.serial==7 && !fb_panel.reviewing);
+    assert(b.fingerprint==S[0].fingerprint && exports==prior);
     assert(RETIRE(d)==0 && RETIRE(d)==-ESTALE);
-    // A power transition can name the discarded slot after NEXT.
-    ready(2,9);
-    pixels[2][0]++;
-    assert(NEXT(d)==-EAGAIN && S[2].state==YUDI_SLOT_FREE);
+    assert(NEXT(d)==31 && d.serial==8 && !d.hit);
+    assert(RETIRE(b)==0);
+    // Power-off between request and reply must detach only after the flip.
+    ready(0,9);
+    S[0].generation=YUDI_PANEL_CAN_SAMPLE;
+    pixels[0][0]++;
+    assert(NEXT(b)==-EAGAIN && fb_panel.reviewing);
     yudi_panel(fb_control)->sleep_after=9;
+    assert(NEXT(b)==-EAGAIN);
+    S[0].fingerprint=yudi_scanout_fingerprint(pixels[0],sizeof pixels[0]);
+    S[0].generation=YUDI_PANEL_SAMPLE_DONE;
+    assert(NEXT(b)==0 && b.serial==9 && RETIRE(d)==0);
     assert(NEXT(d)==-ENODATA && S[0].state==YUDI_SLOT_READING);
     assert(RETIRE(b)==0 && !yudi_panel(fb_control)->sleep_after);
     ready(2,10);
-    assert(NEXT(d)==0 && d.hit && !fb_panel.discarded);
+    assert(NEXT(d)==0 && d.hit && !fb_panel.reviewing);
     ready(0,11);
     // A transient observation may recover only to the original fingerprint.
     unsigned n=fb_panel.mismatches;

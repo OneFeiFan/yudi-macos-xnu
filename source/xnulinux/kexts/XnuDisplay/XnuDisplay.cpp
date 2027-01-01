@@ -1092,8 +1092,50 @@ void XnuDisplay::retirePanel()
         auto &lease = fPanelLeases[i];
         if (!lease.pin)
             continue;
-        const auto &slot = control->slots[i];
+        auto &slot = control->slots[i];
         const unsigned state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
+        if (state == YUDI_SLOT_READING && slot.serial == lease.serial &&
+            __atomic_load_n(&slot.generation, __ATOMIC_ACQUIRE) == YUDI_PANEL_SAMPLE_REQUEST) {
+            // The host observed a stable hash different from our first read.
+            // It never supplies that value. Re-sample independently, without
+            // releasing the GPU exclusion or accepting a different writer.
+            auto *panel = yudi_panel(control);
+            const auto &frame = panel->frames[i];
+            auto same = [&] {
+                return !lease.producer && !lease.dirty && !panel->producer[i] &&
+                       lease.seed == frame.seed && ioSurfaceSurfaceID(lease.surface) == frame.surface_id &&
+                       ioSurfaceLockSeed(lease.surface) == lease.seed &&
+                       ioSurfaceUnlockSeed(lease.surface) == lease.seed;
+            };
+            YudiWriter now{};
+            yudi_gpu_scanout_writer(lease.surface, &now);
+            if (now.state == YudiWriter::Busy)
+                continue; // retry from VBL, the host bounds this wait
+            bool valid = false;
+            if (now.state == YudiWriter::Tracked && !now.defer() &&
+                now.stamp == lease.stamp && same()) {
+                for (const auto &r : fPanelPages) {
+                    if (!r.active || r.memory != lease.memory || r.sid != frame.surface_id)
+                        continue;
+                    const uint8_t *pixels = surfaceBytes(lease.surface, r.memory);
+                    if (!pixels) break;
+                    const uint32_t hash = yudi_scanout_fingerprint(pixels + r.offset,
+                        YUDI_BORROW_GROUPS * YUDI_SCANOUT_GROUP_BYTES);
+                    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+                    if (same()) {
+                        slot.fingerprint = hash;
+                        valid = true;
+                    }
+                    break;
+                }
+            }
+            IOLog("YUDI_PANEL_RESAMPLE serial=%u sid=%u seed=%u valid=%u fp=%08x\n",
+                  lease.serial, frame.surface_id, lease.seed, unsigned(valid), slot.fingerprint);
+            __atomic_store_n(&slot.generation, valid ? YUDI_PANEL_SAMPLE_DONE :
+                             YUDI_PANEL_SAMPLE_FAILED, __ATOMIC_RELEASE);
+            yudi_gpu_panel_ring(YUDI_PANEL_DESKTOP);
+            continue;
+        }
         if (state != YUDI_SLOT_FREE || slot.serial != lease.serial) {
             if (!lease.dirty && (ioSurfaceLockSeed(lease.surface) != lease.seed ||
                                  ioSurfaceUnlockSeed(lease.surface) != lease.seed)) {
@@ -1276,7 +1318,7 @@ bool XnuDisplay::publishPanel(IOSurface *surface, IOMemoryDescriptor *memory, ui
     panel->frames[index] = {sid, seed};
     slot.serial = serial;
     slot.fingerprint = fingerprint;
-    slot.generation = 0;
+    slot.generation = !writer.producer && fPanelPublished >= 3 ? YUDI_PANEL_CAN_SAMPLE : 0;
     __atomic_store_n(&slot.state, YUDI_SLOT_READY, __ATOMIC_RELEASE);
     yudi_gpu_panel_ring(YUDI_PANEL_DESKTOP);
     if (sample) {

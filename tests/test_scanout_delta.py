@@ -612,6 +612,34 @@ int main() {
     assert(!a.prepared && a.refs==1 && !first.uses && first.refs==1);
     a.fault=false; first.writer={7,3,3,YudiWriter::Tracked};
     assert(publish() && display.fRegistered==4 && panel.producer[0]==0);
+    // wf0101a, recheck a pinned candidate without issuing a second swap.
+    assert(slot.generation==YUDI_PANEL_CAN_SAMPLE);
+    slot.state=YUDI_SLOT_READING;
+    slot.generation=YUDI_PANEL_SAMPLE_REQUEST;
+    const auto rings=panelRings,serial=slot.serial;
+    const auto retired=display.fPanelRetired;
+    first.writer.state=YudiWriter::Busy;
+    display.retirePanel();
+    assert(slot.generation==YUDI_PANEL_SAMPLE_REQUEST && panelRings==rings);
+    first.writer.state=YudiWriter::Tracked;
+    a.data[0]++;
+    display.retirePanel();
+    assert(slot.generation==YUDI_PANEL_SAMPLE_DONE && panelRings==rings+1);
+    assert(slot.fingerprint==yudi_scanout_fingerprint(a.data,sizeof a.data));
+    assert(first.pinned && a.prepared && first.uses==1 && first.refs==2);
+    assert(display.fPanelRetired==retired && slot.state==YUDI_SLOT_READING && slot.serial==serial);
+    display.retirePanel();
+    assert(panelRings==rings+1);
+    slot.generation=YUDI_PANEL_SAMPLE_REQUEST;
+    first.writer.stamp++;
+    display.retirePanel();
+    assert(slot.generation==YUDI_PANEL_SAMPLE_FAILED && first.pinned);
+    first.writer.stamp--;
+    slot.generation=YUDI_PANEL_SAMPLE_REQUEST;
+    first.writing=1;
+    display.retirePanel();
+    assert(slot.generation==YUDI_PANEL_SAMPLE_FAILED && first.pinned);
+    first.writing=0;
     // The same sid is the first writer after wake. Neither power state
     // change permits it to write before a confirmed host retirement.
     slot.state=YUDI_SLOT_READING;

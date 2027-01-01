@@ -143,6 +143,10 @@ YUDI_SCANOUT_LAYOUT_ASSERT(__builtin_offsetof(struct yudi_scanout_control, slots
 #define YUDI_PANEL_DESKTOP 1U
 #define YUDI_PANEL_CURSOR 2U
 #define YUDI_PANEL_BANKS 4U
+/* On direct scanout only, slot.generation is an optional, one-shot
+ * resample handshake. Neither endpoint can release a pin through it. */
+enum { YUDI_PANEL_CAN_SAMPLE=0x59505331U, YUDI_PANEL_SAMPLE_REQUEST,
+       YUDI_PANEL_SAMPLE_DONE, YUDI_PANEL_SAMPLE_FAILED };
 struct yudi_panel_meta {
     unsigned int surface_id, seed;
 };
