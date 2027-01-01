@@ -3,6 +3,7 @@
  * place of XnuCpuMetal and of XnuDrm. It and its user client have the names of Apple's, which sandbox profiles let programs open. */
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOTimerEventSource.h>
 #include <IOKit/IOService.h>
 #include <IOKit/IOUserClient.h>
 #include <kern/thread_call.h>
@@ -42,6 +43,30 @@ struct Gpu {
     unsigned tries=0;
     bool running=false,gone=false;
 } gpu;
+
+// Completed GPU jobs and display retirements use the hosted interrupt.
+// Schedule a separate source on the display gate, never enter it inline.
+IOLock *panelLock;
+IOTimerEventSource *panelTimer;
+unsigned *retirement;
+unsigned retired, interested;
+GpuMoment panelTarget{};
+
+void panelProgress()
+{
+    auto *lock = __atomic_load_n(&panelLock, __ATOMIC_ACQUIRE);
+    if (!lock) return;
+    IOLockLock(lock);
+    if (panelTimer) {
+        unsigned seq = __atomic_load_n(retirement, __ATOMIC_ACQUIRE);
+        bool reached=!panelTarget.timeline || panelTarget.timeline->reached()>=panelTarget.value;
+        if ((reached && __atomic_exchange_n(&interested, 0, __ATOMIC_ACQ_REL)) || seq != retired) {
+            retired = seq;
+            panelTimer->setTimeoutUS(1);
+        }
+    }
+    IOLockUnlock(lock);
+}
 
 unsigned long hosted(unsigned call,uint64_t argument,void *answer)
 {
@@ -92,6 +117,7 @@ void work(void *,void *)
     if(gpu.gone)return;
     if(anyBroken())recover();
     if(!gpu.gone)gpu.device.retired();
+    panelProgress();
 }
 
 IOReturn start()
@@ -148,6 +174,55 @@ void tick(void *,void *)
 }
 
 // Draws before the accelerator registers have no native writer.
+extern "C" bool yudi_gpu_panel_listen(IOTimerEventSource *timer, unsigned *seq)
+{
+    auto *lock = __atomic_load_n(&panelLock, __ATOMIC_ACQUIRE);
+    if (!lock) {
+        if (!timer) return true;
+        IOLock *created = IOLockAlloc();
+        if (!created) return false;
+        if (__atomic_compare_exchange_n(&panelLock, &lock, created, false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            lock = created;
+        else
+            IOLockFree(created);
+    }
+    IOLockLock(lock);
+    if (panelTarget.timeline) panelTarget.timeline->release();
+    panelTarget={};
+    panelTimer = timer;
+    retirement = seq;
+    retired = seq ? __atomic_load_n(seq, __ATOMIC_ACQUIRE) : 0;
+    __atomic_store_n(&interested, 0, __ATOMIC_RELEASE);
+    IOLockUnlock(lock);
+    return true;
+}
+
+extern "C" void yudi_gpu_panel_arm()
+{
+    __atomic_store_n(&interested, 1, __ATOMIC_RELEASE);
+}
+
+extern "C" bool yudi_gpu_panel_due()
+{
+    IOLockLock(panelLock);
+    bool ready=!panelTarget.timeline || panelTarget.timeline->reached()>=panelTarget.value;
+    IOLockUnlock(panelLock);
+    return ready;
+}
+
+// Distinguish real GPU writeback from a KGSL timestamp jump after reset.
+extern "C" bool yudi_gpu_panel_written(unsigned seq)
+{
+    return !seq || (!gpu.gone && !gpu.rings.broken(GpuRings::Desktop) &&
+            int32_t(gpu.rings.completed(GpuRings::Desktop)-seq)>=0);
+}
+
+extern "C" void yudi_gpu_panel_ring(unsigned bits)
+{
+    hosted(852, bits, nullptr);
+}
+
 extern "C" void yudi_gpu_scanout_writer(const void *surface, YudiWriter *out)
 {
     *out = __atomic_load_n(&gpu.running, __ATOMIC_ACQUIRE)
@@ -157,8 +232,15 @@ extern "C" void yudi_gpu_scanout_writer(const void *surface, YudiWriter *out)
 extern "C" void *yudi_gpu_panel_pin(const void *surface, YudiWriter *out)
 {
     void *pin = nullptr;
+    GpuMoment next{};
     *out = __atomic_load_n(&gpu.running, __ATOMIC_ACQUIRE)
-        ? YudiScanoutProbe::read(gpu.device, surface, &pin) : YudiWriter{};
+        ? YudiScanoutProbe::read(gpu.device, surface, &pin, gpu.shared->present, &next)
+        : YudiWriter{};
+    IOLockLock(panelLock);
+    auto *last=panelTarget.timeline;
+    panelTarget=next;
+    IOLockUnlock(panelLock);
+    if (last) last->release();
     return pin;
 }
 

@@ -2,6 +2,7 @@
 // Lends pages of the hosted macOS to KGSL, passes its doorbell on to yudi-gpu
 // and interrupts it when a job is done. Loaded before xnu.ko.
 #include <linux/dma-fence.h>
+#include <linux/file.h>
 #include <linux/miscdevice.h>
 #include <linux/mm.h>
 #include <linux/module.h>
@@ -231,6 +232,48 @@ static long yg_do_watch(int fd)
 	return e == -ENOENT ? 0 : e;
 }
 
+/* Share a ref, never an fd number, between two unrelated processes.
+ * Lookup and replacement serialize. No reference is dropped under a
+ * spinlock and KGSL callbacks do not touch this table. */
+static DEFINE_MUTEX(panel_files_lock);
+static struct yg_panel_file { u32 seq; struct file *file; } panel_files[64];
+
+struct file *yudi_gpu_panel_file(u32 seq)
+{
+    struct yg_panel_file *p = &panel_files[seq % ARRAY_SIZE(panel_files)];
+    struct file *f = NULL;
+
+    mutex_lock(&panel_files_lock);
+    if (seq && p->seq == seq && p->file)
+        f = get_file(p->file);
+    mutex_unlock(&panel_files_lock);
+    return f;
+}
+EXPORT_SYMBOL(yudi_gpu_panel_file);
+
+static int yg_panel_watch_job(struct yg_panel_watch *w)
+{
+    struct yg_panel_file *p = &panel_files[w->seq % ARRAY_SIZE(panel_files)];
+    struct file *f, *old;
+    int ret;
+
+    if (!w->seq || !(f = fget(w->fd)))
+        return -EINVAL;
+    ret = yg_do_watch(w->fd);
+    if (ret) {
+        fput(f);
+        return ret;
+    }
+    mutex_lock(&panel_files_lock);
+    old = p->file;
+    p->seq = w->seq;
+    p->file = f;
+    mutex_unlock(&panel_files_lock);
+    if (old)
+        fput(old);
+    return 0;
+}
+
 /* ---- the service */
 
 static int yg_dev_open(struct inode *inode, struct file *f)
@@ -264,6 +307,13 @@ static int yg_dev_release(struct inode *inode, struct file *f)
 {
 	struct yg_watch *w, *next;
 
+    mutex_lock(&panel_files_lock);
+    for (unsigned int i = 0; i < ARRAY_SIZE(panel_files); i++) {
+        if (panel_files[i].file)
+            fput(panel_files[i].file);
+        panel_files[i] = (struct yg_panel_file){};
+    }
+    mutex_unlock(&panel_files_lock);
 	/* A callback runs under its fence's lock, which this takes: when it
 	 * returns none runs any more. */
 	list_for_each_entry(w, &yg.watches, node)
@@ -319,6 +369,12 @@ static long yg_dev_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 		return left ? 0 : -ETIME;
 	case YG_LEND:
 		return yg_do_lend((void __user *)arg);
+    case YG_PANEL_WATCH: {
+        struct yg_panel_watch w;
+        if (copy_from_user(&w, (void __user *)arg, sizeof(w)))
+            return -EFAULT;
+        return yg_panel_watch_job(&w);
+    }
 	case YG_WATCH:
 		if (copy_from_user(&fd, (void __user *)arg, sizeof(fd)))
 			return -EFAULT;

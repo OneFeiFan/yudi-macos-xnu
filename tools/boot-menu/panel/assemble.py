@@ -76,12 +76,23 @@ def build(base,inputs,out):
          set(before)|{'sha256.installed','start.sh'},'untracked inputs in base')
     kc=json.loads((inputs/'kc/verify.json').read_text())
     panel=json.loads((inputs/'display/panel.json').read_text())
+    guest=(inputs/'kc/kc.bin').read_bytes()
+    display=(inputs/'display/yudi-native-display').read_bytes()
+    module=(inputs/'modules/xnu.ko').read_bytes()
     need(kc['vendor_corecrypto_text_measurement'] and kc['nfs'] and kc['fki_loans'] and
-         kc['kc_sha256']==digest(inputs/'kc/kc.bin') and len(kc['driver_entries'])==7 and
-         b'YUDI_PANEL_READY ' in (inputs/'kc/kc.bin').read_bytes(),'unverified guest')
-    need(panel['schema']=='rec-panel-v1' and panel['sha256']==digest(inputs/'display/yudi-native-display'),
+         kc['kc_sha256']==sha256(guest).hexdigest() and len(kc['driver_entries'])==7 and
+         b'YUDI_PANEL_READY ' in guest,'unverified guest')
+    need(panel['schema']=='rec-panel-v1' and panel['sha256']==sha256(display).hexdigest(),
          'unverified consumer')
-    for name in ('yudi_gpu.ko','yudi_scanout.ko','yudi_dma16.ko'):
+    need(b'YUDI_PANEL_POWER ' in guest and b'YUDI_PANEL_SLEEP ' in display and
+         b'YUDI_PANEL_WAKE ' in display,'missing sleep retirement support')
+    need(b'yudi_panel_abi=0x59504434U\0' in module,'incompatible panel module')
+    need(b'YUDI_PANEL_PAGES ' in guest and b'yudi_gpu_panel_file' in module and
+         b'yudi_gpu_panel_file' in (inputs/'modules/yudi_gpu.ko').read_bytes() and
+         b'YUDI_GPU_BATCH ' in (inputs/'service/yudi-gpu').read_bytes() and
+         b'YUDI_PANEL_FENCE ' in display,
+         'incomplete v3 GPU, panel and fence support')
+    for name in ('yudi_scanout.ko','yudi_dma16.ko'):
         need(digest(inputs/'modules'/name)==before['modules/'+name],name+' drift')
     out.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
@@ -99,6 +110,9 @@ def build(base,inputs,out):
         del pins['bin/display-bridge']
         probe=(kit/'boot-probe.sh').read_text()
         for target,src,n in [('modules/xnu.ko','modules/xnu.ko',2),('firmware/kc.bin','kc/kc.bin',1),
+                             ('modules/yudi_gpu.ko','modules/yudi_gpu.ko',0),
+                             ('bin/yudi-gpu','service/yudi-gpu',0),
+                             ('bin/yudi-gpu-probe','service/yudi-gpu-probe',0),
                              ('rec/yudi-native-display','display/yudi-native-display',0)]:
             old=pins[target]
             new=digest(inputs/src)
@@ -110,7 +124,7 @@ def build(base,inputs,out):
             shutil.copyfile(inputs/src,kit/target)
         (kit/'boot-probe.sh').write_text(change(probe,'yudi-shared-copy-only=1',
                                                'yudi-shared-copy-only=1 yudi-panel-direct=1'))
-        receipt.update(kernel=kc['kernel_sha256'],scanout='panel-direct-v1')
+        receipt.update(kernel=kc['kernel_sha256'],scanout='panel-direct-v3',panel_abi='59504434')
         write(kit/'NATIVE-INPUT.json',receipt)
         launch(kit)
         for name,h in pins.items():

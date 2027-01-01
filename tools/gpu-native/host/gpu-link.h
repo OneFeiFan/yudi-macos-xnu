@@ -16,6 +16,8 @@ struct yg_guest {
 int yudi_gpu_start(const struct yg_guest *guest, int cpu);
 /* From the guest, with interrupts off. */
 int yudi_gpu_attach(u64 pa);
+/* Caller owns one reference to this exact desktop job's sync_file. */
+struct file *yudi_gpu_panel_file(u32 seq);
 void yudi_gpu_bell(int cpu);
 /* The guest is over. True once nobody has any of its pages: only then may they
  * be freed. A run is part of xnu.ko's init, whose failure no reference holds

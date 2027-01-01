@@ -138,16 +138,28 @@ YUDI_SCANOUT_LAYOUT_ASSERT(__builtin_offsetof(struct yudi_scanout_control, slots
  * Acquire enabled before interpreting slots as original IOSurface groups.
  * READY publishes groups and meta together. READING survives NEXT and
  * cursor-only updates until explicit retirement of the matching serial. */
-#define YUDI_PANEL_ABI 0x59504431U
+#define YUDI_PANEL_ABI 0x59504434U
+#define YUDI_PANEL_BELL 852
+#define YUDI_PANEL_DESKTOP 1U
+#define YUDI_PANEL_CURSOR 2U
+#define YUDI_PANEL_BANKS 4U
 struct yudi_panel_meta {
     unsigned int surface_id, seed;
 };
 struct yudi_panel_control {
     unsigned int enabled;
     struct yudi_panel_meta frames[YUDI_SCANOUT_SLOTS];
+    unsigned int retirement;
+    unsigned int producer[YUDI_SCANOUT_SLOTS];
+    /* Last frame at display-off. This asks the owner to stop scanning,
+     * never grants the writer permission to reuse the surface. */
+    unsigned int sleep_after;
 };
 struct yudi_panel_frame {
     unsigned int index, serial, surface_id, seed, fingerprint;
+    unsigned int bank, hit, invalidate;
+    unsigned int producer;
+    int acquire_fd; /* -1 for an already verified synchronous frame */
 };
 static inline struct yudi_panel_control *yudi_panel(struct yudi_scanout_control *control)
 {
@@ -155,7 +167,7 @@ static inline struct yudi_panel_control *yudi_panel(struct yudi_scanout_control 
 }
 YUDI_SCANOUT_LAYOUT_ASSERT(sizeof(struct yudi_scanout_control) +
                            sizeof(struct yudi_panel_control) <= YUDI_SCANOUT_GROUP_BYTES &&
-                           sizeof(struct yudi_panel_frame) == 20, "panel lease ABI");
+                           sizeof(struct yudi_panel_frame) == 40, "panel lease ABI");
 #undef YUDI_SCANOUT_LAYOUT_ASSERT
 
 struct yudi_scanout_install {
@@ -213,7 +225,10 @@ static inline int yudi_scanout_after(unsigned int serial, unsigned int previous)
 #define YUDI_BORROW_DISABLE _IO('X', 19)
 #define YUDI_SCANOUT_REARM _IO('X', 20)
 #define YUDI_PANEL_START _IO('X', 21)
-/* NEXT returns a new CLOEXEC DMA-BUF fd on success. */
+/* A miss returns the new CLOEXEC DMA-BUF fd, a hit returns 0 and
+ * uses the still-open fd for bank. Discard invalidate before installing. */
+#define YUDI_PANEL_CHECK _IOWR('X', 25, struct yudi_panel_frame)
+#define YUDI_PANEL_EVENTS _IO('X', 24)
 #define YUDI_PANEL_NEXT _IOR('X', 22, struct yudi_panel_frame)
 #define YUDI_PANEL_RETIRE _IOW('X', 23, struct yudi_panel_frame)
 #endif

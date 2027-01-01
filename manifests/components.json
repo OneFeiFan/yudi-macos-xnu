@@ -70,7 +70,7 @@
     },
     "anland": {
       "state": "dependency",
-      "label": "Anland 输入解码与回退包显示桥",
+      "label": "Anland 输入解码与装配底包显示桥",
       "required": [
         "vendor/anland/common/socket_utils.h",
         "source/graphics/display-bridge/mac-anland-fixed-shared.c"
@@ -79,7 +79,7 @@
         "vendor/anland/common/*",
         "source/graphics/display-bridge/*"
       ],
-      "until": "直显构建仍取用固定版本的输入解码头。音频、输入和回退包均已脱离协议后再移除。"
+      "until": "直显构建仍取用固定版本的输入解码头。音频、输入和装配底包均已脱离协议后再移除。"
     },
     "gpu": {
       "state": "active",
@@ -92,6 +92,9 @@
         "tools/gpu-native/guest/YudiGpu.cpp",
         "tools/gpu-native/host/main.c",
         "tools/gpu-native/build/metal.sh",
+        "tools/gpu-native/build/service.sh",
+        "source/xnulinux/kexts/XnuDisplay/shared_scanout.h",
+        "tools/boot-menu/panel/leases.h",
         "source/xnulinux/kexts/XnuDisplay/XnuDisplay.cpp",
         "source/xnulinux/kexts/XnuDisplay/CursorPlane.h",
         "tools/boot-menu/trackpad/cursor-plane.h",
@@ -108,7 +111,6 @@
         "tools/gpu-native/wire.h",
         "tools/gpu-native/turnipmetal/*",
         "tools/gpu-native/build/metal*",
-        "tools/gpu-native/build/service.sh",
         "tools/gpu-native/launch/metal-lock.json",
         "source/graphics/scanout-provider/*",
         "tools/boot-native/kms.h",

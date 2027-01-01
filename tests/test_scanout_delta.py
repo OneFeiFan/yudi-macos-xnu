@@ -497,10 +497,14 @@ static void ioSurfaceEndUse(IOSurface *s) {assert(--s->uses==0);}
 extern "C" void yudi_gpu_scanout_writer(const void *p, YudiWriter *writer) {
     *writer=static_cast<const IOSurface *>(p)->writer;
 }
+static unsigned panelArms, panelRings;
+extern "C" bool yudi_gpu_panel_written(unsigned seq) {return !seq || seq==32;}
+extern "C" void yudi_gpu_panel_arm() { ++panelArms; }
+extern "C" void yudi_gpu_panel_ring(unsigned bits) { assert(bits==YUDI_PANEL_DESKTOP); ++panelRings; }
 extern "C" void *yudi_gpu_panel_pin(const void *p, YudiWriter *w) {
     auto s=const_cast<IOSurface *>(static_cast<const IOSurface *>(p));
     *w=s->writer;
-    if (w->defer() || w->state!=YudiWriter::Tracked || s->pinned) return nullptr;
+    if ((w->defer() && !w->producer) || w->state!=YudiWriter::Tracked || s->pinned) return nullptr;
     s->pinned=true;
     return s;
 }
@@ -590,14 +594,42 @@ int main() {
     display.retirePanel(); assert(first.pinned);
     slot.serial=UINT32_MAX;
     display.retirePanel(); assert(!first.pinned && second.pinned && third.pinned);
-    assert(!a.prepared && a.refs==1 && !first.uses && first.refs==1);
+    assert(a.prepared && a.refs==2 && !first.uses && first.refs==1);
     second.writing=1;
     display.retirePanel(); display.retirePanel();
     assert(conflicts==1 && second.pinned);
     c.slots[1].state=c.slots[2].state=YUDI_SLOT_FREE;
     display.retirePanel();
     assert(!second.pinned && !third.pinned && display.fPanelRetired==3);
-    assert(!b.prepared && !d.prepared && second.refs==1 && third.refs==1);
+    assert(b.prepared && d.prepared && second.refs==1 && third.refs==1);
+    a.fault=true; // A rewalk would now fail.
+    first.writer.producer=32; first.writer.completed=2;
+    assert(publish() && display.fReused==1 && display.fAhead==1);
+    assert(!slot.fingerprint && panel.producer[0]==32);
+    display.releaseIdlePages();
+    assert(a.prepared && !b.prepared && !d.prepared);
+    slot.state=YUDI_SLOT_FREE; display.retirePanel(); display.releaseIdlePages();
+    assert(!a.prepared && a.refs==1 && !first.uses && first.refs==1);
+    a.fault=false; first.writer={7,3,3,YudiWriter::Tracked};
+    assert(publish() && display.fRegistered==4 && panel.producer[0]==0);
+    // The same sid is the first writer after wake. Neither power state
+    // change permits it to write before a confirmed host retirement.
+    slot.state=YUDI_SLOT_READING;
+    display.panelPower(false);
+    unsigned sleeping=slot.serial;
+    assert(panel.sleep_after==sleeping && first.pinned);
+    ++first.seed;
+    assert(publish() && display.fDisplaySerial==sleeping);
+    display.panelPower(true);
+    assert(!publish() && first.pinned && panel.sleep_after==sleeping);
+    slot.state=YUDI_SLOT_FREE;
+    display.retirePanel();
+    assert(!first.pinned && publish() && slot.serial==sleeping+1 && first.pinned);
+    display.panelPower(false);
+    slot.state=YUDI_SLOT_FREE;
+    display.panelPower(true);
+    assert(!first.pinned && a.prepared && publish());
+    slot.state=YUDI_SLOT_FREE; display.retirePanel(); display.releaseIdlePages();
     assert(!display.fSharedPixelCopies && !display.fBootPixelCopies);
 }
 """
@@ -608,7 +640,7 @@ class PanelScanout(unittest.TestCase):
         decls = cpp[cpp.index('    struct PanelLease {'):cpp.index('    void publishCursor(')]
         start = cpp.index('    uint32_t nextDisplaySerial()')
         decls += cpp[start:cpp.index('    }\n', start) + 6]
-        start = cpp.index('void XnuDisplay::retirePanel()')
+        start = cpp.index('void XnuDisplay::panelPower(bool on)')
         methods = cpp[start:cpp.index('#endif', start)]
         with tempfile.TemporaryDirectory() as d:
             src = Path(d) / 'test.cpp'

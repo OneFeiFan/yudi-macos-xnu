@@ -1,6 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "shared_scanout.h"
+#include <linux/sync_file.h>
+
+static int producer_status(int fd)
+{
+    struct sync_file_info info={0};
+    if (ioctl(fd,SYNC_IOC_FILE_INFO,&info)) return -1;
+    return info.status;
+}
+
+static int wait_producer(int fd)
+{
+    struct pollfd q={fd,POLLIN,0};
+    int rc;
+    do rc=poll(&q,1,200); while (rc<0 && errno==EINTR);
+    return rc==1 && q.revents==POLLIN && producer_status(fd)>0 ? 0 : -1;
+}
 
 struct lease {
     struct yudi_panel_frame frame;
@@ -10,8 +26,12 @@ struct lease {
 struct display_session {
     int device;
     struct lease front, pending;
+    struct { int fd; uint32_t fb,sid; } bank[YUDI_PANEL_BANKS];
+    unsigned long long acquired_ns;
+    unsigned long hits, misses, evicted, events, watchdog;
     FILE *frames;
-    unsigned long flips;
+    unsigned long flips, fenced, outstanding, waited, refused;
+    int sync_disabled;
     unsigned long long last_ns,flush_ns;
 };
 
@@ -25,7 +45,7 @@ static unsigned long long boot_ns(void)
 static int retire(int device,struct lease *l)
 {
     if (l->fd<0) return 0;
-    close(l->fd);
+    // The registration owns the fd. Only release scanout permission.
     l->fd=-1;
     if (ioctl(device,YUDI_PANEL_RETIRE,&l->frame)) {
         perror("YUDI_PANEL_RETIRE");
@@ -34,24 +54,115 @@ static int retire(int device,struct lease *l)
     return 0;
 }
 
+static int sleep_frame(struct display_session *s,struct panel *p,struct yc_plane *cursor)
+{
+    if (s->pending.fd>=0 || s->front.fd<0) {
+        errno=EPROTO;
+        return panel_kms_error("sleep-lease",-1);
+    }
+    if (cursor->visible && yc_submit(cursor,p,0,0,0,0,0))
+        return panel_kms_error("sleep-cursor",-1);
+    cursor->visible=false;
+    cursor->seen=0;
+    uint32_t fb=p->fb[0];
+    if (panel_kms_suspend(p)) return -1;
+    if (retire(s->device,&s->front) || fflush(s->frames)) return -1;
+    printf("YUDI_PANEL_SLEEP serial=%u sid=%u fb=%u done_ns=%llu flips=%lu\n",
+           s->front.frame.serial,s->front.frame.surface_id,fb,boot_ns(),s->flips);
+    return 0;
+}
+
 // A successful NEXT does not retire the displayed frame. If a flip may
 // have reached hardware keep both leases until both mixers are disabled.
-static int next_frame(struct display_session *s,struct panel *p)
+static int next_frame(struct display_session *s,struct panel *p,struct yc_plane *cursor)
 {
     struct lease *l=&s->pending;
-    l->fd=ioctl(s->device,YUDI_PANEL_NEXT,&l->frame);
-    if (l->fd<0) {
+    if (l->fd>=0) { errno=EBUSY; return -1; }
+    int fd=ioctl(s->device,YUDI_PANEL_NEXT,&l->frame);
+    if (fd<0) {
         if (errno==EAGAIN || errno==EINTR) return 0;
+        if (errno==ENODATA) return sleep_frame(s,p,cursor);
         perror("YUDI_PANEL_NEXT");
         return -1;
     }
-    unsigned long long start=boot_ns();
-    int rc=panel_kms_present(p,l->fd);
-    if (rc) {
-        if (rc==-1) (void)retire(s->device,l);
+    s->acquired_ns=boot_ns();
+    const struct yudi_panel_frame *f=&l->frame;
+    if (f->bank>=YUDI_PANEL_BANKS || f->hit>1 || (f->invalidate>>YUDI_PANEL_BANKS) ||
+        (f->hit && (fd || f->invalidate)) ||
+        (s->front.fd>=0 && (f->bank==s->front.frame.bank ||
+                            (f->invalidate&(1U<<s->front.frame.bank))))) {
+        if (!f->hit) close(fd);
+        errno=EPROTO;
         return -1;
     }
+    l->fd=f->hit ? s->bank[f->bank].fd : fd;
+    for (unsigned i=0; i<YUDI_PANEL_BANKS; ++i) if (f->invalidate&(1U<<i)) {
+        if (!s->bank[i].fb || s->bank[i].fb==p->fb[0] ||
+            ioctl(p->fd,DRM_IOCTL_MODE_RMFB,&s->bank[i].fb)) return -1;
+        close(s->bank[i].fd);
+        s->bank[i].fb=0;
+        ++s->evicted;
+    }
+    unsigned b=f->bank;
+    if (!!f->hit!=!!s->bank[b].fb || (f->hit && f->surface_id!=s->bank[b].sid)) {
+        errno=EPROTO;
+        return -1;
+    }
+    int acquire=f->acquire_fd;
+    if ((acquire>=0)!=!!f->producer) { errno=EPROTO;return -1; }
+    if (acquire>=0) {
+        int state=producer_status(acquire);
+        if (state<0) { perror("YUDI_PANEL_FENCE producer");return -1; }
+        if (!state) ++s->outstanding;
+        // A modeset is blocking. Wait this one producer locally, then
+        // keep native fences enabled for the subsequent nonblocking flips.
+        if (s->sync_disabled || !p->scanning) {
+            if (wait_producer(acquire)) return -1;
+            acquire=-1;
+            ++s->waited;
+        }
+    }
+    int rc=panel_kms_queue_sync(p,l->fd,s->bank[b].fb,acquire);
+    if (rc==-3 && acquire>=0) {
+        fprintf(stderr,"YUDI_PANEL_FENCE rejected=%d serial=%u\n",errno,f->serial);
+        ++s->refused;
+        s->sync_disabled=1;
+        if (wait_producer(acquire)) return -1;
+        ++s->waited;
+        rc=commit_planes(p,1,0,(struct transaction){.flip=p->fb[1],.nonblock=1}) ? -2 : 0;
+    } else if (!rc && acquire>=0) ++s->fenced;
+    if (rc) {
+        if (rc==-1) {
+            if (!f->hit) close(l->fd);
+            (void)retire(s->device,l);
+        }
+        return -1;
+    }
+    if (f->hit) ++s->hits;
+    else {
+        s->bank[b].fd=fd;
+        s->bank[b].fb=p->fb[1];
+        s->bank[b].sid=f->surface_id;
+        ++s->misses;
+    }
+    return 1;
+}
+
+static int complete_frame(struct display_session *s,struct panel *p)
+{
+    struct lease *l=&s->pending;
+    unsigned long long start=s->acquired_ns;
+    int first=!p->fb[0];
+    if (l->fd<0 || panel_kms_complete(p,first)) return -1;
     unsigned long long done=boot_ns();
+    if (l->frame.producer) {
+        int state=producer_status(l->frame.acquire_fd);
+        close(l->frame.acquire_fd);
+        if (state<=0 || ioctl(s->device,YUDI_PANEL_CHECK,&l->frame)) {
+            fprintf(stderr,"YUDI_PANEL_KMS_ERROR stage=producer serial=%u state=%d\n",l->frame.serial,state);
+            return -1;
+        }
+    }
     unsigned old=s->front.fd<0 ? 0 : s->front.frame.serial;
     if (retire(s->device,&s->front)) return -1;
     s->front=*l;
@@ -64,8 +175,16 @@ static int next_frame(struct display_session *s,struct panel *p)
         if (fflush(s->frames)) return -1;
         s->flush_ns=done;
     }
-    if (++s->flips<=3 || done-s->last_ns>=5000000000ULL) {
+    ++s->flips;
+    if (first && s->flips>1)
+        printf("YUDI_PANEL_WAKE serial=%u sid=%u fb=%u done_ns=%llu flips=%lu\n",
+               f->serial,f->surface_id,p->fb[0],done,s->flips);
+    if (first || s->flips<=3 || done-s->last_ns>=5000000000ULL) {
         if (fflush(s->frames)) return -1;
+        printf("YUDI_PANEL_FENCE armed=%lu outstanding=%lu waited=%lu rejected=%lu\n",
+               s->fenced,s->outstanding,s->waited,s->refused);
+        printf("YUDI_PANEL_CACHE hit=%lu miss=%lu evicted=%lu events=%lu rescue=%lu async=%lu\n",
+               s->hits,s->misses,s->evicted,s->events,s->watchdog,s->flips-1);
         printf("YUDI_PANEL_FLIP serial=%u slot=%u sid=%u seed=%u fb=%u done_ns=%llu retired=%u flips=%lu\n",
                f->serial,f->index,f->surface_id,f->seed,p->fb[0],done,old,s->flips);
         s->last_ns=done;
@@ -75,15 +194,19 @@ static int next_frame(struct display_session *s,struct panel *p)
 
 static int finish_panel(struct display_session *s,struct panel *p)
 {
+    uint32_t front=p->fb[0], pending=p->fb[1];
     int rc=panel_kms_blank(p);
     if (!rc) {
         if (retire(s->device,&s->pending)) rc=-1;
         if (retire(s->device,&s->front)) rc=-1;
     }
-    // No RETIRE on an ambiguous shutdown. Kernel keeps the slots until
-    // this guest exits, even after all userspace handles are gone.
-    if (s->pending.fd>=0) close(s->pending.fd);
-    if (s->front.fd>=0) close(s->front.fd);
+    // On an uncertain disable, leave FB removal to DRM file close and
+    // never release a lease that might still be scanned.
+    for (unsigned i=0; i<YUDI_PANEL_BANKS; ++i) if (s->bank[i].fb) {
+        uint32_t fb=s->bank[i].fb;
+        if (!rc && fb!=front && fb!=pending && ioctl(p->fd,DRM_IOCTL_MODE_RMFB,&fb)) rc=-1;
+        close(s->bank[i].fd);
+    }
     if (s->device>=0) close(s->device);
     if (s->frames && fclose(s->frames)) rc=-1;
     return rc;

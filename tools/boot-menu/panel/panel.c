@@ -15,6 +15,7 @@
 #include "accessibility.h"
 #include "pen-evdev.h"
 #include "trackpad.h"
+#include "shared_scanout.h"
 #include "cursor-plane.h"
 #include "leases.h"
 
@@ -56,7 +57,7 @@ static int run(struct panel *p,const char *path,const char *log)
     struct yp_reader pens={0};
     struct yt_reader mice={0};
     struct input input={0};
-    struct pollfd pf[1+MAX_KEYS+ACCESSORY_FDS+PEN_FDS+YT_POLL_COUNT+1];
+    struct pollfd pf[1+MAX_KEYS+ACCESSORY_FDS+PEN_FDS+YT_POLL_COUNT+3];
     for (unsigned i=0;i<COUNT(pf);++i) pf[i]=(struct pollfd){-1,POLLIN,0};
     int sink=-1,rc=1,control=-1;
     int n=open_input(&input,pf,NULL);
@@ -64,6 +65,8 @@ static int run(struct panel *p,const char *path,const char *log)
     struct pollfd *kbd=pf+n, *stylus=kbd+ACCESSORY_FDS, *mouse=stylus+PEN_FDS;
     s.frames=fopen(log,"wxe");
     if (!s.frames) { perror("frame log"); goto out; }
+    // Flush on sample, timeout or explicit capture. No line-at-a-time I/O.
+    (void)setvbuf(s.frames,NULL,_IOFBF,16384);
     fputs("boottime_ns,serial,source,blit,upload_total,slot,surface_id,seed,fingerprint,fb,fd,acquired_ns,retired\n",s.frames);
     control=control_socket(NULL);
     if (control<0) { perror("owner"); goto out; }
@@ -73,7 +76,11 @@ static int run(struct panel *p,const char *path,const char *log)
            WIDTH,HEIGHT,p->hz,p->count,p->planes[0].id,p->planes[1].id);
     // The launcher signals once after the input file and xnufb exist.
     // Neither a missing device nor a reused pid can silently select a bridge.
-    unsigned long long active=0;
+    struct pollfd *bell=monitor+1,*vblank=monitor+2;
+    unsigned long long rescue=0;
+    printf("YUDI_PANEL_SYNC left=%u right=%u\n",p->in_fence[0],p->in_fence[1]);
+    unsigned want=YUDI_PANEL_DESKTOP|YUDI_PANEL_CURSOR;
+    bool snapshot_due=false;
     while (!stopping) {
         if (s.device<0) {
             char msg[3];
@@ -95,30 +102,68 @@ static int run(struct panel *p,const char *path,const char *log)
                 yp_start(&pens,stylus,sink,"/dev/input",kbd[YK_WATCH].fd>=0)) goto out;
             puts("YUDI_PANEL_STARTED");
         }
-        int wait=200;
-        if (s.device>=0) {
-            int flipped=next_frame(&s,p);
-            if (flipped<0) goto out;
-            if (flipped) {
-                active=boot_ns()+250000000ULL;
-                if (s.flips==1) input.shortcut.earliest=(int64_t)(s.last_ns/1000)+1;
-            }
-            if (p->scanning) (void)yc_flip(&cursor,p,0,false);
-            input_tick(sink);
-            if (yt_tick(&mice.pad,sink,yt_now())) goto out;
-            // Consume evdev between every two commits. There is no idle
-            // framebuffer resubmission and no second display producer.
-            wait=flipped ? 0 : boot_ns()<active ? 2 : 12;
-            int inertia=yt_wait(&mice);
-            if (inertia<wait) wait=inertia;
-            if (s.flips) wait=yc_wait(&cursor,wait);
+        unsigned long long now=boot_ns();
+        bool watchdog=now>=rescue;
+        if (watchdog) {
+            // Lost-doorbell safety only. Normal work arrives on the fd.
+            rescue=now+500000000ULL;
+            want|=YUDI_PANEL_DESKTOP|YUDI_PANEL_CURSOR;
         }
-        int ready=poll(pf,n+ACCESSORY_FDS+PEN_FDS+YT_POLL_COUNT+1,wait);
+        if (s.pending.fd<0) {
+            if (snapshot_due) {
+                snapshot(control,&s,p);
+                snapshot_due=false;
+            }
+            if (p->scanning && (want&YUDI_PANEL_CURSOR)) {
+                want&=~YUDI_PANEL_CURSOR;
+                cursor.next=0;
+                (void)yc_flip(&cursor,p,0,false);
+            }
+            if (want&YUDI_PANEL_DESKTOP) {
+                want&=~YUDI_PANEL_DESKTOP;
+                int queued=next_frame(&s,p,&cursor);
+                if (queued<0) goto out;
+                if (queued && watchdog && s.flips) ++s.watchdog;
+            }
+        }
+        input_tick(sink);
+        if (yt_tick(&mice.pad,sink,yt_now())) goto out;
+        int wait=(keys.pending || pen.active) ? 8 : 200;
+        int inertia=yt_wait(&mice);
+        if (inertia<wait) wait=inertia;
+        now=boot_ns();
+        if (s.pending.fd>=0 && now>s.acquired_ns+1000000000ULL) {
+            fprintf(stderr,"YUDI_PANEL_KMS_ERROR stage=flip-timeout serial=%u\n",s.pending.frame.serial);
+            goto out;
+        }
+        monitor->events=snapshot_due ? 0 : POLLIN;
+        // While a flip is pending no new cursor or desktop commit can
+        // issue. Keep coalescing the producer bits until its completion.
+        bell->fd=s.pending.fd<0 ? s.device : -1;
+        vblank->fd=s.pending.fd>=0 ? p->fd : -1;
+        int ready=poll(pf,n+ACCESSORY_FDS+PEN_FDS+YT_POLL_COUNT+3,wait);
         if (stopping) break;
         if (ready<0 && errno==EINTR) continue;
         if (ready<0 || yr_resume(&input,&hub,&pens,pf,n,sink,ready)) goto out;
         if (!ready) continue;
-        if (monitor->revents&POLLIN) snapshot(control,&s,p);
+        if ((bell->revents|vblank->revents)&(POLLERR|POLLHUP|POLLNVAL)) goto out;
+        if (monitor->revents&POLLIN) snapshot_due=true;
+        if (bell->revents&POLLIN) {
+            int bits=ioctl(s.device,YUDI_PANEL_EVENTS);
+            if (bits<0) { perror("YUDI_PANEL_EVENTS"); goto out; }
+            ++s.events;
+            want|=(unsigned)bits;
+            rescue=boot_ns()+500000000ULL;
+        }
+        if (vblank->revents&POLLIN) {
+            // The first modeset also restores a stationary cursor whose
+            // image and position did not change during sleep.
+            if (!p->fb[0]) want|=YUDI_PANEL_CURSOR;
+            if (complete_frame(&s,p)<0) goto out;
+            if (s.flips==1) input.shortcut.earliest=(int64_t)(s.last_ns/1000)+1;
+            // Multiple READY records can share one coalesced doorbell.
+            want|=YUDI_PANEL_DESKTOP;
+        }
         for (int i=0;i<n;++i) if (pf[i].revents) {
             struct input_event batch[32];
             ssize_t bytes=read(pf[i].fd,batch,sizeof(batch));
@@ -157,7 +202,11 @@ out:
         if (pens.dir) (void)yp_stop(&pens,stylus,sink);
         if (hub.dir && !hub.keys.broken && sink>=0) yk_release(&hub.keys,sink);
     }
-    if (n>=0) mouse[YT_POLL_COUNT].fd=-1;
+    if (n>=0) {
+        mouse[YT_POLL_COUNT].fd=-1;
+        mouse[YT_POLL_COUNT+1].fd=-1;
+        mouse[YT_POLL_COUNT+2].fd=-1;
+    }
     if (control>=0) { close(control); unlink(owner.sun_path); }
     bridge_keyboard_disconnect(&keys,sink);
     close_fd(&sink);

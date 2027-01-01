@@ -39,6 +39,7 @@ verify_panel() {
             [ "$#" = 9 ] || exit 1
             fp=$(printf '%08x' "$5")
             if grep -q "YUDI_PANEL_READY sid=$2 seed=$3 serial=$1 slot=$4 fp=$fp .* copies=0$" "$base.kernel.log" &&
+                grep -q '^YUDI_PANEL_CACHE .* async=1$' "$base.native.log" &&
                 grep -q "^YUDI_PANEL_FLIP serial=$6 .* fb=$7 done_ns=$9 retired=$1 flips=2$" "$base.native.log"; then
                 live || exit 1
                 printf 'YUDI_PANEL_PRESENTED session=%s serial=%s acquired_ns=%s done_ns=%s\n' "$tag" "$6" "$8" "$9"

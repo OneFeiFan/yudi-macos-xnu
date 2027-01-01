@@ -151,8 +151,34 @@ int main(void) {
     assert(RETIRE(b)==0 && RETIRE(b)==-ESTALE && S[0].state==YUDI_SLOT_READING);
     assert(NEXT(d)==31 && d.index==2);
     assert(RETIRE(a)==0 && S[2].state==YUDI_SLOT_READING);
+    // No shortcut from power notification to FREE. A renewed
+    // swap racing sleep may supersede the request by flipping normally.
+    yudi_panel(fb_control)->sleep_after=d.serial;
+    assert(NEXT(b)==-ENODATA && NEXT(b)==-ENODATA);
+    assert(S[2].state==YUDI_SLOT_READING);
     ready(0,3);
-    assert(NEXT(b)==31 && RETIRE(a)==-ESTALE && S[0].state==YUDI_SLOT_READING);
+    unsigned prior=exports;
+    S[0].fingerprint++;
+    assert(NEXT(b)==-EBADMSG && exports==prior);
+    S[0].fingerprint--;
+    assert(NEXT(b)==0 && b.hit && b.bank==a.bank && exports==prior);
+    assert(RETIRE(a)==-ESTALE && S[0].state==YUDI_SLOT_READING);
+    assert(RETIRE(b)==0);
+    // Same ID but a new ordered PFN list invalidates the old registration.
+    ready(1,4);
+    yudi_panel(fb_control)->frames[1].surface_id=a.surface_id;
+    assert(NEXT(b)==31 && !b.hit && b.invalidate && exports==prior+1);
+    assert(RETIRE(b)==0);
+    assert(RETIRE(d)==0 && !yudi_panel(fb_control)->sleep_after);
+    ready(2,5);
+    yudi_panel(fb_control)->sleep_after=5;
+    assert(NEXT(d)==0 && d.serial==5 && d.hit);
+    assert(NEXT(a)==-ENODATA && S[2].state==YUDI_SLOT_READING);
+    assert(RETIRE(d)==0 && NEXT(a)==-EAGAIN);
+    ready(2,6);
+    assert(NEXT(d)==0 && d.hit);
+    ready(0,7);
+    assert(NEXT(b)==0 && b.hit && b.bank==a.bank);
     stop_run=1;
     assert(NEXT(a)==-ESHUTDOWN && RETIRE(d)==0);
     xnufb_panel_close(&owner);

@@ -76,6 +76,9 @@ IOReturn KgslRings::put(unsigned ring,const yg_ib *ibs,unsigned count,uint32_t *
     list[count]={range_.iova+at,FenceWords,0};
     yg_record r{};
     r.op=YgSubmit;r.ring=ring;r.seq=next-rings_[ring].base;r.count=count+1;
+    // Desktop jobs are independently fenceable. The other three rings
+    // may combine adjacent jobs already queued in this one KGSL context.
+    r.flags=ring==Desktop ? next : 1;
     const IOReturn status=port_->post(r,list,r.count*sizeof *list);
     if(status)return status;
     *seq=next;

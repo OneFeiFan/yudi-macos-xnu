@@ -2,6 +2,17 @@ SPDX-License-Identifier: APSL-2.0
 Apply after tools/gpu-native/host/xnu-ko.patch on the exclusive host only.
 --- a/xnu_main.c
 +++ b/xnu_main.c
+@@ -628,1 +628,3 @@
++static void xnufb_panel_signal(unsigned long bits, unsigned int cpu);
++
+ /* __nocfi: the diagnostics call XNU's strlen through its table address */
+@@ -832,1 +834,5 @@
+-	if (call == YgCallBell) {
++	if (call == YUDI_PANEL_BELL) {
++		xnufb_panel_signal(a1, this_slot());
++		return 0;
++	}
++	if (call == YgCallBell) {
 @@ -1064,1 +1064,1 @@
 -			memset(fb_control, 0, sizeof(*fb_control));
 +			memset(fb_control, 0, FB_SEQ_SIZE);
@@ -32,7 +43,7 @@ Apply after tools/gpu-native/host/xnu-ko.patch on the exclusive host only.
 @@ -1686,1 +1692,10 @@
 -	if (fb_direct && (cmd == YUDI_BORROW_ENABLE || cmd == YUDI_BORROW_ACQUIRE ||
 +	if (fb_direct && (cmd == YUDI_PANEL_START || cmd == YUDI_PANEL_NEXT ||
-+			  cmd == YUDI_PANEL_RETIRE)) {
++			  cmd == YUDI_PANEL_RETIRE || cmd == YUDI_PANEL_CHECK || cmd == YUDI_PANEL_EVENTS)) {
 +		int result;
 +
 +		mutex_lock(&fb_shared_lock);
@@ -41,6 +52,10 @@ Apply after tools/gpu-native/host/xnu-ko.patch on the exclusive host only.
 +		return result;
 +	}
 +	if (fb_direct && (cmd == YUDI_BORROW_ENABLE || cmd == YUDI_BORROW_ACQUIRE ||
+@@ -1757,1 +1775,2 @@
+-	.unlocked_ioctl = xnufb_ioctl,
++	.poll = xnufb_panel_poll,
++	.unlocked_ioctl = xnufb_ioctl,
 @@ -2125,1 +2140,11 @@
 -	xnu_release();
 +	/* The first client can already be scanning while insmod runs.

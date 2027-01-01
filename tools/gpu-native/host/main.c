@@ -16,7 +16,7 @@
 #include "gpu-ioctl.h"
 #include "serve.h"
 
-struct files { int kgsl, channel; };
+struct files { int kgsl, channel; struct yg_host *host; };
 // Where KGSL takes the addresses of a 64 bit process for the GPU's own: kgsl_iommu.c's SVM region.
 #define WINDOW 0x1000000000ull
 #define WINDOW_END 0x4000000000ull
@@ -53,7 +53,14 @@ static int submitted(void *c, uint32_t context, uint32_t timestamp)
                                      .priv = &out, .len = sizeof out};
     int r = 0;
     if (ioctl(f->kgsl, IOCTL_KGSL_TIMESTAMP_EVENT, &e)) return -errno;
-    if (ioctl(f->channel, YG_WATCH, &out.fence_fd)) r = -errno;
+    struct yg_host *h=f->host;
+    if (h->panel_seq) {
+        struct yg_panel_watch w={out.fence_fd,h->panel_seq};
+        if (ioctl(f->channel,YG_PANEL_WATCH,&w)) r=-errno;
+    } else if (ioctl(f->channel, YG_WATCH, &out.fence_fd)) r = -errno;
+    if (h->commands==1 || !(h->commands%2048))
+        printf("YUDI_GPU_BATCH submitted=%llu joined=%llu batches=%llu\n",
+            (unsigned long long)h->commands,(unsigned long long)h->joined,(unsigned long long)h->batches);
     close(out.fence_fd);
     return r;
 }
@@ -89,7 +96,7 @@ static int open_channel(const char *name)
 int main(int argc, char **argv)
 {
     static struct yg_host host;
-    struct files f;
+    struct files f={.host=&host};
     struct kgsl_devinfo info = {0};
     struct yg_wait bell = {0, 1000};
     int r;

@@ -27,6 +27,19 @@ static void exercise()
     CHECK(!acquire(2,&pin).defer() && !pin); // No tracked writer.
     CHECK(seen.state==YudiWriter::Tracked && seen.stamp && seen.target==next && seen.defer());
     CHECK(!read(2).defer());   // co-submitted read does not stall the display
+    uint32_t accepted[64]={};
+    const auto surface=Rig::surfaces()[1].get();
+    GpuMoment want{};
+    YudiScanoutProbe::read(rig.device,surface,&pin,accepted,&want);
+    CHECK(!pin && want.timeline && want.value==next);
+    want.timeline->release();
+    for(unsigned i=0;i<64;i++) accepted[i]=i+64;
+    YudiScanoutProbe::read(rig.device,surface,&pin,accepted);
+    CHECK(!pin);   // an alias at the same modulo-64 position is stale
+    for(unsigned i=0;i<64;i++) accepted[i]=i;
+    const auto early=YudiScanoutProbe::read(rig.device,surface,&pin,accepted);
+    CHECK(pin && early.producer && early.defer());
+    YudiScanoutProbe::unpin(rig.device,pin);pin=nullptr;
     GpuRun run{};
     CHECK(rig.device.waitSurface(Rig::surfaces()[1].get(),GpuNow(),&run)==kIOReturnTimeout);
     CHECK(rig.step());

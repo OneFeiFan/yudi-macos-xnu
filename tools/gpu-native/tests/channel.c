@@ -83,7 +83,46 @@ static int test_ioctl(int fd, unsigned long command, ...) {
     return 0;
 }
 
+// No speculative wait to fill a batch. The command descriptors remain
+// ordered, the final timestamp covers all the in-band writebacks.
+static unsigned batches, watches;
+static int batch_ioctl(void *ctx, unsigned long request, void *arg) {
+    (void)ctx;
+    assert(request==IOCTL_KGSL_GPU_COMMAND);
+    struct kgsl_gpu_command *c=arg;
+    struct kgsl_command_object *list=(void *)(uintptr_t)c->cmdlist;
+    const unsigned ends[]={3,1,2,4,1};
+    assert(batches<5 && c->timestamp==ends[batches]);
+    assert(c->numcmds==(batches==0 ? 3u : 1u));
+    for (unsigned i=0;i<c->numcmds;i++)
+        assert(list[i].gpuaddr==4*(c->timestamp-c->numcmds+i+1));
+    ++batches;
+    return 0;
+}
+static int watched(void *c,uint32_t id,uint32_t ts) {
+    (void)c; (void)id; (void)ts; ++watches; return 0;
+}
+static void burst(void) {
+    static struct yg_shared b;
+    static struct yg_host h;
+    h.ops.ioctl=batch_ioctl; h.ops.submitted=watched;h.shared=&b;
+    unsigned rings[]={1,1,1,0,0,1,2}, seq[]={1,2,3,1,2,4,1};
+    b.tail=b.head=YgStreamBytes-16;
+    for (unsigned i=0;i<7;i++) {
+        struct {struct yg_record r; struct yg_ib ib;} entry={
+            { .op=YgSubmit,.bytes=sizeof entry,.flags=rings[i]?1:seq[i],
+              .ring=rings[i],.seq=seq[i],.count=1 },{4*seq[i],2,0}};
+        for (unsigned j=0;j<sizeof entry;j++)
+            b.stream[b.head++%YgStreamBytes]=((unsigned char *)&entry)[j];
+    }
+    for (unsigned k=0;k<5;k++) assert(yg_step(&h)==1);
+    assert(!yg_step(&h) && b.head==b.tail);
+    assert(batches==5 && watches==5 && h.joined==2 && h.batches==1);
+    assert(b.present[1]==1 && b.present[2]==2);
+    puts("GPU_BATCH_WRAP_ORDER_AND_DESKTOP_FENCE_OK");
+}
 int main(void) {
+    burst();
     assert(service_main(0, NULL) == 0 && wakes == 2 && tells == 1);
     puts("READY_POLLED_FIRST_REPLY_SIGNALED");
     run(ENODEV, 0, 0, 17);

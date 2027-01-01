@@ -25,6 +25,7 @@ struct panel {
     struct plane planes[YUDI_MIXERS];
     unsigned count;
     int scanning, direct;
+    uint32_t in_fence[YUDI_MIXERS];
 };
 
 struct transaction {
@@ -32,6 +33,8 @@ struct transaction {
     uint64_t values[64];
     uint32_t n, total;
     uint64_t flip;
+    unsigned nonblock;
+    unsigned acquire_plus_one; // zero-initialized cursor and modeset transactions never inherit an fd
 };
 
 static int put(struct transaction *t, uint32_t obj, uint32_t key, uint64_t value) {
@@ -47,7 +50,7 @@ static int put(struct transaction *t, uint32_t obj, uint32_t key, uint64_t value
 }
 
 // Adjacent source rectangles describe one DMA-BUF on the split DSI panel.
-// Block until KMS has retired the previous scanout before offering it again.
+// Keep the previous scanout until KMS completes the matching flip.
 // t may already contain one overlay. A cursor-only flip reuses the two
 // still-scanning desktop halves, never the consumer's next write target.
 static int commit_planes(struct panel *p, int slot, int test, struct transaction t) {
@@ -65,6 +68,8 @@ static int commit_planes(struct panel *p, int slot, int test, struct transaction
         const uint32_t *key = plane->prop;
         const unsigned w = WIDTH / p->count, x = i * w;
         if (put(&t, plane->id, key[0], enable ? p->fb[slot] : 0)) return -1;
+        if (t.acquire_plus_one &&
+            put(&t,plane->id,p->in_fence[i],t.acquire_plus_one-1)) return -1;
         if (!initial) continue;
         if (put(&t, plane->id, key[1], enable ? p->crtc : 0)) return -1;
         if (!enable) continue;
@@ -76,7 +81,8 @@ static int commit_planes(struct panel *p, int slot, int test, struct transaction
         if (key[10] && put(&t, plane->id, key[10], i/2)) return -1;
     }
     struct drm_mode_atomic a = {
-        .flags=DRM_MODE_ATOMIC_ALLOW_MODESET | (test ? DRM_MODE_ATOMIC_TEST_ONLY :
+        .flags=DRM_MODE_ATOMIC_ALLOW_MODESET | (t.nonblock ? DRM_MODE_ATOMIC_NONBLOCK : 0) |
+               (test ? DRM_MODE_ATOMIC_TEST_ONLY :
                                                 t.flip ? DRM_MODE_PAGE_FLIP_EVENT : 0),
         .user_data=t.flip,
         .count_objs=t.n, .objs_ptr=PTR(t.ids), .count_props_ptr=PTR(t.counts),

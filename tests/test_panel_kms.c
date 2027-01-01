@@ -15,14 +15,14 @@ static int fake_ioctl(int fd, unsigned long op, void *arg);
 #undef ioctl
 
 static int events[2], source, imported, tests, displayed, removed, overlays;
-static uint32_t front, next_fb=250;
+static uint32_t front, next_fb=250, expected_cached;
 static enum { OK, REJECT_ADD, REJECT_TEST, FAIL_REAL, WRONG_TAG, STUCK_RIGHT } fault;
 
 static void atomic_request(struct drm_mode_atomic *a)
 {
     const uint32_t *ids=(void *)a->objs_ptr, *n=(void *)a->count_props_ptr;
     const uint64_t *v=(void *)a->prop_values_ptr;
-    assert(!(a->flags&DRM_MODE_ATOMIC_NONBLOCK));
+    assert(!!(a->flags&DRM_MODE_ATOMIC_NONBLOCK)==!!(front && a->user_data));
     assert(a->flags&DRM_MODE_ATOMIC_ALLOW_MODESET);
     if (ids[0]==110) {
         assert(a->count_objs==4 && ids[1]==6 && ids[2]==78 && ids[3]==107);
@@ -45,21 +45,27 @@ static void atomic_request(struct drm_mode_atomic *a)
         assert(n[1]==2 && v[1]==77 && v[2]==1 && n[2]==11 && n[3]==11);
         for (unsigned i=0;i<2;i++) {
             const uint64_t *r=v+3+11*i;
-            assert(r[0]==next_fb && r[1]==156);
+            assert(r[0]==(expected_cached ? expected_cached : next_fb) && r[1]==156);
             assert(r[2]==((640*i)<<16) && !r[3] && r[4]==(640<<16) && r[5]==(800<<16));
             assert(r[6]==1440*i && !r[7] && r[8]==1440 && r[9]==1800 && !r[10]);
         }
     } else {
+        if (n[2]==2) {
+            assert(n[1]==1 && v[1]==1 && n[3]==2);
+            assert(v[2]==a->user_data && v[4]==a->user_data && v[2]!=front);
+            assert(v[3]==29 && v[5]==29);
+        } else {
         assert(n[1]==1 && v[1]==1 && n[2]==1 && n[3]==1);
-        assert(v[2]==next_fb && v[3]==next_fb);
+        assert(v[2]==a->user_data && v[3]==a->user_data && v[2]!=front);
+        }
     }
     if (a->flags&DRM_MODE_ATOMIC_TEST_ONLY) {
         assert(!front && !(a->flags&DRM_MODE_PAGE_FLIP_EVENT));
         ++tests;
         return;
     }
-    assert((a->flags&DRM_MODE_PAGE_FLIP_EVENT) && a->user_data==next_fb);
-    front=next_fb;
+    assert((a->flags&DRM_MODE_PAGE_FLIP_EVENT) && a->user_data);
+    front=a->user_data;
     ++displayed;
     if (fault==FAIL_REAL) return;
     struct drm_event_vblank ev={.base={DRM_EVENT_FLIP_COMPLETE,sizeof(ev)},
@@ -107,6 +113,11 @@ static int fake_ioctl(int fd, unsigned long op, void *arg)
     return 0;
 }
 
+static int panel_kms_present(struct panel *p,int fd)
+{
+    int first=!p->scanning, rc=panel_kms_queue(p,fd,0);
+    return rc ? rc : panel_kms_complete(p,first);
+}
 int main(void)
 {
     assert(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,events));
@@ -133,8 +144,26 @@ int main(void)
     fault=REJECT_ADD;
     assert(panel_kms_present(&p,source)==-1 && p.fb[0]==front && !p.fb[1]);
     fault=OK;
-    assert(!panel_kms_present(&p,source) && front==p.fb[0] && !p.fb[1]);
-    assert(tests==2 && displayed==2 && removed==2);
+    uint32_t reused=p.fb[0];
+    assert(!panel_kms_queue(&p,source,0) && p.fb[0]==reused && p.fb[1]!=reused);
+    assert(!panel_kms_complete(&p,0) && front==p.fb[0] && !p.fb[1]);
+    assert(tests==2 && displayed==2 && removed==1);
+    uint32_t second=front, last_import=next_fb;
+    p.in_fence[0]=p.in_fence[1]=18;
+    assert(!panel_kms_queue_sync(&p,-1,reused,29) && p.fb[0]==second && p.fb[1]==reused);
+    assert(panel_kms_suspend(&p)==-1 && p.fb[1]==reused);
+    assert(!panel_kms_complete(&p,0) && front==reused && next_fb==last_import);
+    assert(!fake_ioctl(events[0],DRM_IOCTL_MODE_RMFB,&second) && removed==2);
+    // Leave the FB registered across display-off. No uncertain
+    // disable can release ownership, even if the first mixer is off.
+    assert(!panel_kms_suspend(&p) && !p.scanning && !front && !p.fb[0] && removed==2);
+    expected_cached=reused;
+    fault=REJECT_TEST;
+    assert(panel_kms_queue(&p,-1,reused)==-1 && !p.fb[1] && removed==2);
+    fault=OK;
+    assert(!panel_kms_queue(&p,-1,reused) && !panel_kms_complete(&p,1));
+    assert(p.scanning && front==reused && next_fb==last_import && removed==2);
+    expected_cached=0;
     uint32_t old=front;
     fault=WRONG_TAG;
     assert(panel_kms_present(&p,source)==-2 && p.fb[0]==old && p.fb[1]==front && removed==2);
@@ -143,10 +172,15 @@ int main(void)
     assert(panel_kms_blank(&p)==-1 && removed==2);
     fault=OK;
     assert(!panel_kms_blank(&p) && !front && !p.scanning && removed==4);
+    assert(!panel_kms_present(&p,source));
+    fault=STUCK_RIGHT;
+    assert(panel_kms_suspend(&p)==-1 && p.fb[0]==next_fb && removed==4);
+    fault=OK;
+    assert(!panel_kms_blank(&p) && removed==5);
     // Also cover an ioctl error with uncertain ownership on the first modeset.
     fault=FAIL_REAL;
     assert(panel_kms_present(&p,source)==-2 && front && !p.scanning && p.fb[1]==front);
-    assert(!panel_kms_blank(&p) && !front && removed==5);
+    assert(!panel_kms_blank(&p) && !front && removed==6);
     assert(!panel_close(&p));
     assert(!close(source) && !close(events[1]));
     puts("panel-kms: XR24 split scale, cursor, flip identity, failed commit, disable OK");

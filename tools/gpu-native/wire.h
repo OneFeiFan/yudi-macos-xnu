@@ -52,6 +52,9 @@ struct yg_shared {
     int32_t error;                      /* of the newest ticket */
     uint32_t sleeping;                  /* the host waits for the doorbell */
     uint32_t lost;
+    /* Previously padding. Only the desktop ring exports exact producer
+     * fences. Sequence numbers are absolute, not reset-local KGSL times. */
+    uint32_t present[64];
     uint8_t stream[YgStreamBytes] __attribute__((aligned(4096)));
 };
 #endif

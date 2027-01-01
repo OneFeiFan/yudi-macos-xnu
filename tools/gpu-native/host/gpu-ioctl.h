@@ -13,5 +13,7 @@ struct yg_lend { __u64 spans; __u32 count, zero; };         /* struct yg_span[co
 #define YG_LEND _IOW('Y', 0x62, struct yg_lend)             /* what the next mmap at YG_LENT maps, all of it */
 #define YG_LENT (1ull << 32)
 #define YG_WATCH _IOW('Y', 0x63, __s32)                     /* macOS is interrupted when this sync file signals */
+struct yg_panel_watch { __s32 fd; __u32 seq; };
+#define YG_PANEL_WATCH _IOW('Y', 0x65, struct yg_panel_watch)
 #define YG_TELL _IO('Y', 0x64)                              /* or now */
 #endif

@@ -130,7 +130,12 @@ static int submit(struct yg_host *h, const struct yg_record *r, const struct yg_
     int e = call(h, IOCTL_KGSL_GPU_COMMAND, &c);
     if (e) return e;
     h->queued[r->ring] = r->seq;
-    return h->ops.submitted(h->ops.ctx, c.context_id, c.timestamp);
+    h->panel_seq = !r->ring && c.timestamp==r->seq ? r->flags : 0;
+    ++h->commands;
+    e = h->ops.submitted(h->ops.ctx, c.context_id, c.timestamp);
+    if (!e && h->panel_seq)
+        STORE(&h->shared->present[h->panel_seq%64], h->panel_seq);
+    return e;
 }
 
 static void forget(struct yg_host *h)
@@ -198,6 +203,30 @@ int yg_step(struct yg_host *h)
         }
     }
     if (e) { STORE(&s->lost, 1); return e; }
+    /* Drain only records present at the acquire-load of head. Preserve
+     * every in-band completion write and cache barrier. No joins across
+     * contexts, mappings, resets, desktop jobs or timestamp wrap. */
+    if (r->op==YgSubmit && r->ring && r->ring<YgRings && r->flags==1 &&
+        r->count && r->count<=YgMaxIbs && r->bytes==sizeof *r+r->count*sizeof(struct yg_ib)) {
+        struct yg_record next;
+        uint32_t jobs=1;
+        while (jobs<8 && ready-r->bytes>=sizeof next) {
+            take(s,tail+r->bytes,&next,sizeof next);
+            if (next.op!=YgSubmit || next.ring!=r->ring || next.flags!=1 ||
+                !next.seq || next.seq!=r->seq+1 || !next.count ||
+                next.count>YgMaxIbs-r->count ||
+                next.bytes!=sizeof next+next.count*sizeof(struct yg_ib) ||
+                next.bytes>ready-r->bytes) break;
+            take(s,tail+r->bytes+sizeof next,(struct yg_ib *)(r+1)+r->count,
+                 next.count*sizeof(struct yg_ib));
+            r->bytes+=next.bytes;
+            r->count+=next.count;
+            r->seq=next.seq;
+            ++jobs;
+        }
+        h->joined+=jobs-1;
+        h->batches+=jobs>1;
+    }
     switch (r->op) {
     case YgSubmit:
         // Without this job the ring's numbers stop here. The guest's watchdog

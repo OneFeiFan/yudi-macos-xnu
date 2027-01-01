@@ -241,14 +241,34 @@ private:
         uint64_t stamp;
         uint32_t serial, seed;
         bool dirty;
+        uint32_t producer;
     } fPanelLeases[YUDI_SCANOUT_SLOTS];
-    bool fPanelDirect;
+    struct PanelPages {
+        IOMemoryDescriptor *memory;
+        uint64_t offset, last;
+        uint32_t sid;
+        bool active;
+        uint32_t pages[YUDI_BORROW_GROUPS]; // 16 KiB PFNs, admit < 46 bits
+        void drop() {
+            if (!memory || active) return;
+            memory->complete();
+            memory->release();
+            memory=nullptr;
+        }
+    } fPanelPages[YUDI_PANEL_BANKS];
+    uint32_t fRegistered, fReused, fAhead;
+    void releaseIdlePages() { for (auto &r : fPanelPages) r.drop(); }
+    bool fPanelDirect, fPanelSleeping;
+    void panelPower(bool on);
     uint64_t fPanelPublished, fPanelRetired, fPanelRejected;
     bool publishPanel(IOSurface *, IOMemoryDescriptor *, uint64_t, uint64_t);
     void retirePanel();
     void publishCursor(IOSurface *, int32_t, int32_t);
     uint32_t fPanelCursorSerial, fPanelCursorRejected;
     bool fPanelCursorShown, fPanelCursorAnnounced;
+    uint32_t fGlyph, fMoves, fShapes;
+    IOTimerEventSource *fPanelEvent;
+    static void panelEvent(OSObject *, IOTimerEventSource *);
 #endif
     void updateCursor(IOSurface *, int32_t, int32_t);
     IOReturn moveCursor(bool image);
@@ -587,6 +607,22 @@ bool XnuDisplay::start_hardware()
         return false;
     }
     fVBL->enable();
+#ifdef YUDI_NATIVE_SCANOUT
+    if (fPanelDirect) {
+        fPanelEvent = IOTimerEventSource::timerEventSource(this, panelEvent);
+        auto *panel = yudi_panel(reinterpret_cast<yudi_scanout_control *>(fFrameSeq));
+        if (!fPanelEvent || getWorkLoop()->addEventSource(fPanelEvent) != kIOReturnSuccess ||
+            !yudi_gpu_panel_listen(fPanelEvent, &panel->retirement)) {
+            IOLog("YUDI_PANEL_REJECT event source unavailable\n");
+            if (fPanelEvent) getWorkLoop()->removeEventSource(fPanelEvent);
+            OSSafeReleaseNULL(fPanelEvent);
+            getWorkLoop()->removeEventSource(fVBL);
+            OSSafeReleaseNULL(fVBL);
+            return false;
+        }
+        fPanelEvent->enable();
+    }
+#endif
     at<uint8_t>(this, kHardwareStarted) = 1;
     PMinit();
     getPlatform()->PMRegisterDevice(getProvider(), this);   // the provider is no power-managed AppleARMIODevice here
@@ -604,10 +640,18 @@ IOReturn XnuDisplay::stop_hardware_gated()
     if (fRetry.swap)
         retryShared_gated(true);
 #ifdef YUDI_NATIVE_SCANOUT
+    if (fPanelEvent) {
+        yudi_gpu_panel_listen(nullptr, nullptr);
+        fPanelEvent->cancelTimeout();
+        getWorkLoop()->removeEventSource(fPanelEvent);
+        OSSafeReleaseNULL(fPanelEvent);
+    }
     // Neither a power event nor stopping IOMFB proves scanout has stopped.
     // A live lease must stay pinned until host retirement or guest teardown.
-    if (fPanelDirect)
+    if (fPanelDirect) {
         retirePanel();
+        releaseIdlePages();
+    }
 #endif
     if (fVBL) {
         fVBL->cancelTimeout();
@@ -616,6 +660,16 @@ IOReturn XnuDisplay::stop_hardware_gated()
     }
     return kIOReturnSuccess;
 }
+
+#ifdef YUDI_NATIVE_SCANOUT
+void XnuDisplay::panelEvent(OSObject *owner, IOTimerEventSource *sender)
+{
+    auto *d = static_cast<XnuDisplay *>(owner);
+    if (sender != d->fPanelEvent) return;
+    d->retirePanel();
+    if (d->fRetry.swap) d->swap_begin_gated();
+}
+#endif
 
 void XnuDisplay::vblFired(OSObject *owner, IOTimerEventSource *)
 {
@@ -656,7 +710,15 @@ IOReturn XnuDisplay::swap_begin_gated()
         retirePanel();
 #endif
     const bool retrying = fRetry.swap != nullptr;
-    if (retrying)
+    bool due = retrying;
+#ifdef YUDI_NATIVE_SCANOUT
+    if (retrying && fPanelDirect && !yudi_gpu_panel_due()) {
+        uint64_t elapsed=0;
+        absolutetime_to_nanoseconds(mach_absolute_time()-fRetry.since,&elapsed);
+        due=elapsed>=180000000;  // preserve the original 200 ms stall deadline
+    }
+#endif
+    if (due)
         retryShared_gated(false);
     while (clean_queue_gated()) {
         IOMFBSwapIORequest *swap = at<IOMFBSwapIORequest *>(this, kSwapQueueFirst);
@@ -730,14 +792,29 @@ IOReturn XnuDisplay::swap_begin_gated()
     // Yield the gate after a rejected copy, without adding an entire
     // refresh interval on the first retry. A retry never rearms itself
     // immediately, even if another swap was dequeued on this turn.
-    if (!retrying && fRetry.swap) {
+    if (!retrying && fRetry.swap
+#ifdef YUDI_NATIVE_SCANOUT
+        && !fPanelDirect
+#endif
+    ) {
         fVBLDue = mach_absolute_time();
         return fVBL->setTimeoutUS(1);
     }
+    unsigned cadence=fRefreshHz;
+#ifdef YUDI_NATIVE_SCANOUT
+    // Submitted swaps and matching completions wake the gate directly.
+    // Keep a bounded heartbeat during an outstanding wait and only a
+    // refresh/teardown watchdog once the producer has drained.
+    if (fPanelDirect && fPanelPublished>=3 && !fRefreshLeft &&
+        !at<IOMFBSwapIORequest *>(this,kSwapQueueFirst)) {
+        if (fRetry.swap && !yudi_gpu_panel_due()) cadence=40;
+        else if (!fRetry.swap && frames==fFrames) cadence=10;
+    }
+#endif
     uint64_t period;
-    nanoseconds_to_absolutetime(1000000000ULL / fRefreshHz, &period);
+    nanoseconds_to_absolutetime(1000000000ULL / cadence, &period);
     fVBLDue = mach_absolute_time() + period;
-    return fVBL->setTimeoutUS(1000000 / fRefreshHz);
+    return fVBL->setTimeoutUS(1000000 / cadence);
 }
 
 // CoreAnimation asks swap_wait, without blocking, whether its last swaps are done before it composes the next frame
@@ -783,6 +860,9 @@ IOReturn XnuDisplay::do_power_state_change_gated()
     fDisplayOn = on;
     at<uint32_t>(this, kHardwarePowered) = on;
     IOLog("XnuDisplay: display %s\n", on ? "on" : "off");
+#ifdef YUDI_NATIVE_SCANOUT
+    if (fPanelDirect) panelPower(on);
+#endif
     powerstate_notify(true, on);
     return kIOReturnSuccess;
 }
@@ -860,18 +940,41 @@ void XnuDisplay::publishCursor(IOSurface *surface, int32_t x, int32_t y)
     }
     if (!map && !fPanelCursorShown && fPanelCursorSerial)
         return;
+    // In panel ABI 2 the cursor header carries a glyph version. A stable
+    // surface ID alone cannot identify an image (including animations).
+    const uint8_t *src = map ? reinterpret_cast<const uint8_t *>(map->getVirtualAddress()) + base : nullptr;
+    bool upload = map != nullptr;
+    const uint32_t sid = h.surface;
+    if (fPanelDirect && map) {
+        upload = !fGlyph;
+        for (unsigned i = 0; !upload && i < YC_SIDE; ++i)
+            upload = __builtin_memcmp(frame->bgra + i * YC_SIDE, src + i * stride, YC_SIDE * 4) != 0;
+        if (!upload && fPanelCursorShown && frame->header.x == x && frame->header.y == y) {
+            map->release();
+            return;
+        }
+        if (upload) {
+            if (!++fGlyph) ++fGlyph;
+            ++fShapes;
+        } else ++fMoves;
+        h.surface = fGlyph;
+    }
     startFrameWrite(fFrameSeq);
-    if (map) {
-        const auto *src = reinterpret_cast<const uint8_t *>(map->getVirtualAddress()) + base;
+    if (upload) {
         for (unsigned i = 0; i < YC_SIDE; ++i)
             memcpy(frame->bgra + i * YC_SIDE, src + i * stride, YC_SIDE * 4);
     }
     frame->header = h;
     finishFrameWrite(fFrameSeq);
+    if (fPanelDirect) {
+        yudi_gpu_panel_ring(YUDI_PANEL_CURSOR);
+        if (map && (fShapes + fMoves <= 3 || !((fShapes + fMoves) % 256)))
+            IOLog("YUDI_PANEL_GLYPH changes=%u moves=%u\n", fShapes, fMoves);
+    }
     if (map) map->release();
     if (h.visible && !fPanelCursorAnnounced) {
         fPanelCursorAnnounced = true;
-        IOLog("YUDI_CURSOR_UI1 sid=%u serial=%u xy=%d,%d stride=%llu\n", h.surface, h.serial, x, y, stride);
+        IOLog("YUDI_CURSOR_UI1 sid=%u serial=%u xy=%d,%d stride=%llu\n", sid, h.serial, x, y, stride);
     }
     fPanelCursorSerial = h.serial;
     fPanelCursorShown = h.visible;
@@ -964,6 +1067,24 @@ static constexpr uint32_t kFormatBGRA = 'BGRA', kFormatRGhA = 'RGhA', kFormatB3A
 #ifdef YUDI_NATIVE_SCANOUT
 // Both methods run in the display gate. A later swap, a cursor update and
 // NEXT are not release fences. Only a matching host RETIRE sets FREE.
+void XnuDisplay::panelPower(bool on)
+{
+    fPanelSleeping = !on;
+    if (!fPanelPublished) return;
+    auto *panel = yudi_panel(reinterpret_cast<yudi_scanout_control *>(fFrameSeq));
+    if (!on) {
+        __atomic_store_n(&panel->sleep_after, fDisplaySerial, __ATOMIC_RELEASE);
+        yudi_gpu_panel_ring(YUDI_PANEL_DESKTOP);
+    } else {
+        // Reap even if we missed the retirement interrupt while asleep.
+        // Do not cancel a pending sleep: the compositor can select the
+        // same surface before a new frame reaches the GPU.
+        retirePanel();
+    }
+    IOLog("YUDI_PANEL_POWER on=%u serial=%u published=%llu retired=%llu\n",
+          unsigned(on), fDisplaySerial, fPanelPublished, fPanelRetired);
+}
+
 void XnuDisplay::retirePanel()
 {
     auto *control = reinterpret_cast<yudi_scanout_control *>(fFrameSeq);
@@ -983,8 +1104,13 @@ void XnuDisplay::retirePanel()
             }
             continue;
         }
-        lease.memory->complete();
-        lease.memory->release();
+        if (lease.producer && !yudi_gpu_panel_written(lease.producer)) {
+            IOLog("YUDI_RENDER_ABANDONED serial=%u producer=%u missing_gpu_writeback\n",
+                  lease.serial,lease.producer);
+            continue;
+        }
+        for (auto &r : fPanelPages)
+            if (r.memory==lease.memory) r.active=false;
         yudi_gpu_panel_unpin(lease.pin);
         ioSurfaceEndUse(lease.surface);
         reinterpret_cast<OSObject *>(lease.surface)->release();
@@ -1000,9 +1126,10 @@ bool XnuDisplay::publishPanel(IOSurface *surface, IOMemoryDescriptor *memory, ui
     auto *control = reinterpret_cast<yudi_scanout_control *>(fFrameSeq);
     auto *panel = yudi_panel(control);
     const uint32_t sid = ioSurfaceSurfaceID(surface);
-    auto defer = [&](const char *why) {
+    auto defer = [&](const char *why, bool wake=true) {
         ++fRetry.conflicts;
         fRetry.overlap = true;
+        if (wake) yudi_gpu_panel_arm();
         if (!fRetry.swap)
             IOLog("YUDI_PANEL_WAIT sid=%u why=%s\n", sid, why);
         return false;
@@ -1012,6 +1139,9 @@ bool XnuDisplay::publishPanel(IOSurface *surface, IOMemoryDescriptor *memory, ui
             IOLog("YUDI_PANEL_REJECT sid=%u why=%s n=%llu\n", sid, why, fPanelRejected);
         return false;
     };
+    // Complete late off-screen swaps without handing a fresh lease to
+    // KMS. The first on-screen swap must acquire a new writer and pin.
+    if (fPanelSleeping) return true;
     if (__atomic_load_n(&panel->enabled, __ATOMIC_ACQUIRE) != YUDI_PANEL_ABI)
         return defer("handshake");
     if (control->abi != YUDI_SCANOUT_ABI || control->group_count != YUDI_BORROW_GROUPS ||
@@ -1026,14 +1156,16 @@ bool XnuDisplay::publishPanel(IOSurface *surface, IOMemoryDescriptor *memory, ui
     if (ioSurfaceLockSeed(surface) != seed)
         return defer("cpu");
     for (const auto &active : fPanelLeases) {
-        if (active.surface != surface)
+        if (active.surface != surface) {
+            if (active.memory && active.memory==memory) return defer("alias");
             continue;
+        }
         YudiWriter current{};
         yudi_gpu_scanout_writer(surface, &current);
         if (active.serial == fDisplaySerial && active.memory == memory && active.seed == seed &&
             current.state == YudiWriter::Tracked && !current.defer() && current.stamp == active.stamp)
             return true; // Exact repeat. No new work, no duplicate DMA attachment.
-        return defer("retire");
+        return defer("retire",false);
     }
     unsigned index = 0;
     for (; index < YUDI_SCANOUT_SLOTS; ++index) {
@@ -1044,12 +1176,18 @@ bool XnuDisplay::publishPanel(IOSurface *surface, IOMemoryDescriptor *memory, ui
             break;
     }
     if (index == YUDI_SCANOUT_SLOTS)
-        return defer("slots");
+        return defer("slots",false);
 
     YudiWriter writer{};
     void *pin = yudi_gpu_panel_pin(surface, &writer);
     if (!pin)
         return defer("gpu");
+    // Never issue a speculative modeset. The first pair is also the
+    // synchronous ABI and fingerprint handshake with the launcher.
+    if (writer.producer && fPanelPublished<3) {
+        yudi_gpu_panel_unpin(pin);
+        return defer("start");
+    }
     auto &slot = control->slots[index];
     unsigned available = YUDI_SLOT_FREE;
     if (!__atomic_compare_exchange_n(&slot.state, &available, YUDI_SLOT_WRITING, false,
@@ -1061,9 +1199,19 @@ bool XnuDisplay::publishPanel(IOSurface *surface, IOMemoryDescriptor *memory, ui
     // prepared backing. The device pin above serializes GPU reuse even if
     // the producer submits again before seeing that count.
     ioSurfaceBeginUse(surface);
-    const bool prepared = memory->prepare() == kIOReturnSuccess;
+    // One uninterrupted prepare interval owns each PFN list. A surface
+    // ID alone is never a cache key. No active entry can be reclaimed.
+    PanelPages *reg=nullptr;
+    for (auto &r : fPanelPages) {
+        if (r.active) continue;
+        if (r.memory==memory) {reg=&r;break;}
+        if (!reg || !r.memory || r.last<reg->last) reg=&r;
+    }
+    const bool reuse=reg && reg->memory==memory && reg->offset==offset && reg->sid==sid;
+    if (reg && !reuse) reg->drop();
+    const bool prepared=reg && (reuse || memory->prepare()==kIOReturnSuccess);
     auto cancel = [&](const char *why, bool retry = false) {
-        if (prepared)
+        if (prepared && !reuse)
             memory->complete();
         ioSurfaceEndUse(surface);
         yudi_gpu_panel_unpin(pin);
@@ -1072,24 +1220,29 @@ bool XnuDisplay::publishPanel(IOSurface *surface, IOMemoryDescriptor *memory, ui
     };
     if (!prepared)
         return cancel("prepare");
-    for (unsigned j = 0; j < YUDI_BORROW_GROUPS; ++j) {
+    if (reuse)
+        for (unsigned j=0;j<YUDI_BORROW_GROUPS;++j) slot.groups[j]=uint64_t(reg->pages[j])<<14;
+    else for (unsigned j = 0; j < YUDI_BORROW_GROUPS; ++j) {
         IOByteCount contiguous = 0;
         const uint64_t pa = memory->getPhysicalSegment(
             offset + j * YUDI_SCANOUT_GROUP_BYTES, &contiguous, kIOMemoryMapperNone);
         if (!pa || (pa & (YUDI_SCANOUT_GROUP_BYTES - 1)) || contiguous < YUDI_SCANOUT_GROUP_BYTES)
             return cancel("physical");
+        if (pa>>46) return cancel("pfn");
         slot.groups[j] = pa;
     }
     // Native GPU writes are coherent; the host DMA attachment handles
     // the panel transition. Sample the published pages without a full read.
-    const uint8_t *pixels = surfaceBytes(surface, memory);
-    if (!pixels)
+    // The in-fence path samples only after the producer and both mixers
+    // complete. In particular, never touch pixels still being written.
+    const uint8_t *pixels = writer.producer ? nullptr : surfaceBytes(surface, memory);
+    if (!writer.producer && !pixels)
         return cancel("map");
     // Correlate the same sparse RGB coordinates as WindowServer while
     // this swap, the prepared pages and the GPU exclusion pin all hold.
     // The 67-word DMA contract below is independent of that diagnostic.
     ScanoutReadSample *sample = nullptr;
-    if (yudi_scanout_sample_seed(seed)) {
+    if (pixels && yudi_scanout_sample_seed(seed)) {
         auto &a = fScanoutReadSamples[0], &b = fScanoutReadSamples[1];
         sample = a.sid == sid ? &a : b.sid == sid ? &b : a.time <= b.time ? &a : &b;
         if (sample->sid == sid && sample->seed == seed)
@@ -1098,26 +1251,41 @@ bool XnuDisplay::publishPanel(IOSurface *surface, IOMemoryDescriptor *memory, ui
     const uint64_t begin = sample ? mach_absolute_time() : 0;
     const auto rgb = sample ? yudi_scanout_fp(pixels + offset, 1280, 800, stride) : YudiScanoutFingerprint{};
     const uint64_t end = sample ? mach_absolute_time() : 0;
-    const uint32_t fingerprint = yudi_scanout_fingerprint(pixels + offset, bytes);
+    const uint32_t fingerprint = pixels ? yudi_scanout_fingerprint(pixels + offset, bytes) : 0;
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     if (ioSurfaceLockSeed(surface) != seed || ioSurfaceUnlockSeed(surface) != seed ||
         __atomic_load_n(&panel->enabled, __ATOMIC_ACQUIRE) != YUDI_PANEL_ABI)
         return cancel("changed", true);
 
     reinterpret_cast<OSObject *>(surface)->retain();
-    memory->retain();
+    if (reuse) ++fReused;
+    else {
+        memory->retain();
+        reg->memory=memory;
+        reg->offset=offset;
+        reg->sid=sid;
+        for (unsigned j=0;j<YUDI_BORROW_GROUPS;++j) reg->pages[j]=uint32_t(slot.groups[j]>>14);
+        ++fRegistered;
+    }
+    reg->active=true;
+    reg->last=fPanelPublished+1;
+    if (writer.producer) ++fAhead;
     const uint32_t serial = nextDisplaySerial();
-    fPanelLeases[index] = {surface, memory, pin, writer.stamp, serial, seed, false};
+    fPanelLeases[index] = {surface, memory, pin, writer.stamp, serial, seed, false, writer.producer};
+    panel->producer[index]=writer.producer;
     panel->frames[index] = {sid, seed};
     slot.serial = serial;
     slot.fingerprint = fingerprint;
     slot.generation = 0;
     __atomic_store_n(&slot.state, YUDI_SLOT_READY, __ATOMIC_RELEASE);
+    yudi_gpu_panel_ring(YUDI_PANEL_DESKTOP);
     if (sample) {
         *sample = {sid, seed, end};
         IOLog("YUDI_SCANOUT_READ sid=%u seed=%u/%u serial=%u t=%llu/%llu fp=%08x lit=%u w=1280 h=800 pitch=5120\n",
               sid, seed, seed, serial, begin, end, rgb.hash, rgb.lit);
     }
+    if (!(fPanelPublished%512))
+        IOLog("YUDI_PANEL_PAGES registered=%u reused=%u early=%u\n",fRegistered,fReused,fAhead);
     if (++fPanelPublished <= 3 || !(fPanelPublished % 120))
         IOLog("YUDI_PANEL_READY sid=%u seed=%u serial=%u slot=%u fp=%08x stamp=%llu target=%llu done=%llu published=%llu retired=%llu copies=%llu\n",
               sid, seed, serial, index, fingerprint, writer.stamp, writer.target, writer.completed, fPanelPublished,

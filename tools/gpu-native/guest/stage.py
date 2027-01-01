@@ -32,13 +32,20 @@ WRITER = {
         return __atomic_compare_exchange_n(&panel_lease,&held,2,false,__ATOMIC_ACQ_REL,
                                             __ATOMIC_ACQUIRE) || held==2;
     }
-    uint64_t scanout_stamp=0;\n    GpuMoment written;'''),
+    uint32_t panel_seq=0;\n    uint64_t scanout_stamp=0;\n    GpuMoment written;'''),
         ('    GpuMutex pages_,lock_;',
          '    friend struct YudiScanoutProbe;\n    uint64_t scanout_sequence_=0;\n    GpuMutex pages_,lock_;')],
     'GpuDevice.cpp': [
         ('written={job->queue,job->value};',
-         'written={job->queue,job->value};\n                job->surface()[i]->scanout_stamp=++scanout_sequence_;')],
+         'written={job->queue,job->value};\n                job->surface()[i]->scanout_stamp=++scanout_sequence_;\n                job->surface()[i]->panel_seq=0;')],
     'GpuScheduler.cpp': [
+        ('    job->queue->promised[on]=job->value;', '''    // Under the device lock. A newer writer may already be queued.
+    if(on==GpuRings::Desktop && !job->skipped)for(unsigned i=0;i<job->writes;++i) {
+        auto *s=job->surface()[i];
+        if(s->written.timeline==job->queue && s->written.value==job->value)
+            s->panel_seq=job->seq;
+    }
+    job->queue->promised[on]=job->value;'''),
         ('    unsigned ring=job->desktop?', '''    // Defer only writers of the exact displayed IOSurface. Never wait
     // in submit(), or hold other queues behind this one's display fence.
     if(!job->skipped)for(unsigned i=0;i<job->writes;++i)

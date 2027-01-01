@@ -28,7 +28,7 @@ python3 -IB tools/verify.py status --repo all
 
 ## 当前启动链
 
-[原正式配套](KERNEL.md)固定内核、恢复镜像和主仓版本。当前开发版的配对见下方[开发基线](#26b123-开发基线)。OrangeFox 启动环境加载[原生运行包](../tools/gpu-native/launch/README.md)，当前 A 槽从橙狐内置选择页启动，运行包负责出帧检查和正常停机。图形使用 YudiGpu 与 TurnipMetal，开发机使用[面板直显](../tools/boot-menu/panel/README.md)，显示控制器直接读取访客表面。共享单拷贝包仍需 Anland 显示桥，作为整包回退保留。旧 Android 守护进程、旧跑分与主仓重复菜单已退役。恢复镜像原菜单的校验与构建输入仍须保留。
+[原正式配套](KERNEL.md)固定内核、恢复镜像和主仓版本。当前开发版的配对见下方[开发基线](#26b123-开发基线)。OrangeFox 启动环境加载[原生运行包](../tools/gpu-native/launch/README.md)，当前 A 槽从橙狐内置选择页启动，运行包负责出帧检查和正常停机。图形使用 YudiGpu 与 TurnipMetal，开发机使用[面板直显](../tools/boot-menu/panel/README.md)，显示控制器直接读取访客表面。实机回退使用直显 v2。共享单拷贝包仍需 Anland 显示桥，保留在电脑端作为直显装配底包。旧 Android 守护进程、旧跑分与主仓重复菜单已退役。恢复镜像原菜单的校验与构建输入仍须保留。
 
 ## 26B123 开发基线
 
@@ -36,7 +36,7 @@ python3 -IB tools/verify.py status --repo all
 
 - **日常开发。** [默认打包入口](../tools/gpu-native/launch/README.md#离线复现)按[19 项组件](../manifests/native-components.json)和 55 项共享文件核对。键盘盖控制程序和脚本均由宿主构建提供。开发版 XNU `86427bc2` 和原 KC `f563d9f2` 已全量编入 0032 至 0034。七驱动、NFS 布局和原厂代码度量检查通过。虚拟机通过[内存压缩读回](UPSTREAM-PORTS.md#0034-内存压缩)，[橙狐退出及恢复](../tools/gpu-native/launch/README.md#启动后退出橙狐)通过进程隔离测试。KC `f563d9f2` 已在平板完成[桌面压缩与解压实测](UPSTREAM-PORTS.md#0034-内存压缩)。保留该 XNU，先更新 XnuInput 得到 KC `e735ebac`，本轮再更新 XnuDisplay 得到 KC `a7765cd0`，与显示程序 `805cb6d1` 一同装入原生指针包。
 - **此前实机记录。** XNU `6c412497` 和 KC `e4d23c45` 的 19 项原生组件和 55 项共享文件均已通过离线装配检查。同一工作盘上的 `kit-598d400d049dfebb` 已恢复[无线启动](REC-WIFI-NATIVE.md#当前证据)，实机可从 macOS 菜单扫描、连接开放热点并经 `en2` 访问外网。一次请求超时后同一连接恢复访问。该版本在 3 Mbps 下持续报蓝牙组帧错误。`kit-b472c9ff863c6538` 用 KC `e4d23c45` 进入 Finder，关机首轮跳过 Preboot，最终卸载全部 APFS 卷，正常返回橙狐。[蓝牙](REC-BLUETOOTH.md#芯片休眠)两轮扫描通过，焦点笔未连上。[键盘盖](REC-KEYBOARD-COVER.md)输入节点可用，触点仍报错。[退役记录](UPSTREAM-PORTS.md#2026-12-31-访客-kc-签名校验)保留旧信任补丁的出处。信任缓存由原厂输入与两项驱动生成，共 18,482 条。
-- **当前平板显示。** 2027-01-01，同一 A 槽和工作盘换用 `kit-b5bc29023502d636`。KC `13a37b71`、宿主模块 `2ebf68d4` 与显示程序 `e5d29ea8` 一起使用。实机已完成 Safari、多窗口、两段 4K、锁屏唤醒和解锁。直显异常时整包回到 `kit-a04be911459f16a0`，沿用下面的 13,184 MiB 配套。
+- **当前平板显示。** 2027-01-01，同一 A 槽和工作盘运行直显 v3 `kit-c7324aa32b3ab677`。KC `55a5702a`、宿主模块 `32786c7c`、GPU 模块 `c6b61ca8`、GPU 服务 `2fa322e5`、显示程序 `2d15b858` 配套使用。[组合验收 fp0101b](../tools/boot-menu/panel/README.md#组合验收-fp0101b) 已完成，重试减少，未观察到帧率提升。需要回退时正常关机，整包切回已验证的 v2 `kit-a967076553761ac6`。沿用下面的 13,184 MiB 配套。
 - **本轮内存配套与直显前的桌面包。** 2027-01-01，16 GiB 实机 A 槽使用[选择页与精简宿主](../tools/boot-menu/memory/exclusive/README.md#精简宿主更大的池)，`recovery_a 55739d3c`、`boot_a ca17d858`、`kit-a04be911459f16a0`。橙狐匹配后预留 13,184 MiB，XNU 一次领取整段，比上一版增加 576 MiB。加载保护线 896 MiB。橙狐[自动退出](../tools/gpu-native/launch/README.md#启动后退出橙狐)后 ADB 重连，实测到 26B123 锁屏，Finder、Dock 与 WindowServer 均在运行。本轮保留 48 MiB 转储区，Wi-Fi 驱动与固件就绪。下项交互和联网结果沿用此前验收。
 - **历史内存配套。** `boot_a 6d102e83` 与 `kit-251d6ab3363b6f83` 是早期 12,608 MiB 方案，已退出当前回退流程。2026-12-31 验证 XNU 领取 12,608 MiB，解锁后见桌面。首轮精简版 `007ddb78` 因转储表和无线初始化失败停用。
 - **此前的输入与无线验收。** [Wi-Fi](REC-WIFI-NATIVE.md) 在橙狐退出后从 macOS 连接开放热点，`en2` 的 HTTPS 请求成功。[焦点笔](REC-STYLUS.md) 已自动回连并在 Safari 画圈。[键盘盖](REC-KEYBOARD-COVER.md) 启动收到 `0x23`，实测 Esc 和触控板移动。实机确认[原生指针](REC-TRACKPAD.md)在滑动和停下后都可见，[组合验收](REC-TRACKPAD.md#组合验收)已完成。[蓝牙面板](REC-BLUETOOTH.md#焦点笔回连)的状态仍未同步。

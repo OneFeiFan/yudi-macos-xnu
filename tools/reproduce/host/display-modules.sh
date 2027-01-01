@@ -196,7 +196,7 @@ BUILD
     fi
     sha256sum -c <<'EOF'
 c07dad8d08975767ab54b54f8d9273b97dc680d2b133e599f89baf089f6cc2be  yudi_scanout.ko
-322cd227e3583041c470163045bb899d1907fd8dd8545162cf16ac96a5627d2a  yudi_gpu.ko
+c6b61ca8b8d3ce8a15828ae6a98f2cc247546e1fdedad2f367452b62b3ea1ca3  yudi_gpu.ko
 EOF
     if (( exclusive )); then
         python3 -IB "$pool/verify.py" "$ack" xnu.ko

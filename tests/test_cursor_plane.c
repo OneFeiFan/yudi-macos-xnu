@@ -17,6 +17,7 @@ static int fake_ioctl(int fd, unsigned long op, void *data);
 #include "../tools/boot-native/kms.h"
 static int64_t now;
 static int64_t yt_now(void) {return now;}
+#include "../source/xnulinux/shared_scanout.h"
 #include "../tools/boot-menu/trackpad/cursor-plane.h"
 
 static int commits, tests, fallback, front, fail, disabled;
@@ -103,6 +104,19 @@ int main(void)
     assert(!yc_flip(&c,&p,1,false) && disabled==1 && !c.visible);
     send_frame(&c,679,672,1);
     assert(!yc_flip(&c,&p,1,false) && commits==4 && left==1528 && c.visible);
+    // The same version can move with only a new header. No new upload.
+    p.direct=1;
+    unsigned uploads=c.uploads;
+    int previous=front;
+    send_frame(&c,320,200,1);
+    assert(!ftruncate(c.input,sizeof(packet.header)));
+    assert(!yc_flip(&c,&p,0,false) && front==previous && left==720 && top==450);
+    assert(c.uploads==uploads && c.moves==1);
+    send_frame(&c,420,200,1);
+    packet.header.surface++;
+    assert(pwrite(c.input,&packet,sizeof(packet),0)==sizeof(packet));
+    assert(!yc_flip(&c,&p,0,false) && front!=previous && c.uploads==uploads+1);
+    p.direct=0;
     fail=1;
     send_frame(&c,840,512,1);
     assert(!yc_flip(&c,&p,0,true) && disabled==2 && c.disabled && fallback==1 && main_fb==21);

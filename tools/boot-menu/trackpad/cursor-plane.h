@@ -17,6 +17,8 @@ struct yc_plane {
     bool disabled, visible, checked;
     struct yc_buffer buf[2];
     struct yc_frame frame;
+    uint32_t glyph;
+    unsigned moves, uploads;
 };
 
 static unsigned yc_position(unsigned n)
@@ -112,12 +114,14 @@ static bool yc_setup(struct yc_plane *c, struct panel *p, int desktop)
 
 // xnufb_read rejects an odd or changed sequence. If the header advanced
 // between the two reads, use only the newer complete, validated packet.
-static bool yc_read(struct yc_plane *c)
+static bool yc_read(struct yc_plane *c, bool versions)
 {
     struct yc_header h;
     if (pread(c->input,&h,sizeof(h),0)!=sizeof(h) || !yc_valid(&h) || h.serial==c->seen)
         return false;
-    if (!h.visible) c->frame.header=h;
+    // Panel ABI 2 uses surface as an image version. A move only reads
+    // this sequence-protected header. Legacy clients always read the image.
+    if (!h.visible || (versions && c->glyph && h.surface==c->glyph)) c->frame.header=h;
     else if (pread(c->input,&c->frame,sizeof(c->frame),0)!=sizeof(c->frame) ||
              !yc_valid(&c->frame.header) || c->frame.header.serial==c->seen)
         return false;
@@ -157,7 +161,12 @@ static int yc_flip(struct yc_plane *c, struct panel *p, int desktop, bool new_de
         if (c->input<0) {c->next=now+250000; goto unchanged;}
     }
     c->next=now+(now<c->active ? 8000 : 32000);
-    if (!yc_read(c)) goto unchanged;
+#ifdef YUDI_PANEL_EVENTS
+    const bool versions=p->direct;
+#else
+    const bool versions=false;
+#endif
+    if (!yc_read(c,versions)) goto unchanged;
     c->active=now+500000;
     c->next=now+8000;
     const struct yc_header *h=&c->frame.header;
@@ -166,12 +175,20 @@ static int yc_flip(struct yc_plane *c, struct panel *p, int desktop, bool new_de
         if (!yc_setup(c,p,desktop)) goto failed;
         c->checked=true;
     }
-    int back=c->front^1;
-    if (h->visible && !yc_write(&c->buf[back],&c->frame)) goto failed;
+    bool upload=h->visible && (!versions || h->surface!=c->glyph);
+    int back=c->front^upload;
+    if (upload && !yc_write(&c->buf[back],&c->frame)) goto failed;
     if (yc_submit(c,p,desktop,h->visible ? c->buf[back].fb : 0,
                   h->visible ? yc_position(h->x) : 0,h->visible ? yc_position(h->y) : 0,0))
         goto failed;
-    if (h->visible) c->front=back;
+    if (h->visible) {
+        c->front=back;
+        c->glyph=h->surface;
+        if (upload) ++c->uploads;
+        else ++c->moves;
+        if (versions && (c->uploads+c->moves<=4 || (c->uploads+c->moves)%128==0))
+            printf("YUDI_CURSOR_CACHE uploads=%u moves=%u\n",c->uploads,c->moves);
+    }
     if (c->visible!=!!h->visible)
         printf("YUDI_CURSOR_FLIP plane=%u serial=%u visible=%u desktop=%d\n",
                c->id,h->serial,h->visible,desktop);
@@ -185,7 +202,7 @@ unchanged:
     return new_desktop ? commit(p,desktop,0) : 0;
 }
 
-static int yc_wait(const struct yc_plane *c, int limit)
+static inline int yc_wait(const struct yc_plane *c, int limit)
 {
     if (c->disabled) return limit;
     int64_t left=c->next-yt_now();

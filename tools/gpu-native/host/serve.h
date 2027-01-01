@@ -27,6 +27,8 @@ struct yg_host {
     uint32_t contexts[YgRings], queued[YgRings];
     struct yg_piece *pieces;    /* by address, none over another */
     size_t count, capacity;
+    uint32_t panel_seq;
+    uint64_t commands, joined, batches;
     uint8_t record[sizeof(struct yg_record) + YgMaxSpans * sizeof(struct yg_span)] __attribute__((aligned(16)));
 };
 /* The addresses [base, base + size) of the process are free, and KGSL lets the GPU have the same ones. */
