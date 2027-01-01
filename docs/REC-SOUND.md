@@ -30,6 +30,12 @@
 
 **首次出声前**确认八颗功放都已加载保护固件，`DSP1 Preload Switch` 已打开，`PCM Source` 为 `DSP`，从默认的 -40 dB 开始。原厂文件不进仓库。
 
+## 实机采样
+
+2027-01-01，Android 在播放测试音时报告内置扬声器路由，实听正常。复测期间播放位置从 11,520 帧增至 380,160 帧。`pcm32p` 的运行时名称为 `TDM-LPAIF-RX-TERTIARY-VIRT-2`，格式为 48 kHz、四声道、S24_LE。连续 24 个样本均为 `PREPARED`，停止后通道关闭。不要仅凭静态配置里的端口名选择实际设备。
+
+[探针](../tools/boot-menu/audio-work/speaker-probe.sh)仅统计 `RUNNING`，本次输出 `playing=0 mixer=1`，T1 未达到手册条件。橙狐报告为 `playing=0 mixer=0`，8 颗功放未绑定驱动。macOS 的实体输出尚未接通。
+
 ## 验证
 
 ```sh

@@ -24,19 +24,41 @@ if [ ! -s "$k" ]; then say D0 FAIL "没有内核日志，无法判定"; echo "YU
 # D1: display
 if grep -q '^YUDI_PANEL_KMS_ACTIVE ' "$native"; then
     # The bridge may fail before the next KMS commit. Keep the first error.
-    bad=$(grep -E '^YUDI_PANEL_KMS_ERROR|^YUDI_PANEL_NEXT: Bad message|^YUDI_NATIVE_EXIT status=-?[1-9][0-9]*([[:space:]]|$)' "$native" | head -n 1)
-    if [ -z "$bad" ]; then say D1 PASS "显示正常 $(last '^YUDI_PANEL_FLIP ' "$native" | sed 's/.*\(flips=[0-9]*\).*/\1/')"
+    bad=$(grep -E '^YUDI_PANEL_KMS_ERROR|^YUDI_PANEL_NEXT: |^YUDI_NATIVE_EXIT status=-?[1-9][0-9]*([[:space:]]|$)' "$native" | head -n 1)
+    if [ -z "$bad" ]; then say D1 PASS "面板已启动，最近翻转采样 $(last '^YUDI_PANEL_FLIP ' "$native" | sed 's/.*\(flips=[0-9]*\).*/\1/')"
     else say D1 FAIL "显示故障：$bad"; fi
 else say D1 FAIL "面板没有启动"; fi
 # D2: what used to end the display
 slow=$(n '^YUDI_PANEL_SLOW ' "$native") unfinished=$(n '^YUDI_PANEL_UNFINISHED ' "$native") stale=$(n '^YUDI_PANEL_STALE ' "$native")
-if [ "$((slow+unfinished+stale))" = 0 ]; then say D2 NONE "本次没有遇到 GPU 变慢"
+if [ "$((slow+unfinished+stale))" = 0 ]; then say D2 NONE "未发现围栏延迟或取帧重试记录"
 else
     flips=$(grep -n '^YUDI_PANEL_\(FLIP\|SLOW\|UNFINISHED\|STALE\) ' "$native" | tail -n 1)
     case "$flips" in
         *YUDI_PANEL_FLIP*) say D2 PASS "GPU 变慢后继续显示 slow=$slow unfinished=$unfinished stale=$stale" ;;
         *) say D2 LOOK "slow=$slow unfinished=$unfinished stale=$stale，其后没有翻转记录，请看屏幕" ;;
     esac
+fi
+# D2a: a running display process can still be stuck on the previous front.
+# The native log samples flips. Use the per-flip CSV for the actual serial.
+check=$(awk '
+    /YUDI_PANEL_HASH .*action=(review|discard|fail)/ {
+        for(i=1;i<=NF;i++) if($i ~ /^serial=/) serial=substr($i,8)
+        abandoned=0
+    }
+    serial && /YUDI_SCANOUT_RETRY .*outcome=abandoned/ {abandoned++}
+    END {if(serial) print serial, abandoned+0}
+' "$k")
+if [ -n "$check" ]; then
+    seq=${check% *}
+    lost=${check#* }
+    front=$(tail -n 2 "$b.frames.csv" 2>/dev/null | awk -F, 'NF>=13 && $2~/^[0-9]+$/ {n=$2} END {print n}')
+    if [ -n "$front" ] && awk -v f="$front" -v s="$seq" 'BEGIN {exit ((f-s+4294967296)%4294967296 >= 2147483648)}'; then
+        say D2a PASS "校验异常后已继续翻转，候选帧 $seq，最新帧 $front"
+    elif [ -n "$front" ] && [ "$lost" -ge 5 ]; then
+        say D2a FAIL "候选帧 $seq 校验异常，之后放弃 $lost 次，仍停在 $front"
+    else
+        say D2a LOOK "候选帧 $seq 校验异常，尚未确认后续翻转"
+    fi
 fi
 # D3: sleep and wake
 asleep=$(n 'linux64: system sleep' "$k") woke=$(n 'linux64: system wake' "$k") dark=$(n '^YUDI_PANEL_SLEEP ' "$native") lit=$(n '^YUDI_PANEL_WAKE ' "$native")

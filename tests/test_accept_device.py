@@ -27,13 +27,15 @@ GOOD = {'native': NATIVE, 'kernel': KERNEL, 'power': 'YUDI_POWER percent=57 onli
 
 
 class Device(unittest.TestCase):
-    def check(self, shell, radio='YUDI_BT_LINK wakes=10 calls=32 silent=0 broken=0 first=\n', **change):
+    def check(self, shell, frames=None, radio='YUDI_BT_LINK wakes=10 calls=32 silent=0 broken=0 first=\n', **change):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             logs = root/'data/work.img.yudi/visible-ab'
             logs.mkdir(parents=True)
             (root/'tmp/yudi-bt').mkdir(parents=True)
             (root/'tmp/yudi-bt/radio.log').write_text(radio)
+            if frames is not None:
+                (logs/'zero-diag-recovery-x.frames.csv').write_text(frames)
             for name, text in dict(GOOD, **change).items():
                 if text is not None:
                     (logs/f'zero-diag-recovery-x.{name}.log').write_text(text)
@@ -61,6 +63,7 @@ class Device(unittest.TestCase):
         self.each(dict(D1='PASS'), native=NATIVE+'YUDI_NATIVE_EXIT status=0\n')
         self.each(dict(D1='FAIL'), 1, native=NATIVE+'YUDI_NATIVE_EXIT status=1\n')
         self.each(dict(D1='FAIL'), 1, native=NATIVE+'YUDI_PANEL_NEXT: Bad message\n')
+        self.each(dict(D1='FAIL'), 1, native=NATIVE+'YUDI_PANEL_NEXT: Connection timed out\n')
         self.each(dict(D1='PASS', D2='LOOK'), native=NATIVE+'YUDI_PANEL_SLOW serial=3701 producer=9 parked=0\n')
 
     def test_sleep(self):
@@ -76,6 +79,18 @@ class Device(unittest.TestCase):
         self.each(dict(D6='FAIL'), 1, kernel=KERNEL.replace('rc=0 lower=1 upper=8', 'rc=0xe00002c7 lower=5 upper=8'))
         self.each(dict(D6='NONE'), kernel='\n'.join(x for x in KERNEL.splitlines() if 'join' not in x))
         self.each(dict(D6='NONE'), kernel='\n'.join(x for x in KERNEL.splitlines() if 'upper=8' not in x))
+
+    def test_stalled_after_hash_mismatch(self):
+        event = KERNEL + '[ 3574.429087] YUDI_PANEL_HASH serial=15654 sid=6 n=1 action=discard\n'
+        stuck = event + '[ 3574.653030] fki: darwin console: YUDI_SCANOUT_RETRY sid=5 outcome=abandoned\n'*48
+        old = '3574378180927,15653,panel,0,0,0,5,7579,604379361,58,19,3574377374156,15652\n'
+        self.each(dict(D2a='LOOK'), kernel=stuck)
+        self.each(dict(D2a='LOOK'), kernel=event, frames=old)
+        self.each(dict(D2a='FAIL'), 1, kernel=stuck, frames=old)
+        self.each(dict(D2a='PASS'), kernel=stuck.replace('discard', 'review'),
+                  frames=old+old.replace(',15653,', ',15654,'))
+        self.each(dict(D2a='PASS'), kernel=stuck.replace('15654', '4294967295'),
+                  frames=old.replace(',15653,', ',1,'))
 
     def test_bluetooth(self):
         self.each(dict(D7='PASS'), bt=GOOD['bt']+'YUDI_BT_LOST radio\nYUDI_BT_RESTARTED left=2\n')
