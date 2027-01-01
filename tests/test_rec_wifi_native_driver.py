@@ -24,12 +24,25 @@ def swap(text, *pairs):
     return text
 
 
+def mock_controller(ctrl, fixture):
+    # The legacy scaffold drops the IOKit reporter. Keep the real projected
+    # card query when replacing the rest of the controller with that fixture.
+    decl = 'IOReturn getCARD_CAPABILITIES(IO80211SkywalkInterface *, apple80211_capability_data *) override'
+    real = ctrl.read_text()
+    start = real.index('IOReturn YudiWifiAbi::getCARD_CAPABILITIES(')
+    body = real[start:real.index('\n}', start)+2]
+    mock = swap(fixture.read_text(), (decl+'\n        { return kIOReturnUnsupported; }', decl+';'))
+    ctrl.write_text(mock+'\n'+body+'\n')
+
+
 def stage(root):
     """The deployed-kit scaffold of test_rec_wifi_connection, on the native sources."""
     source = (TESTS/'test_rec_wifi_connection.py').read_text()
     source = swap(source, ("runpy.run_path(str(WIFI/'queue/segments/stage.py'))['stage'](root)",
-                           f"runpy.run_path({str(NATIVE)!r})['guest'](root)"))
-    scope = {'__name__': 'scaffold', '__file__': str(TESTS/'test_rec_wifi_connection.py')}
+                           f"runpy.run_path({str(NATIVE)!r})['guest'](root)"),
+                  ("ctrl.write_bytes(fixture.read_bytes())", "mock_controller(ctrl, fixture)"))
+    scope = {'__name__': 'scaffold', '__file__': str(TESTS/'test_rec_wifi_connection.py'),
+             'mock_controller': mock_controller}
     exec(compile(source, 'scaffold', 'exec'), scope)
     return scope['stage'](root)
 

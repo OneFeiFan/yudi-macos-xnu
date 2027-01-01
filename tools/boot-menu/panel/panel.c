@@ -132,15 +132,12 @@ static int run(struct panel *p,const char *path,const char *log)
         int inertia=yt_wait(&mice);
         if (inertia<wait) wait=inertia;
         now=boot_ns();
-        if (s.pending.fd>=0 && now>s.acquired_ns+1000000000ULL) {
-            fprintf(stderr,"YUDI_PANEL_KMS_ERROR stage=flip-timeout serial=%u\n",s.pending.frame.serial);
-            goto out;
-        }
+        if (flip_overdue(&s,now)) goto out;
         monitor->events=snapshot_due ? 0 : POLLIN;
         // While a flip is pending no new cursor or desktop commit can
         // issue. Keep coalescing the producer bits until its completion.
         bell->fd=s.pending.fd<0 ? s.device : -1;
-        vblank->fd=s.pending.fd>=0 ? p->fd : -1;
+        vblank->fd=pending_fd(&s,p);
         int ready=poll(pf,n+ACCESSORY_FDS+PEN_FDS+YT_POLL_COUNT+3,wait);
         if (stopping) break;
         if (ready<0 && errno==EINTR) continue;
@@ -155,7 +152,9 @@ static int run(struct panel *p,const char *path,const char *log)
             want|=(unsigned)bits;
             rescue=boot_ns()+500000000ULL;
         }
-        if (vblank->revents&POLLIN) {
+        if (vblank->revents&POLLIN && s.parked) {
+            if (resume_frame(&s,p)<0) goto out;
+        } else if (vblank->revents&POLLIN) {
             // The first modeset also restores a stationary cursor whose
             // image and position did not change during sleep.
             if (!p->fb[0]) want|=YUDI_PANEL_CURSOR;

@@ -20,6 +20,20 @@
 
 [固定设备树的初始化脚本](https://github.com/OneFeiFan/device_xiaomi_yudi/blob/ea948e195f842f20c39ee0cc8a1327058ae668b7/recovery/root/init.recovery.qcom.rc#L7)加载 Q6、snd_event、GPR、SPF 和 ADSP loader 六个模块，链接 ADSP 固件并等待电池节点。**保留这条初始化路径。** [设备文件清单](https://github.com/OneFeiFan/device_xiaomi_yudi/blob/ea948e195f842f20c39ee0cc8a1327058ae668b7/proprietary-files.txt)与本地 `fox-image-1227/candidate` 的恢复根目录还含相机固件和硬件接口声明。未找到完整的扬声器、麦克风混音路由表或音视频服务启动项。不能据此断定厂商分区缺驱动，也不能认定设备已就绪。
 
+## 采集板载扬声器的通路
+
+接通板载扬声器需要知道原厂播放时用哪个 PCM、打开哪些混音开关、给功放加载什么固件。[采集脚本](../tools/boot-menu/audio-work/speaker-probe.sh)只读取这些信息，不加载模块，不打开声卡，不改混音。
+
+```sh
+adb push tools/boot-menu/audio-work/speaker-probe.sh /data/local/tmp/
+# 安卓：先放着音乐，再以 root 运行
+adb shell su -c 'sh /data/local/tmp/speaker-probe.sh'
+# 橙狐：解锁后再运行一次
+adb shell sh /data/local/tmp/speaker-probe.sh
+```
+
+输出目录含 `report.txt`、混音表和原厂配置副本。安卓那次须显示 `playing=` 大于 0。两次的差异就是独立模式缺少的部分。原厂配置属于小米，留在本机，勿提交。**首次出声前先确认功放保护固件已加载，并从最低音量开始。**
+
 ## AUDIO-1 单向播放传输
 
 [接收器](../tools/boot-native/audio-playback.h)仅在播放端已确认双声道 S16LE、44.1 或 48 kHz 后使用。先发 `FORMAT / PLAYBACK`，再从同一套接字接收 `PCM`。单次调度最多读两包，每包至多 4,096 帧。`recvmsg` 直接写入尚未提交的环形队列。队列为 8,192 帧（32 KiB），空间不足一包就暂停读取，仍监听断开和错误。此上限只覆盖进程内队列，不含套接字积压或声卡延迟。

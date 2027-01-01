@@ -244,7 +244,10 @@ struct file *yudi_gpu_panel_file(u32 seq)
     struct file *f = NULL;
 
     mutex_lock(&panel_files_lock);
-    if (seq && p->seq == seq && p->file)
+    /* All jobs here are of the one desktop context, which finishes them in
+     * order. After 64 more the entry belongs to a later one, whose fence
+     * covers this job as well. An older entry never does. */
+    if (seq && p->file && (s32)(p->seq - seq) >= 0)
         f = get_file(p->file);
     mutex_unlock(&panel_files_lock);
     return f;

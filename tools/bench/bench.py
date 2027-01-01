@@ -3,7 +3,7 @@
 """The hosted macOS kernel with Apple's own drivers, in a virtual ARM machine.
 
   bench.py setup [tools|macos|linux|root|rec ...]   prepare out/bench, all stages by default
-  bench.py run [wifi|input|share|disk|memory ...]   build this checkout's drivers, boot and check
+  bench.py run [wifi|input|share|disk|memory|sleep|sound ...]   build this checkout's drivers, boot and check
   bench.py where 0xfffffff0...                      name addresses of the last collection
 """
 from hashlib import sha256, pbkdf2_hmac
@@ -24,12 +24,13 @@ WORK = Path(os.environ.get('BENCH_WORK', ROOT/'out/bench')).absolute()
 DVM, LINUX, SHARE, KO = WORK/'dvm', WORK/'linux', WORK/'share', WORK/'ko'
 XNU = ROOT/'source/xnulinux'
 NATIVE = ROOT/'tools/boot-menu/wifi/native'
+AUDIO = ROOT/'tools/boot-native/audio-owner'
 STOCK_SHA = '01332067965f721b7e6984348510b717ff346d253d7639212dcd9f6c6161afaf'  # 26B123
 DVM_URL, DVM_REV = 'https://github.com/Droid-VM/macOS-DroidVM.git', 'abe33e0f0c7e36de2bee5d0b0ccc720104ea1fd5'
 FKI_URL = 'https://codeload.github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/tar.gz/'
 CLT = 'https://swcdn.apple.com/content/downloads/14/48/052-59890-A_I0F5YGAY0Y/p9n40hio7892gou31o1v031ng6fnm9sb3c/CLTools_Executables.pkg'
 NET_REV = 'IONetworkingFamily-188'
-SCENARIOS = ('wifi', 'input', 'share', 'disk', 'memory', 'sleep')
+SCENARIOS = ('wifi', 'input', 'share', 'disk', 'memory', 'sleep', 'sound')
 NEED = {'clang-21': 'clang-21 lld-21 llvm-21 (apt.llvm.org)', 'aarch64-linux-gnu-gcc': 'gcc-aarch64-linux-gnu',
         'qemu-system-aarch64': 'qemu-system-arm', 'mkfs.hfsplus': 'hfsprogs', 'cmake': 'cmake ninja-build', 'autoreconf': 'autoconf automake libtool',
         'unifdef': 'unifdef', 'tcsh': 'tcsh', 'pax': 'pax', '7z': 'p7zip-full', 'bison': 'bison', 'flex': 'flex', 'cpio': 'cpio', 'go': 'golang',
@@ -286,6 +287,26 @@ def listener():
     return kext('BenchTap', HERE/'guest/BenchTap.cpp', spec)
 
 
+def sound_driver():
+    src = XNU/'kexts/XnuShm'
+    return kext('XnuShm', src/'XnuShm.cpp', json.loads((src/'XnuShm.json').read_text()), '-I', str(AUDIO), '-I', str(XNU/'xnu-patches/include'))
+
+
+def sound_check(pcm):
+    """Every frame of both runs, in order, once. The fade is undone by looking at where it has ended."""
+    got = list(struct.iter_unpack('<2h', pcm))
+    s16 = lambda v: (v+32768) % 65536-32768
+    problems, first = [], 0
+    for run, n in ((1, 72000), (2, 24000)):
+        want = [(s16(f*7+run), s16(f >> 4 ^ 0x55aa)) for f in range(first, first+n)]
+        part, got = got[:n], got[n:]
+        bad = sum(a != b for a, b in zip(part[9600:], want[9600:]))
+        if len(part) != n or bad:
+            problems.append(f'run {run}: {len(part)} of {n} frames, {bad} wrong')
+        first += n
+    return problems+([f'{len(got)} frames too many'] if got else [])
+
+
 def wifi_driver(specs):
     """The station driver takes the place of XnuEthernet, as in pair.py."""
     out = ROOT/'out/bench-wifi'
@@ -337,6 +358,9 @@ def host_modules():
         if p.name == 'scan-host.patch':
             for h in ('scan-abi.h', 'scan-slot.h', 'scan-host.h', 'leave-slot.h'):
                 shutil.copy(channel/h, ko)
+    for h in ('audio-abi.h', 'audio-state.h', 'audio-host.h'):
+        shutil.copy(AUDIO/h, ko)
+    sh(f'patch -s --batch --fuzz=0 -p1 -d {ko} -i {AUDIO}/audio-host.patch')
     stub = KO/'stub'
     stub.mkdir()
     shutil.copy(HERE/'linux/stub.c', stub)
@@ -518,19 +542,24 @@ def run(names):
         if name in ('input', 'sleep'):
             kexts = specs+[listener()]
             input_events()
+        if name == 'sound':
+            kexts = specs+[sound_driver()]
+            sh(f'aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -static -o {SHARE}/yudi-sound {ROOT}/tools/boot-menu/sound/yudi-sound.c -lm')
+            (SHARE/'sound.pcm').unlink(missing_ok=True)
         link(kexts, *extra)
         rec_programs(name)
         guest(name)
         if name == 'wifi':
             nap = bool(os.environ.get('BENCH_NAP'))  # one join, sleep, and a second join
-            pages, refusals = (2, 0) if nap else (9, 2)
+            pages, refusals = (3, 0) if nap else (9, 2)
             text = boot(name)
-            ok = verdict(name, text, ['BENCH: en2 up 0', 'BENCH: DHCP request sent 342 answer 5', r'BENCH: \+\d+ s state 4', 'BENCH: DONE'],
+            ok = verdict(name, text, ['BENCH: en2 up 0', 'BENCH: card 0 says ccmp 1 wpa2 1 sae 1, wpa1 0 wep 0 tkip 1', 'BENCH: DHCP request sent 342 answer 5', r'BENCH: \+\d+ s state 4', 'BENCH: DONE'],
                          ('FAIL no address',))
             got, wrong = len(re.findall('BENCH: web .*from the internet', text)), len(re.findall('BENCH: FAIL no address', text))
             # Refused: the wrong password, and the first try after the access point threw us out.
             lost = [x for x in re.findall(r'BENCH: \+(\d+) s state (\d)', text) if x[1] != '4']
-            if ok and (got != pages or wrong != refusals or lost):
+            # Right after a sleep macOS may still be joining again: that page is extra.
+            if ok and (not pages <= got <= pages+nap or wrong != refusals or lost):
                 ok = False
                 print(f'wifi: FAIL {got} of {pages} pages, {wrong} of {refusals} refusals, link lost at {lost[:1]}')
             good &= ok
@@ -546,8 +575,18 @@ def run(names):
                                               'ok   the module unloads', 'ok   the file is there for Android'])
         elif name == 'memory':
             good &= verdict(name, boot(name), ['BENCH: ok .* intact', r'written free .* held in [1-9]\d* MiB', 'BENCH: DONE', 'guest halted, run ended'])
+        elif name == 'sound':
+            ok = verdict(name, boot(name), ['ok   sound memory 0, 65536 bytes', 'ok   it starts empty', 'ok   one reader only', r'played=96000 lost=0 starts=2',
+                                            'BENCH: closed 0', 'BENCH: DONE', 'guest halted, run ended', 'ok   the module unloads'])
+            pcm = SHARE/'sound.pcm'
+            for p in sound_check(pcm.read_bytes()) if pcm.exists() else ['no sound came out']:
+                ok = False
+                print('   '+p)
+            good &= ok
         elif name == 'sleep':
-            good &= verdict(name, boot(name, BENCH_CPUS=os.environ.get('BENCH_CPUS', '1'), BENCH_DUMP=os.environ.get('BENCH_DUMP', '')), [
+            amp = os.environ.get('BENCH_AMP', '')
+            good &= verdict(name, boot(name, BENCH_CPUS='8' if amp else os.environ.get('BENCH_CPUS', '1'), BENCH_AMP=amp, BENCH_DUMP=os.environ.get('BENCH_DUMP', '')), [
+                *(['YUDI_AMP E=0-3 P=4-7'] if amp else []),
                 'asleep 1: 0 beats', 'asleep 2: 0 beats', 'BENCH: back 2', 'ok   time stood still', 'ok   disk after waking', 'BENCH: DONE', 'guest halted, run ended'])
         elif name == 'disk':
             piece = lambda at: sha256(b''.join(struct.pack('<Q', (at+i)*0x9e3779b97f4a7c15 & 2**64-1) for i in range(0, 1 << 20, 8))).hexdigest()

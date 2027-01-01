@@ -204,7 +204,7 @@ func main() {
 		case "bonds":
 			err = bonds(os.Args[2:])
 		case "power":
-			err = gauge("/sys", "/dev", 5*time.Second)
+			err = gauge("/sys", "/dev", "/tmp/yudi-recovery-live/stop", 5*time.Second)
 		}
 	}
 	if err != nil {

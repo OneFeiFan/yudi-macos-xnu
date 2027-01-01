@@ -86,6 +86,19 @@ def bind_kernel(kit,slot,probe,meta,kernel,base_boot,selector):
     return probe
 
 
+# Scripts that the current start-main.sh calls. The base kit's own are older.
+SCRIPTS={'rec/yudi-bt.sh':HERE.parent/'bluetooth/yudi-bt.sh'}
+
+
+def carry(kit,pins):
+    for name,source in SCRIPTS.items():
+        need(name in pins and (kit/name).is_file(),'missing in base '+name)
+        shutil.copyfile(source,kit/name)
+        pins[name]=digest(kit/name)
+    need('"$action"' in (kit/'start-main.sh').read_text() and
+         '|keep)' in (kit/'rec/yudi-bt.sh').read_text(),'Bluetooth script does not fit its launcher')
+
+
 def launch(kit):
     path=kit/'start-main.sh'
     s=change(path.read_text(),"""require 'display bridge' test -x "$here/bin/display-bridge" """.rstrip(),
@@ -185,6 +198,7 @@ def build(base,inputs,out,kernel,base_boot,selector):
         (kit/'boot-probe.sh').write_text(change(probe,'yudi-shared-copy-only=1',
                                                'yudi-shared-copy-only=1 yudi-panel-direct=1'))
         receipt.update(kernel=kc['kernel_sha256'],scanout='panel-direct-v3',panel_abi='59504434')
+        carry(kit,pins)
         write(kit/'NATIVE-INPUT.json',receipt)
         launch(kit)
         need('name=power' in (kit/'start-main.sh').read_text() and
@@ -201,7 +215,7 @@ def build(base,inputs,out,kernel,base_boot,selector):
         start=kit/'start.sh'
         start.write_text(change((base/'start.sh').read_text(),digest(base/'sha256.installed'),digest(manifest)))
         start.chmod(0o700)
-        for f in ('boot-probe.sh','start.sh','start-main.sh','rec/yudi-recovery.sh','rec/yudi-frames.sh'):
+        for f in ('boot-probe.sh','start.sh','start-main.sh','rec/yudi-recovery.sh','rec/yudi-frames.sh','rec/yudi-bt.sh'):
             sp.run(['sh','-n',f],cwd=kit,check=True)
         sp.run(['sh','start.sh','--check'],cwd=kit,check=True)
         h=digest(start)

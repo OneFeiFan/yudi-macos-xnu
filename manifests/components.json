@@ -14,7 +14,10 @@
         "tests/test_rec_native_receipt.py"
       ],
       "watch": [
-        "manifests/source-inputs.json"
+        "manifests/source-inputs.json",
+        "tools/accept/*",
+        "tests/test_accept_device.py",
+        "docs/DEVICE-TEST-PLAN.md"
       ],
       "checks": [
         "management"
@@ -120,7 +123,10 @@
         "source/xnulinux/kexts/XnuDisplay/*",
         "tools/boot-menu/panel/*",
         "tests/test_panel_kms.c",
-        "tests/test_panel_leases.py"
+        "tests/test_panel_leases.py",
+        "tests/test_panel_assemble.py",
+        "tests/test_panel_wait.py",
+        "tests/panel_wait.c"
       ]
     },
     "network": {
@@ -391,6 +397,14 @@
       "label": "独立音频实验",
       "required": [
         ".github/workflows/audio-hal.yml"
+      ],
+      "watch": [
+        "tools/boot-menu/audio-work/speaker-probe.sh",
+        "tests/test_rec_speaker_probe.py",
+        "tools/boot-menu/sound/*",
+        "source/xnulinux/kexts/XnuShm/*",
+        "docs/REC-SOUND.md",
+        "tests/test_rec_sound.py"
       ],
       "until": "有实装入口及验收记录后转为现役，放弃时移除独立工作流。"
     },

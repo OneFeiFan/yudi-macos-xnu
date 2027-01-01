@@ -2,7 +2,11 @@
 # Puts macOS to sleep, looks whether it is, and wakes it with a key, twice.
 blank 16777216; : > /input
 
-load_macos input_in=/input cpus="${BENCH_CPUS:-1}"
+if [ -n "${BENCH_AMP:-}" ]; then   # all eight as on the tablet, four small ones first
+    load_macos input_in=/input cpus=8 cpu_first=0 yudi_amp=1
+else
+    load_macos input_in=/input cpus="${BENCH_CPUS:-1}"
+fi
 for n in 1 2; do
     until_seen 300 "BENCH: awake $n"
     i=0; while [ $i -lt 120 ] && [ "$(dmesg | grep -c 'linux64: system sleep')" -lt $n ]; do /bin/busybox usleep 500000; i=$((i+1)); done

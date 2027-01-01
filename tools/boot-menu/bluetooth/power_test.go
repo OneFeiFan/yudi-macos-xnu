@@ -85,13 +85,13 @@ func TestBrightness(t *testing.T) {
 		}{Y: uint16(e[0]), C: uint16(e[1]), V: int32(e[2])})
 	}
 	again := bytes.NewReader(ev.Bytes())
-	watchKeys(&ev, d)
+	watchKeys(&ev, d, func() { t.Error("no power key was pressed") })
 	if n, _ := number(d + "/brightness"); n != 694 {
 		t.Error(n)
 	}
 	// The panel is off.
 	put(t, d, map[string]string{"brightness": "0"})
-	watchKeys(again, d)
+	watchKeys(again, d, nil)
 	if n, _ := number(d + "/brightness"); n != 0 {
 		t.Error("woke the panel", n)
 	}
@@ -134,7 +134,7 @@ func TestGauge(t *testing.T) {
 	put(t, d, map[string]string{"module/xnu/parameters/input_in": d + "/input", "input": "", "class/power_supply/battery/capacity": "57", "class/power_supply/battery/status": "Discharging"})
 	os.Truncate(d+"/input", 0)
 	done := make(chan error)
-	go func() { done <- gauge(d, d, 10*time.Millisecond) }()
+	go func() { done <- gauge(d, d, d+"/stop", 10*time.Millisecond) }()
 	size := func(n int64) {
 		t.Helper()
 		for range 200 {
@@ -155,7 +155,106 @@ func TestGauge(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Error(err)
 	}
-	if err := gauge(d, d, time.Microsecond); err == nil || !strings.Contains(err.Error(), "没有启动") {
+	if err := gauge(d, d, d+"/stop", time.Microsecond); err == nil || !strings.Contains(err.Error(), "没有启动") {
 		t.Error(err)
+	}
+}
+
+func TestReserve(t *testing.T) {
+	var r reserve
+	at := func(percent_, online_, charging_ int32) int {
+		var b battery
+		b[percent], b[online], b[charging] = percent_, online_, charging_
+		return r.add(b)
+	}
+	// One odd reading, then a charger in the last moment.
+	if at(0, 0, 0) != 1 || at(40, 0, 0) != 0 {
+		t.Error("an odd reading")
+	}
+	for i := 1; i < stopAt; i++ {
+		if at(lowest, 0, 0) != i {
+			t.Error(i)
+		}
+	}
+	if at(lowest, 1, 0) != 0 || at(1, 1, 1) != 0 || at(lowest+1, 0, 0) != 0 {
+		t.Error("a charger")
+	}
+	// The request is made once.
+	stops := 0
+	for range 50 {
+		if at(1, 0, 0) == stopAt {
+			stops++
+		}
+	}
+	if stops != 1 {
+		t.Error(stops)
+	}
+}
+
+func TestEmpty(t *testing.T) {
+	d := t.TempDir()
+	put(t, d, map[string]string{"module/xnu/parameters/input_in": d + "/input", "class/power_supply/battery/capacity": "2",
+		"class/power_supply/battery/status": "Discharging", "class/power_supply/usb/online": "0"})
+	os.WriteFile(d+"/input", nil, 0o600)
+	done := make(chan error)
+	// Without the session's folder there is nobody to ask, yet.
+	go func() { done <- gauge(d, d, d+"/live/stop", 5*time.Millisecond) }()
+	time.Sleep(100 * time.Millisecond)
+	os.Mkdir(d+"/live", 0o700)
+	for range 200 {
+		if _, err := os.Stat(d + "/live/stop"); err == nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := os.Stat(d + "/live/stop"); err != nil {
+		t.Fatal("macOS was not shut down")
+	}
+	// It was woken first, with the battery's own records left whole.
+	in, _ := os.ReadFile(d + "/input")
+	if len(in)%8 != 0 || !bytes.HasPrefix(in[88:], tap()) {
+		t.Errorf("%x", in)
+	}
+	os.RemoveAll(d + "/module")
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+}
+
+func TestPowerKey(t *testing.T) {
+	var ev bytes.Buffer
+	for _, e := range [][2]int{{keyPower, 1}, {keyPower, 2}, {keyPower, 0}, {keyUp, 1}} {
+		binary.Write(&ev, binary.LittleEndian, struct {
+			T    [2]int64
+			Y, C uint16
+			V    int32
+		}{Y: evKey, C: uint16(e[0]), V: int32(e[1])})
+	}
+	n := 0
+	watchKeys(&ev, "", func() { n++ })
+	if n != 1 {
+		t.Error(n)
+	}
+	// What XNU looks for while it sleeps, and nothing left pressed.
+	if b := tap(); len(b) != 32 || !bytes.Equal(b[:8], []byte{1, 0, 42, 0, 1, 0, 0, 0}) || !bytes.Equal(b[16:24], []byte{1, 0, 42, 0, 0, 0, 0, 0}) {
+		t.Errorf("%x", b)
+	}
+}
+
+func TestIdentity(t *testing.T) {
+	d := t.TempDir()
+	put(t, d, map[string]string{"event0": ""})
+	a, ok := identity(d + "/event0")
+	b, _ := identity(d + "/event0")
+	if !ok || a != b {
+		t.Error("the same node")
+	}
+	put(t, d, map[string]string{"new": ""})
+	os.Rename(d+"/new", d+"/event0")
+	if c, _ := identity(d + "/event0"); c == a {
+		t.Error("a new node of the same name")
+	}
+	if _, ok := identity(d + "/gone"); ok {
+		t.Error("no node")
 	}
 }

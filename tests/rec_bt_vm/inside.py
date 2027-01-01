@@ -135,12 +135,24 @@ class Chip(threading.Thread):
             self.send(self.waiting)
             self.waiting = b''
 
+    def cycle(self):
+        """What btpower.ko does on the tablet: back to the boot ROM."""
+        self.cut = True
+        until(lambda: not self.cut, 5, 'the controller kept its power')
+
     def run(self):
         buf = b''
+        self.cut = False
         self.last, self.asleep, self.called, self.waiting, self.lost = time.monotonic(), False, 0, b'', 0
         while True:
             r, _, _ = select.select([self.master]+([self.link] if self.link else []), [], [], 0.005 if self.waiting else 0.1)
             now = time.monotonic()
+            if self.cut:
+                if self.link:
+                    self.link.close()
+                self.link, buf, self.waiting, self.asleep = None, b'', b'', False
+                self.files, self.current, self.expect, self.cut = [], b'', 115200, False
+                continue
             self.nap(now)
             if self.link in r:
                 b = self.link.recv(4096)
@@ -210,7 +222,12 @@ class Peripheral(threading.Thread):
             (16, 0x2803, b'\x04'+u(17)+u(0x2a4c)), (17, 0x2a4c, b'\0'),
             (18, 0x2803, b'\x12'+u(19)+u(0x2a4d)), (19, 0x2a4d, b'\0'), (20, 0x2902, b'\0\0'), (21, 0x2908, b'\x02\x01')]
         self.start()
+        self.reset()
+
+    def reset(self):
+        """Also what is left of a link whose other end lost its power."""
         self.cmd(0x0c03)
+        self.handle, self.encrypted, self.subscribed = None, False, False
         self.cmd(0x0c01, b'\xff'*8)
         self.cmd(0x2001, b'\xff'*8)
         self.cmd(0x0c6d, b'\x01\x00')
@@ -501,6 +518,66 @@ class Bluetooth(unittest.TestCase):
         self.assertEqual((chip.lost, chip.bad), (0, []), 'said to a controller that slept')
         self.sh('stop', ok=True)
         self.assertRegex((T/'radio.log').read_text(), r'YUDI_BT_LINK wakes=[1-9]\d* calls=[1-9]\d* silent=0 broken=0 first=\n')
+
+    def test_7_keyboard_comes_back(self):
+        """It goes to sleep or out of reach, and returns without a command here."""
+        keys = self.peripheral('Some Keyboard', 0x5080, KEY_MAP, 1, bytes(range(100, 116)))
+        android((keys, 0x1122334455667788, 0xbeef))
+        self.up(Chip())
+        until(lambda: keys.subscribed, 60, 'keyboard did not connect')
+        for pause in (2, 20):
+            keys.s.sendall(bytes([1])+struct.pack('<HBHB', 0x0406, 3, keys.handle, 0x13))  # it hangs up
+            until(lambda: keys.handle is None, 10, 'the link stayed')
+            time.sleep(pause)
+            self.assertIsNone(keys.handle)
+            keys.advertise()
+            until(lambda: keys.subscribed, 30, f'did not return after {pause} s')
+            self.assertEqual(keys.wrong, 0)
+
+            def node():
+                for e in glob.glob('/sys/class/input/event*'):
+                    if Path(e, 'device/name').read_text().strip() == 'Some Keyboard':
+                        return '/dev/input/'+os.path.basename(e)
+            with open(until(node, 20, 'keyboard node'), 'rb', buffering=0) as f:
+                os.set_blocking(f.fileno(), False)
+                keys.notify(b'\x00\x00\x04\x00\x00\x00\x00\x00')
+                keys.notify(bytes(8))
+                seen = []
+
+                def pressed():
+                    seen.extend((c, v) for _, _, t, c, v in struct.iter_unpack('qqHHi', f.read(24*64) or b'') if t == 1)
+                    return len(seen) >= 2
+                until(pressed, 10, 'keys after the return')
+                self.assertEqual(seen, [(30, 1), (30, 0)])
+
+    def test_8_a_dead_part_is_replaced(self):
+        keys = self.peripheral('Some Keyboard', 0x5080, KEY_MAP, 1, bytes(range(100, 116)))
+        android((keys, 0x1122334455667788, 0xbeef))
+        log = open('/tmp/keep.log', 'w+')
+        chip = Chip()
+        keeper = sp.Popen(['/system/bin/sh', Y/'yudi-bt.sh', 'keep'], stdout=log, stderr=log,
+                          env=dict(self.env(chip), YUDI_BT_CHECK='1'), start_new_session=True)
+        said = lambda: Path('/tmp/keep.log').read_text()
+        try:
+            for n, name in enumerate(('bluetoothd', 'radio')):
+                until(lambda: keys.subscribed and said().count('已启动') > n, 60, 'keyboard did not connect')
+                os.kill(int((T/(name+'.pid')).read_text()), 9)
+                until(lambda: 'YUDI_BT_LOST '+name in said(), 20, 'the loss of '+name+' went unnoticed')
+                until(lambda: not (T/'radio.pid').exists(), 20, 'the radio was not taken down')
+                chip.cycle()
+                keys.reset()
+                until(lambda: f'YUDI_BT_RESTARTED left={2-n}' in said(), 60, 'not restarted after the loss of '+name)
+            until(lambda: keys.subscribed, 60, 'keyboard did not return')
+            # Stopped on purpose: it stays down and nobody is left behind.
+            self.sh('stop', ok=True)
+            self.assertEqual(keeper.wait(20), 0, said())
+            self.assertFalse(any(Path(f'/proc/{p.read_text().strip()}').exists() for p in T.glob('*.pid')))
+        except AssertionError as e:
+            raise AssertionError(f'{e}\n== keep, {keeper.poll()}\n{said()}')
+        finally:
+            if keeper.poll() is None:
+                keeper.kill()
+            log.close()
 
     def test_5_stop_and_restart_keep_bonds(self):
         pen = self.peripheral('Focus Pen', 0x4d80, PEN_MAP, 5, bytes(range(16)))

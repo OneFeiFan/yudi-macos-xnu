@@ -130,11 +130,57 @@ func step(now, top int, up bool) int {
 
 const (
 	keyDown, keyUp = 224, 225 // KEY_BRIGHTNESSDOWN, KEY_BRIGHTNESSUP
+	keyPower       = 116
 	evKey          = 1
 )
 
-// watchKeys follows one input node that has a brightness key, until it is gone.
-func watchKeys(f io.Reader, light string) {
+// tap is a press of Shift in the input stream. It wakes macOS from sleep and
+// does nothing in any program.
+func tap() []byte {
+	var out bytes.Buffer
+	for _, e := range [4][3]int32{{evKey, 42, 1}, {}, {evKey, 42, 0}, {}} {
+		binary.Write(&out, binary.LittleEndian, struct {
+			Type, Code uint16
+			Value      int32
+		}{uint16(e[0]), uint16(e[1]), e[2]})
+	}
+	return out.Bytes()
+}
+
+// At this charge macOS is shut down in good order. It may be asleep while Linux
+// runs on, and nobody else would save its disk before the gauge is at zero.
+const lowest = 3
+
+// reserve counts readings in a row. One odd value must not end a session, and a
+// charger that comes in time calls it off.
+type reserve int
+
+const (
+	wakeAt = 3
+	stopAt = 6
+)
+
+func (r *reserve) add(b battery) int {
+	if b[percent] > lowest || b[online] != 0 || b[charging] != 0 {
+		*r = 0
+	} else if *r <= stopAt {
+		*r++
+	}
+	return int(*r)
+}
+
+// ask leaves the same request as the volume keys do, for yudi-recovery.sh.
+func ask(stop string) error {
+	f, err := os.OpenFile(stop, os.O_WRONLY|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+// watchKeys follows one input node that has a brightness or the power key, until
+// it is gone. light is empty without a backlight to set.
+func watchKeys(f io.Reader, light string, wake func()) {
 	b := make([]byte, 24*16)
 	for {
 		n, err := f.Read(b)
@@ -142,8 +188,14 @@ func watchKeys(f io.Reader, light string) {
 			return
 		}
 		for e := b[:n]; len(e) >= 24; e = e[24:] {
-			code := binary.LittleEndian.Uint16(e[18:])
-			if binary.LittleEndian.Uint16(e[16:]) != evKey || binary.LittleEndian.Uint32(e[20:]) == 0 || code != keyUp && code != keyDown {
+			code, value := binary.LittleEndian.Uint16(e[18:]), binary.LittleEndian.Uint32(e[20:])
+			if binary.LittleEndian.Uint16(e[16:]) != evKey || value == 0 {
+				continue
+			}
+			if code == keyPower && value == 1 {
+				wake()
+			}
+			if light == "" || code != keyUp && code != keyDown {
 				continue
 			}
 			now, ok1 := number(filepath.Join(light, "brightness"))
@@ -156,15 +208,34 @@ func watchKeys(f io.Reader, light string) {
 	}
 }
 
-func hasKey(f *os.File, key int) bool {
+func hasKey(f *os.File, keys ...int) bool {
 	var bits [96]byte
 	_, _, e := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), 0x80004520|uintptr(len(bits))<<16|evKey, uintptr(unsafe.Pointer(&bits[0]))) // EVIOCGBIT
-	return e == 0 && bits[key/8]&(1<<(key%8)) != 0
+	for _, key := range keys {
+		if e == 0 && bits[key/8]&(1<<(key%8)) != 0 {
+			return true
+		}
+	}
+	return false
 }
 
-// gauge tells macOS about the battery and serves the brightness keys until the
-// module that runs macOS is gone.
-func gauge(sys, dev string, each time.Duration) error {
+// node tells an input node from a later one of the same name.
+type node struct {
+	inode          uint64
+	seconds, nanos int64
+}
+
+func identity(path string) (n node, ok bool) {
+	var st syscall.Stat_t
+	if syscall.Stat(path, &st) != nil {
+		return n, false
+	}
+	return node{uint64(st.Ino), int64(st.Ctim.Sec), int64(st.Ctim.Nsec)}, true
+}
+
+// gauge tells macOS about the battery and serves the brightness and power keys
+// until the module that runs macOS is gone. stop asks for a shutdown.
+func gauge(sys, dev, stop string, each time.Duration) error {
 	param := filepath.Join(sys, "module/xnu/parameters/input_in")
 	var path string
 	for range 600 {
@@ -183,9 +254,17 @@ func gauge(sys, dev string, each time.Duration) error {
 	}
 	defer out.Close()
 	lights, _ := filepath.Glob(filepath.Join(sys, "class/backlight/*"))
-	open := map[string]bool{}
+	light := ""
+	if len(lights) == 1 {
+		light = lights[0]
+	}
+	wake := func() { out.Write(tap()) }
+	// Every node is opened once, not every five seconds: opening one can power
+	// up its device.
+	known := map[string]node{}
 	closed := make(chan string)
 	var last battery
+	var low reserve
 	for tick := 0; ; tick++ {
 		if _, err := os.Stat(param); err != nil {
 			return nil
@@ -203,28 +282,41 @@ func gauge(sys, dev string, each time.Duration) error {
 			}
 			last = b
 		}
-		if len(lights) == 1 {
-			nodes, _ := filepath.Glob(filepath.Join(dev, "input/event*"))
-			for _, n := range nodes {
-				if open[n] {
-					continue
+		if err == nil {
+			switch low.add(b) {
+			case wakeAt: // the shutdown needs macOS awake
+				fmt.Printf("YUDI_POWER_LOW percent=%d\n", b[percent])
+				wake()
+			case stopAt:
+				if err := ask(stop); err != nil {
+					fmt.Println("YUDI_POWER_STOP_FAILED", err)
+					low = 0 // try again
+				} else {
+					fmt.Printf("YUDI_POWER_STOP percent=%d\n", b[percent])
 				}
-				f, err := os.Open(n)
-				if err != nil {
-					continue
-				}
-				if !hasKey(f, keyUp) {
-					f.Close()
-					continue
-				}
-				open[n] = true
-				go func() { watchKeys(f, lights[0]); f.Close(); closed <- n }()
 			}
+		}
+		nodes, _ := filepath.Glob(filepath.Join(dev, "input/event*"))
+		for _, n := range nodes {
+			id, ok := identity(n)
+			if !ok || known[n] == id {
+				continue
+			}
+			f, err := os.Open(n)
+			if err != nil {
+				continue
+			}
+			known[n] = id
+			if !hasKey(f, keyUp, keyPower) {
+				f.Close()
+				continue
+			}
+			go func() { watchKeys(f, light, wake); f.Close(); closed <- n }()
 		}
 		for wait := time.After(each); wait != nil; {
 			select {
 			case n := <-closed:
-				delete(open, n)
+				delete(known, n)
 			case <-wait:
 				wait = nil
 			}

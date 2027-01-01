@@ -129,6 +129,29 @@ run() {
     stop
     return 1
 }
+# For the desktop: start alone leaves nobody to notice when one of them dies.
+# Three repairs in a session, since each one takes the power off the chip. Ends
+# after stop, or once the module that runs macOS is gone.
+keep() {
+    trap 'stop; exit 0' TERM INT HUP
+    left=3 seen=0
+    # In a shell of its own: a failed start exits, and must not take this along.
+    (start) || [ -d "$tmp" ] || return 1
+    while [ "$left" -gt 0 ]; do
+        sleep "${YUDI_BT_CHECK:-3}"
+        if [ -d /sys/module/xnu ]; then seen=1; elif [ "$seen" = 1 ]; then return 0; fi
+        [ ! -e "$tmp/stopped" ] && [ -d "$tmp" ] || return 0
+        if alive bluetoothd && alive radio && alive dbus; then continue; fi
+        for name in radio dbus bluetoothd; do alive "$name" || echo "YUDI_BT_LOST $name"; done
+        left=$((left-1))
+        for name in radio bluetoothd; do tail -n 20 "$tmp/$name.log" 2>/dev/null; done
+        stop
+        sleep "${YUDI_BT_CHECK:-3}"
+        if (start); then echo "YUDI_BT_RESTARTED left=$left"; else echo "YUDI_BT_RESTART_FAILED left=$left"; fi
+    done
+    echo "蓝牙：不再自动重启" >&2
+    return 1
+}
 status() {
     if ! alive bluetoothd; then echo "蓝牙：未运行"; return 1; fi
     grep '^YUDI_BT_READY' "$tmp/radio.log"
@@ -193,8 +216,9 @@ pair() {
 }
 guard
 case "${1:-}" in
-    start|stop|status|run) "$1" ;;
+    start|status|run|keep) "$1" ;;
+    stop) [ ! -d "$tmp" ] || : > "$tmp/stopped"; stop ;;
     reconnect-pen) reconnect_pen ;;
     pair) shift; pair "$@" ;;
-    *) echo "用法：sh yudi-bt.sh start | stop | status | run | reconnect-pen | pair [地址]" >&2; exit 2 ;;
+    *) echo "用法：sh yudi-bt.sh start | stop | status | run | keep | reconnect-pen | pair [地址]" >&2; exit 2 ;;
 esac

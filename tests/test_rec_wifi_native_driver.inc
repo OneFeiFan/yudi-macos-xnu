@@ -11,6 +11,20 @@ static void native(IOService &provider)
     auto *s=static_cast<YudiStationProbe *>(c->child);
     assert(s && registeredBSD && !host.active);
 
+    // 26B123 exposes bytes 4..26 as the station capability bitmap. Check
+    // TKIP group + CCMP unicast on WPA2, without enabling WEP or WPA1.
+    unsigned char reply[30];
+    memset(reply, 0xa5, sizeof reply);
+    assert(!c->getCARD_CAPABILITIES(reinterpret_cast<IO80211SkywalkInterface *>(s),
+                                    reinterpret_cast<apple80211_capability_data *>(reply+1)));
+    assert(reply[0]==0xa5 && reply[29]==0xa5 && yw_u32(reply+1)==1);
+    unsigned char expectedCaps[24]{};
+    expectedCaps[0]=0x0e; // TKIP, AES, CCMP
+    expectedCaps[1]=0x40; // WPA2 only
+    expectedCaps[5]=0x40; // scan completion
+    expectedCaps[9]=0x08; // SAE
+    assert(!memcmp(reply+5,expectedCaps,sizeof expectedCaps));
+
     struct Reply { unsigned char head; apple80211_beacon_msg b; unsigned char tail; };
     auto queryBss=[&](unsigned last) {
         Reply r;

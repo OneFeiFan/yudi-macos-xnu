@@ -217,7 +217,7 @@
  }
  
  IOReturn YudiStationProbe::setWCL_SCAN_REQ(apple80211ScanRequest *request)
-@@ -410,6 +462,32 @@
+@@ -410,9 +462,46 @@
      return perform(Action::scan, request);
  }
 
@@ -249,8 +249,23 @@
 +
  IOReturn YudiStationProbe::setWCL_ASSOCIATE(apple80211AssocCandidates *request)
  {
-     return perform(Action::join, request);
-@@ -422,11 +500,17 @@
+-    return perform(Action::join, request);
++    const IOReturn rc = perform(Action::join, request);
++    // One line for every request WCL hands over, also for the exits that
++    // log nothing. Modes and result only: no name, no address, no key and
++    // not its length. No line means that the request never got here.
++    if (const auto *p = reinterpret_cast<const unsigned char *>(request)) {
++        const unsigned len = yw_u32(p + YW_KEY_LEN);
++        IOLog("YudiWifi: join request rc=%#x lower=%u upper=%u key=%s cipher=%u candidates=%u\n",
++              (unsigned)rc, yw_u32(p + 16), yw_u32(p + 20),
++              !len ? "none" : len > YW_SEC_MAX ? "long" : "present",
++              yw_u32(p + YW_KEY_CIPHER), yw_u32(p + 0x214));
++    }
++    return rc;
+ }
+
+ IOReturn YudiStationProbe::setWCL_SCAN_ABORT(void *)
+@@ -422,11 +511,17 @@
  
  IOReturn YudiStationProbe::begin(bool join, void *request)
  {
@@ -269,7 +284,7 @@
      if (state == YW_BUSY) return kIOReturnBusy;
      if (state != YW_READY || !yw_radio_valid(&radio) || !(radio.flags & YW_RADIO_ON))
          return kIOReturnNotReady;
-@@ -436,18 +520,17 @@
+@@ -436,18 +531,17 @@
      if (departure.abi && (path==Path::retiring || departure.status==YW_PENDING ||
                            departure.status==YW_BUSY)) return kIOReturnBusy;
      if (join) {
@@ -299,7 +314,7 @@
  #endif
  }
  
-@@ -459,21 +542,23 @@
+@@ -459,21 +553,23 @@
          if (rc) return rc;
      }
  #endif
@@ -327,7 +342,7 @@
      IOReturn armed = timer->setTimeoutMS(40);
      session->accepted = armed == kIOReturnSuccess;
      if (!session->accepted) finish(armed); // reclaim, but no unsolicited completion
-@@ -483,10 +568,6 @@
+@@ -483,10 +579,6 @@
  void YudiStationProbe::tick(OSObject *owner, IOTimerEventSource *)
  {
      auto *station = static_cast<YudiStationProbe *>(owner);
@@ -338,7 +353,7 @@
  #ifdef YUDI_WIFI_INTERFACE
      // finish() handles rearming on completion and on external cancellation.
      if (!station->session->accepted && !station->session->ending) {
-@@ -529,12 +610,27 @@
+@@ -529,12 +621,27 @@
              return;
          }
          if (r != YW_READY) return finish(kIOReturnError);
@@ -369,7 +384,7 @@
          if (bytes) {
              session->notifying = true;
              postMessage(YW_RESULT, session->message.data, bytes, true);
-@@ -604,11 +700,6 @@
+@@ -604,14 +711,11 @@
      }
      session->notifying = true;
      if (!joining) {
@@ -381,7 +396,12 @@
          session->result = status;
          postMessage(YW_DONE_EVENT, &session->result, sizeof(session->result), true);
      } else {
-@@ -732,9 +823,9 @@
++        IOLog("YudiWifi: join result rc=%#x bss=%u\n",
++              (unsigned)status, (unsigned)(session->bssMHz != 0));
+         // REC confirms the link, lease and route. It has no first-beacon notification.
+         yw_join_events events;
+         yw_join_result(&events, &session->target, status);
+@@ -732,9 +836,9 @@
          return kIOReturnNotReady;
      if (!__builtin_memcmp(next, session->endpoint, 6)) return kIOReturnSuccess;
      // Unrelated discovery scans do not own the data path. Do not rotate
@@ -615,3 +635,27 @@
 -                station_handlers=(10 if skywalk else 5), station_unimplemented=(191 if skywalk else 196),
 +                station_handlers=(13 if skywalk else 5), station_unimplemented=(188 if skywalk else 196),
                  objects={Path(o).name: digest(Path(o)) for o in json.loads(objects.read_text())})
+--- a/controller-probe.cpp
++++ b/controller-probe.cpp
+@@ -248,10 +248,17 @@
+     static_assert(YW_DONE_EVENT == 237, "audit asynchronous scan completion");
+     Reply caps{};
+     caps.version = 1;
+-    // The existing station posts YW_DONE_EVENT after delivering scan results.
+-    // No host credentials, hidden network, security or peer capabilities implied.
+-    constexpr unsigned scanDone = 46;
+-    caps.bits[scanDone / 8] = 1u << (scanDone % 8);
++    // 26B123 checks the RSN group cipher separately before issuing a join.
++    // A WPA2 AP with CCMP unicast may require TKIP multicast. The yudi
++    // nl80211 driver and REC supplicant support both. This bitmap describes
++    // the radio, not a request to change the negotiated pairwise cipher.
++    // REC still requires RSN for secured joins. No WEP, WPA1 or WPA1+2.
++    constexpr unsigned claimed[] = {1 /* TKIP */, 2 /* AES */, 3 /* AES-CCM */,
++                                    14 /* WPA2 */, 46 /* scan done */, 75 /* SAE */};
++    for (unsigned bit : claimed)
++        caps.bits[bit / 8] |= static_cast<unsigned char>(1u << (bit % 8));
++    IOLog("YudiWifi: card cipher=%#x auth=%#x sae=%u\n",
++          (unsigned)caps.bits[0], (unsigned)caps.bits[1], (unsigned)(caps.bits[9] >> 3 & 1));
+     __builtin_memcpy(out, &caps, sizeof caps);
+     return kIOReturnSuccess;
+ }

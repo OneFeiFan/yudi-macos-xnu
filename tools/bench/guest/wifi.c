@@ -95,6 +95,10 @@ static void wifi(void) {
     // SCAN_RESULT over ioctl is an empty shell in 27.2; the family keeps what it found for the join
     for (int i = 0; i < 2; i++) { memset(big, 0, sizeof big); u32 *q = (u32 *)big; q[0] = 1; q[1] = 3; memset(big + 8, 255, 6); q[13] = 1; q[14] = 1; big[0x3c] = 110;
         put("BENCH: scan %d\n", wset(10, 0, big, sizeof big)); msleep(5000); }
+    // airportd looks here first and refuses what the card does not claim (-3903).
+    u8 cap[23]; memset(cap, 0, sizeof cap); long ce = wget(12, 0, cap, sizeof cap);
+#define CAP(n) ((long)(cap[(n) / 8] >> ((n) % 8) & 1))
+    put("BENCH: card %d says ccmp %d wpa2 %d sae %d, wpa1 %d wep %d tkip %d\n", ce, CAP(3), CAP(14), CAP(75), CAP(13), CAP(0), CAP(1));
     memcpy(bssid, "\2\0\0\0\1\0", 6);
     join_once("first join");
     for (int i = 0; i < WATCH; i++) { msleep(4500); long w = got == 5 ? dhcp(3) : dhcp(1); int r = answer(500); int st = 0; wget(13, &st, 0, 0); put("BENCH: +%d s state %d flags %x renew %d/%d\n", (now_ms() - t) / 1000, (long)st, (long)if_flags("en2"), w, (long)r); }
@@ -104,6 +108,8 @@ static void wifi(void) {
     for (int i = 0; i < 6; i++) { msleep(1000); show_state("after the nap"); }
     if (bpf >= 0) { drain(); long w = dhcp(3); put("BENCH: nap renew sent %d answer %d\n", w, answer(3000)); }
     web(); scan_once(); join_once("join again after the nap");
+    // The tablet refused a WPA2 network after a sleep (-3903).
+    net = "BenchWpa"; net_last = 2; secured = 1; join_once("WPA2 after the nap"); secured = 0; net = "BenchOpen"; net_last = 0;
 #endif
     if (REJOIN) {
         u32 d[2] = {1, 8};

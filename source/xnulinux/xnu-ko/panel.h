@@ -20,13 +20,14 @@ static struct {
 	u64 age;
 	struct xnufb_ctx *owner;
 	bool started;
-	u32 last;
+	u32 last, discarded, mismatches;
 	struct xnufb_panel_lease leases[YUDI_SCANOUT_SLOTS];
 } fb_panel;
 
 #ifdef __KERNEL__
 #include <linux/poll.h>
 #include <linux/file.h>
+#include <linux/delay.h>
 MODULE_INFO(yudi_panel_abi, __stringify(YUDI_PANEL_ABI));
 static DECLARE_WAIT_QUEUE_HEAD(panel_wait);
 static atomic_t panel_events = ATOMIC_INIT(0);
@@ -113,7 +114,7 @@ static int xnufb_panel_hash(const struct xnufb_panel_lease *lease, u32 *result)
  * owned extents, including on a lean host with shared vmemmap backing.
  * import_owned_groups() additionally checks duplicate PFNs and pfn_valid.
  * The active buffer may not alias even one group of the pending buffer. */
-static int xnufb_panel_check(struct xnufb_panel_lease *lease)
+static int xnufb_panel_check(struct xnufb_panel_lease *lease, u32 *observed)
 {
 
 	u32 busy = 0, invalidate = 0, selected = YUDI_PANEL_BANKS;
@@ -176,10 +177,68 @@ static int xnufb_panel_check(struct xnufb_panel_lease *lease)
 	/* Never sample the output of an in-flight producer at acquire. */
 	if (lease->frame.producer)
 		return 0;
-	u32 hash;
-	if (xnufb_panel_hash(lease, &hash))
+	if (xnufb_panel_hash(lease, observed))
 		return -ERANGE;
-	return hash == lease->frame.fingerprint ? 0 : -EBADMSG;
+	return *observed == lease->frame.fingerprint ? 0 : -EBADMSG;
+}
+
+/* NEXT has not exported the candidate, nor handed it to either mixer.
+ * Keep the front and both bank registrations intact. Only an already
+ * registered, unfenced surface can be discarded, once between good frames.
+ * Never accept a changed fingerprint as a substitute for the guest's. */
+static int xnufb_panel_mismatch(struct xnufb_panel_lease *lease,
+				struct yudi_scanout_slot *slot, unsigned int held, u32 first)
+{
+	struct yudi_panel_frame *f = &lease->frame;
+	struct yudi_panel_control *panel = yudi_panel(fb_control);
+	u32 again, serial = f->serial;
+	bool can_drop = false;
+
+	for (unsigned int i = 0; i < YUDI_SCANOUT_SLOTS; ++i)
+		if (held == 1 && fb_panel.last && fb_panel.leases[i].frame.serial == fb_panel.last)
+			can_drop = !fb_panel.discarded && f->hit && !f->producer;
+
+
+	++fb_panel.mismatches;
+#ifdef __KERNEL__
+	/* Sleep only on the error path. The slot remains READING and pinned. */
+	usleep_range(100, 200);
+#else
+	(void)first;
+#endif
+	if (smp_load_acquire(&panel->sleep_after))
+		can_drop = false;
+	if (xnufb_panel_hash(lease, &again))
+		return -ERANGE;
+	if (READ_ONCE(slot->serial) != serial ||
+	    smp_load_acquire(&slot->state) != YUDI_SLOT_READING ||
+	    READ_ONCE(slot->fingerprint) != f->fingerprint ||
+	    READ_ONCE(panel->producer[f->index]) != f->producer ||
+	    READ_ONCE(panel->frames[f->index].seed) != f->seed ||
+	    READ_ONCE(panel->frames[f->index].surface_id) != f->surface_id ||
+	    memcmp(slot->groups, lease->groups, sizeof(lease->groups)))
+		return -EBADMSG;
+#ifdef __KERNEL__
+	pr_warn("YUDI_PANEL_HASH serial=%u sid=%u seed=%u expected=%08x first=%08x again=%08x n=%u action=%s\n",
+		serial, f->surface_id, f->seed, f->fingerprint, first, again,
+		fb_panel.mismatches, again == f->fingerprint ? "matched" : can_drop ? "discard" : "fail");
+#endif
+	if (again == f->fingerprint)
+		return 0;
+	if (!can_drop)
+		return -EBADMSG;
+
+	fb_panel.discarded = serial;
+	f->serial = 0;
+	smp_store_release(&slot->state, YUDI_SLOT_FREE);
+	smp_store_release(&panel->retirement, serial);
+#ifdef __KERNEL__
+	/* Reap just the rejected pin. Recheck already queued successors too. */
+	gpu_poke(READ_ONCE(panel_cpu));
+	atomic_or(YUDI_PANEL_DESKTOP, &panel_events);
+	wake_up_interruptible(&panel_wait);
+#endif
+	return -EAGAIN;
 }
 
 static int xnufb_panel_next(void __user *arg)
@@ -189,7 +248,7 @@ static int xnufb_panel_next(void __user *arg)
 	struct yudi_scanout_slot *slot;
 	struct yudi_panel_meta *meta;
 	unsigned int index = YUDI_SCANOUT_SLOTS;
-	u32 serial = 0;
+	u32 serial = 0, observed = 0;
 	int ret;
 #ifdef __KERNEL__
 	struct file *acquire = NULL;
@@ -214,7 +273,8 @@ static int xnufb_panel_next(void __user *arg)
 		if (smp_load_acquire(&slot->state) != YUDI_SLOT_READY)
 			continue;
 		seq = READ_ONCE(slot->serial);
-		if (!yudi_scanout_after(seq, fb_panel.last) || fb_panel.leases[i].frame.serial)
+		if (!yudi_scanout_after(seq, fb_panel.discarded ?: fb_panel.last) ||
+		    fb_panel.leases[i].frame.serial)
 			return -ESTALE;
 		if (!serial)
 			stop = n + YUDI_SCANOUT_SLOTS;
@@ -228,8 +288,12 @@ static int xnufb_panel_next(void __user *arg)
 		 * a new frame after a very short sleep can retire the old one
 		 * normally. Otherwise tell the owner to detach this exact front.
 		 * Repeat until the matching RETIRE, never free from this path. */
-		if (held && fb_panel.last &&
-		    smp_load_acquire(&yudi_panel(fb_control)->sleep_after) == fb_panel.last) {
+		u32 sleep_after = smp_load_acquire(&yudi_panel(fb_control)->sleep_after);
+
+		/* A sleep racing the discard names the rejected serial; the
+		 * previous front is still the only frame to detach. */
+		if (held && fb_panel.last && sleep_after &&
+		    (sleep_after == fb_panel.last || sleep_after == fb_panel.discarded)) {
 			for (unsigned int i = 0; i < YUDI_SCANOUT_SLOTS; ++i)
 				if (fb_panel.leases[i].frame.serial == fb_panel.last)
 					return -ENODATA;
@@ -249,7 +313,12 @@ static int xnufb_panel_next(void __user *arg)
 	memcpy(lease->groups, slot->groups, sizeof(lease->groups));
 	ret = -ESTALE;
 	if (READ_ONCE(slot->serial) == serial && lease->frame.surface_id)
-		ret = xnufb_panel_check(lease);
+		ret = xnufb_panel_check(lease, &observed);
+	if (ret == -EBADMSG) {
+		ret = xnufb_panel_mismatch(lease, slot, held, observed);
+		if (ret == -EAGAIN)
+			return ret; /* already FREE, not READY */
+	}
 #ifdef __KERNEL__
 	if (!ret && lease->frame.producer) {
 		acquire = yudi_gpu_panel_file(lease->frame.producer);
@@ -298,6 +367,7 @@ static int xnufb_panel_next(void __user *arg)
 	}
 	fb_panel.banks[lease->frame.bank].age = ++fb_panel.age;
 	fb_panel.last = serial;
+	fb_panel.discarded = 0;
 	return ret; /* fd 0 is valid */
 }
 
@@ -344,6 +414,8 @@ static int xnufb_panel_retire(void __user *arg)
 	lease->frame.serial = 0;
 	if (READ_ONCE(yudi_panel(fb_control)->sleep_after) == frame.serial)
 		cmpxchg(&yudi_panel(fb_control)->sleep_after, frame.serial, 0);
+	else if (fb_panel.discarded && fb_panel.last == frame.serial)
+		cmpxchg(&yudi_panel(fb_control)->sleep_after, fb_panel.discarded, 0);
 	smp_store_release(&slot->state, YUDI_SLOT_FREE);
 #ifdef __KERNEL__
 	smp_store_release(&yudi_panel(fb_control)->retirement, frame.serial);

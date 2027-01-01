@@ -20,7 +20,8 @@ sudo -E python3 tools/bench/bench.py run       # 运行全部场景
 | `share` | 用苹果 NFS 客户端挂载共享文件夹并读写，检查 700 MB 内存、正常关机和模块卸载 |
 | `disk` | 4096 与 512 字节扇区的读写、盘尾、越界、落盘，并在宿主端核对内容 |
 | `memory` | 1 GiB 内存中写入 1.6 GiB 并读回，检查内存压缩能否工作。`BENCH_WANT` 可改变写入量 |
-| `sleep` | 两次系统睡眠，每次 20 秒以上。检查程序停住、系统时钟停走、电量上报不唤醒、按键唤醒、唤醒后磁盘内容正确。`BENCH_CPUS=6` 改变核心数 |
+| `sleep` | 两次系统睡眠，每次 20 秒以上。检查程序停住、系统时钟停走、电量上报不唤醒、按键唤醒、唤醒后磁盘内容正确。`BENCH_CPUS=6` 改变核心数，`BENCH_AMP=1` 按平板的八核大小核分组运行 |
+| `sound` | 代替 CoreAudio 插件写入两段已知波形，宿主逐帧核对。检查单一读取者和模块卸载 |
 
 本地 QEMU 6.2 的 `max` 处理器默认启用 KPTI。如果日志先出现 `kernel page table isolation is on; the foreign window is not supported`，随后出现 `no L1 table for the top window`，说明 FKI 在 XNU 启动前已停止。本轮只给断网虚拟机的 Linux `-append` 临时追加 `kpti=off` 后完成 `memory` 验证。电脑系统、平板和默认命令行均保持原配置。
 
@@ -28,7 +29,7 @@ sudo -E python3 tools/bench/bench.py run       # 运行全部场景
 
 - 真实：托管 XNU、苹果的 IO80211、Skywalk、IOHIDFamily、NFS、存储框架，本仓库的驱动、`xnu.ko`、无线服务和网络程序，以及平板同源的 5.10.272。
 - 模拟：处理器、无线网卡（`mac80211_hwsim`）、热点（`hostapd`）、磁盘和输入来源。
-- 没有：macOS 系统盘和桌面、Adreno 显卡、蓝牙芯片、触摸屏、键盘保护套、声音和摄像头。这些只能在平板上验证。
+- 没有：macOS 系统盘和桌面、CoreAudio、Adreno 显卡、蓝牙芯片、触摸屏、键盘保护套、扬声器和摄像头。这些只能在平板上验证。
 - Linux 内核经过裁剪，用 GCC 编译，没有 LTO、CFI 和 MODVERSIONS。
 
 第一个用户进程由 [guest](guest/) 中的小程序担任，它代替 `configd` 命名网卡，代替 `airportd` 和 `IPConfiguration` 连接热点和获取地址。虚拟机按执行的指令计时，电脑较慢不会触发两边的时限，重复运行结果一致。

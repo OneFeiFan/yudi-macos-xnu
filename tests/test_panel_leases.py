@@ -45,10 +45,16 @@ static unsigned refresh, exports;
 #define START (END - 3 * YUDI_SURFACE_BYTES)
 static struct { struct {u64 pa; void *va;} region; } img = {{BASE, &metadata}};
 static int guest_ram;
-static u32 pixels[3][YUDI_SURFACE_BYTES / 4];
+static u32 pixels[3][YUDI_SURFACE_BYTES / 4], stale;
 static void *yudi_ram_va(int *ram, u64 pa, u64 len) {
     if (ram != &guest_ram || pa < START || pa >= END || len > END - pa)
         return NULL;
+    if (stale && len == sizeof(u32)) {
+        static u32 transient;
+        transient=stale;
+        stale=0;
+        return &transient;
+    }
     unsigned long off = pa - START;
     unsigned i = off / YUDI_SURFACE_BYTES;
     unsigned j = YUDI_SURFACE_GROUPS - 1 - (off % YUDI_SURFACE_BYTES) / YUDI_SURFACE_PAGE;
@@ -177,8 +183,40 @@ int main(void) {
     assert(RETIRE(d)==0 && NEXT(a)==-EAGAIN);
     ready(2,6);
     assert(NEXT(d)==0 && d.hit);
+    // f40101a: an unfenced cached candidate changed after publication.
+    // Never export or queue it, or take the real front off scanout.
     ready(0,7);
+    prior=exports;
+    pixels[0][0]++;
+    assert(NEXT(b)==-EAGAIN && exports==prior && fb_panel.last==6);
+    assert(S[0].state==YUDI_SLOT_FREE && !fb_panel.leases[0].frame.serial);
+    assert(S[2].state==YUDI_SLOT_READING && yudi_panel(fb_control)->retirement==7);
+    assert(!memcmp(&d,&fb_panel.leases[2].frame,sizeof d));
+    assert(NEXT(b)==-EAGAIN);
+    ready(0,7);
+    assert(NEXT(b)==-ESTALE); // do not recycle the rejected serial
+    S[0].state=YUDI_SLOT_FREE;
+    ready(0,8);
+    pixels[0][0]++;
+    assert(NEXT(b)==-EBADMSG && S[0].state==YUDI_SLOT_READY && exports==prior);
+    pixels[0][0]--;
+    assert(NEXT(b)==0 && b.hit && b.bank==a.bank && b.serial==8 && !fb_panel.discarded);
+    assert(RETIRE(d)==0 && RETIRE(d)==-ESTALE);
+    // A power transition can name the discarded slot after NEXT.
+    ready(2,9);
+    pixels[2][0]++;
+    assert(NEXT(d)==-EAGAIN && S[2].state==YUDI_SLOT_FREE);
+    yudi_panel(fb_control)->sleep_after=9;
+    assert(NEXT(d)==-ENODATA && S[0].state==YUDI_SLOT_READING);
+    assert(RETIRE(b)==0 && !yudi_panel(fb_control)->sleep_after);
+    ready(2,10);
+    assert(NEXT(d)==0 && d.hit && !fb_panel.discarded);
+    ready(0,11);
+    // A transient observation may recover only to the original fingerprint.
+    unsigned n=fb_panel.mismatches;
+    stale=0x11223344;
     assert(NEXT(b)==0 && b.hit && b.bank==a.bank);
+    assert(!stale && fb_panel.mismatches==n+1 && b.fingerprint==S[0].fingerprint);
     stop_run=1;
     assert(NEXT(a)==-ESHUTDOWN && RETIRE(d)==0);
     xnufb_panel_close(&owner);

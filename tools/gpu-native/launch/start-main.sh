@@ -111,7 +111,9 @@ fi
 # nothing they do can fail the desktop. Bluetooth stays up between sessions.
 if [ "$recovery" = 1 ]; then
     for accessory in keyboard bt; do
-        setsid sh "$here/rec/yudi-$accessory.sh" start > "$base.$accessory.log" 2>&1 < /dev/null 9>&- &
+        # Bluetooth stays, to bring the radio back if a part of it dies.
+        if [ "$accessory" = bt ]; then action=keep; else action=start; fi
+        setsid sh "$here/rec/yudi-$accessory.sh" "$action" > "$base.$accessory.log" 2>&1 < /dev/null 9>&- &
         record "event=accessory name=$accessory pid=$!"
     done
     # The battery for macOS and the brightness keys. Ends with the module.
