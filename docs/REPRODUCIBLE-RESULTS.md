@@ -4,7 +4,11 @@
 
 ## 26B123 开发基线 · 2027 年 1 月 1 日
 
-**当前实机。** 16 GiB yudi 采用[精简宿主](../tools/boot-menu/memory/exclusive/README.md#精简宿主更大的池)，`boot_a ca17d858` 与 `kit-a04be911459f16a0` 配套。FKI 预留和交付均为 13,184 MiB，保留 48 MiB 转储区。橙狐退出后，宿主可用内存净增约 247 MiB，ADB 重连，26B123 显示锁屏，Finder、Dock 和 WindowServer 已运行。无线驱动和固件就绪，未复测联网。上版 12,608 MiB 配套和回退说明见[当前架构](CURRENT.md#26b123-开发基线)。
+**当前实机。** 16 GiB yudi 从橙狐 `55739d3c` 启动 `boot_a 95e949c6` 与[直显包](../tools/boot-menu/panel/README.md) `kit-1579ce06ba0c66a7`，KC `8942416e` 进入桌面。FKI 与 `hw.memsize` 确认[分段池](../tools/boot-menu/memory/exclusive/README.md#固定-linux-的份额)共 13,696 MiB。橙狐退出阶段宿主可用内存净增 298.2 MiB，ADB 可用。实测接电时菜单栏显示 100%，用户确认实体亮度键能调光。系统睡眠后用 Shift 唤醒，解锁后终端可用。[睡眠延迟与时间线](REC-BATTERY.md#平板实测与待办)已留档。回退使用 `boot_a ca17d858` 与 `kit-c7324aa32b3ab677`。
+
+**无线网络。** 同一版本下，[WPA2 个人版](REC-WIFI-NATIVE.md#wpa2-个人版关联失败)在 `en2` 关联时返回 `-3903`。宿主临时连接同一网络后，访客 `en0` 访问 Apple 联网检测页返回 HTTP 200。
+
+**此前的直显装配底包。** 16 GiB yudi 采用[精简宿主](../tools/boot-menu/memory/exclusive/README.md#精简宿主更大的池)，`boot_a ca17d858` 与 `kit-a04be911459f16a0` 配套。FKI 预留和交付均为 13,184 MiB，保留 48 MiB 转储区。橙狐退出后，宿主可用内存净增约 247 MiB，ADB 重连，26B123 显示锁屏，Finder、Dock 和 WindowServer 已运行。无线驱动和固件就绪，未复测联网。早期 12,608 MiB 配套记录见[当前架构](CURRENT.md#26b123-开发基线)。
 
 ## 26B123 开发基线 · 2026 年 12 月 31 日
 

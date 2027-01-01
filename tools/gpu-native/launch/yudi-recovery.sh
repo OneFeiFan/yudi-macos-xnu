@@ -282,6 +282,13 @@ solo_services() {
         esac
     done
 }
+# The recovery unpacks its files into memory. Its drivers are loaded by now, and
+# come back with the next start of the tablet: 54 MiB.
+solo_trim() {
+    awk '$2=="/" && $3~/^(rootfs|ramfs|tmpfs)$/ {found=1} END {exit !found}' /proc/mounts || return 0
+    [ -d "$1" ] && [ ! -L "$1" ] || return 0
+    rm -f "$1"/*.ko && echo YUDI_SOLO_TRIMMED
+}
 available() { awk '$1=="MemAvailable:"{print $2}' /proc/meminfo; }
 # The MTP FunctionFS endpoint belongs to recovery. Its disappearance
 # unbinds the whole composite gadget, including the independent adbd.
@@ -335,6 +342,7 @@ solo_retire() {
         if [ ! -d "/proc/$fox" ] && [ "$(getprop init.svc.recovery)" != running ]; then
             retired=1
             solo_services stop
+            solo_trim /lib/modules
             sleep 1
             echo "YUDI_SOLO_READY before_kb=$before after_kb=$(available)"
             if [ "$restore_adb" = 1 ]; then

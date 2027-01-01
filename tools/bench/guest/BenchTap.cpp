@@ -3,6 +3,8 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOService.h>
 #include <IOKit/hidevent/IOHIDEventService.h>
+#include <IOKit/pwr_mgt/IOPM.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <mach/kmod.h>
 extern "C" uint32_t evType(OSObject *) __asm("__ZN10IOHIDEvent7getTypeEv");
 extern "C" int64_t evInt(OSObject *, uint32_t, uint32_t) __asm("__ZN10IOHIDEvent15getIntegerValueEjj");
@@ -43,6 +45,58 @@ public:
     }
 };
 OSDefineMetaClassAndStructors(BenchTap, IOService)
+
+// The battery as powerd would read it, each time the power system is told.
+class BenchPower : public IOService {
+    OSDeclareDefaultStructors(BenchPower)
+    static int get(IOService *p, const char *key)
+    {
+        OSObject *o = p->getProperty(key);
+        if (o == kOSBooleanTrue) return 1;
+        if (o == kOSBooleanFalse) return 0;
+        auto *n = OSDynamicCast(OSNumber, o);
+        return n ? (int)n->unsigned32BitValue() : -99999;
+    }
+    void show(const char *when)
+    {
+        IOService *p = getProvider();
+        IOLog("BENCHTAP battery %s installed=%d %d/%d external=%d charging=%d full=%d minutes=%d mV=%d mA=%d cycles=%d critical=%d\n", when, get(p, "BatteryInstalled"),
+              get(p, "CurrentCapacity"), get(p, "MaxCapacity"), get(p, "ExternalConnected"), get(p, "IsCharging"), get(p, "FullyCharged"), get(p, "TimeRemaining"),
+              get(p, "Voltage"), get(p, "Amperage"), get(p, "CycleCount"), get(p, "AtCriticalLevel"));
+    }
+public:
+    bool start(IOService *p) override
+    {
+        if (!IOService::start(p)) return false;
+        show("found");
+        return true;
+    }
+    IOReturn message(UInt32 type, IOService *p, void *arg) override
+    {
+        if (type == kIOPMMessageBatteryStatusHasChanged) show("changed");
+        return IOService::message(type, p, arg);
+    }
+};
+OSDefineMetaClassAndStructors(BenchPower, IOService)
+
+// What loginwindow and the Apple menu do: the system has started, and sleep now.
+class BenchSleep : public IOService {
+    OSDeclareDefaultStructors(BenchSleep)
+public:
+    bool start(IOService *p) override { if (!IOService::start(p)) return false; registerService(); return true; }
+    IOReturn setProperties(OSObject *) override
+    {
+        IOPMrootDomain *root = getPMRootDomain();
+        if (OSDictionary *d = OSDictionary::withCapacity(1)) {
+            d->setObject("System Boot Complete", kOSBooleanTrue);
+            root->setProperties(d);
+            d->release();
+        }
+        IOSleep(500);
+        return root->sleepSystem();
+    }
+};
+OSDefineMetaClassAndStructors(BenchSleep, IOService)
 extern "C" {
 kern_return_t native_kext_start(kmod_info_t *, void *) { return KERN_SUCCESS; }
 kern_return_t native_kext_stop(kmod_info_t *, void *) { return KERN_SUCCESS; }

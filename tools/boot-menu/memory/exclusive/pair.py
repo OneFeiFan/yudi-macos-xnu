@@ -74,6 +74,17 @@ if [ "$check_host$check_memory" = 00 ] && [ "$free_kb" -lt $(((host_guard + 128)
 fi''')
     return new
 
+def recovery_with_reclaim(text):
+    marker='if [ "$action" = check ]; then echo YUDI_RECOVERY_CHECKED; exit 0; fi'
+    # Only the authenticated, locked run path can reclaim clean caches.
+    reclaim=r'''
+if printf '%s\n' "$report" | grep -q '^FKI_FOX1 .* reclaim=1$'; then
+    test "$action" = run && test ! -e /sys/module/xnu || error memory-state
+    sync && echo 3 > /proc/sys/vm/drop_caches || error memory-reclaim
+fi'''
+    return PROBE["change"](text,marker,marker+reclaim)
+
+
 def replace_probe(kit,new_module,boot,notes,size,original,lean=False):
     file=kit/'boot-probe.sh'
     text=file.read_text()
@@ -117,14 +128,7 @@ def replace_probe(kit,new_module,boot,notes,size,original,lean=False):
     file.write_text(text)
     sp.run(['sh','-n',file],check=True)
     owner=kit/'rec/yudi-recovery.sh'
-    marker='if [ "$action" = check ]; then echo YUDI_RECOVERY_CHECKED; exit 0; fi'
-    # Only the authenticated, locked run path can reclaim clean caches.
-    reclaim=r'''
-if printf '%s\n' "$report" | grep -q '^FKI_FOX1 .* reclaim=1$'; then
-    test "$action" = run && test ! -e /sys/module/xnu || error memory-state
-    sync && echo 3 > /proc/sys/vm/drop_caches || error memory-reclaim
-fi'''
-    owner.write_text(PROBE['change'](owner.read_text(),marker,marker+reclaim))
+    owner.write_text(recovery_with_reclaim(owner.read_text()))
     sp.run(['sh','-n',owner],check=True)
 
 

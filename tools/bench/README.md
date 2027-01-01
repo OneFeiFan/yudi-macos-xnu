@@ -20,6 +20,7 @@ sudo -E python3 tools/bench/bench.py run       # 运行全部场景
 | `share` | 用苹果 NFS 客户端挂载共享文件夹并读写，检查 700 MB 内存、正常关机和模块卸载 |
 | `disk` | 4096 与 512 字节扇区的读写、盘尾、越界、落盘，并在宿主端核对内容 |
 | `memory` | 1 GiB 内存中写入 1.6 GiB 并读回，检查内存压缩能否工作。`BENCH_WANT` 可改变写入量 |
+| `sleep` | 两次系统睡眠，每次 20 秒以上。检查程序停住、系统时钟停走、电量上报不唤醒、按键唤醒、唤醒后磁盘内容正确。`BENCH_CPUS=6` 改变核心数 |
 
 本地 QEMU 6.2 的 `max` 处理器默认启用 KPTI。如果日志先出现 `kernel page table isolation is on; the foreign window is not supported`，随后出现 `no L1 table for the top window`，说明 FKI 在 XNU 启动前已停止。本轮只给断网虚拟机的 Linux `-append` 临时追加 `kpti=off` 后完成 `memory` 验证。电脑系统、平板和默认命令行均保持原配置。
 
@@ -43,5 +44,7 @@ sudo -E python3 tools/bench/bench.py run       # 运行全部场景
 另将接收包的 `prepare(nullptr, 0, 0)` 改回传入 `rxComplete`，`wifi` 在 `IOSkywalkPacketQueue::bufferCompletion` 发生 panic，与平板上 `ed4b68f1` 的故障相同。
 
 同日从零搭建一次，在提交 `5ba6ae4` 的内核与驱动加上本轮改动后，四个场景以及关闭“私有 Wi-Fi 地址”的 `wifi` 均通过。
+
+`BENCH_NAP=1` 让 `wifi` 在连接后睡眠，唤醒后重新连接并打开网页。
 
 `BENCH_PRIVATE=0` 使用关闭“私有 Wi-Fi 地址”的方式连接，`BENCH_WATCH=40` 将在线时间延长到约 3 分钟。

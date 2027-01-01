@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT
+# Puts macOS to sleep, looks whether it is, and wakes it with a key, twice.
+blank 16777216; : > /input
+
+load_macos input_in=/input cpus="${BENCH_CPUS:-1}"
+for n in 1 2; do
+    until_seen 300 "BENCH: awake $n"
+    i=0; while [ $i -lt 120 ] && [ "$(dmesg | grep -c 'linux64: system sleep')" -lt $n ]; do /bin/busybox usleep 500000; i=$((i+1)); done
+    [ -z "${BENCH_DUMP:-}" ] || { echo 1 > /sys/module/xnu/parameters/dump_threads; sleep 3; }
+    a=$(dmesg | grep -c 'BENCH: beat'); sleep 20; b=$(dmesg | grep -c 'BENCH: beat')
+    echo "BENCH-HOST asleep $n: $((b-a)) beats in 20 s"
+    # A battery report and the pen in the air do not wake it, a key does.
+    printf '\121\131\001\000\062\000\000\000' >> /input; sleep 2
+    [ "$(dmesg | grep -c 'linux64: system wake')" = $((n-1)) ] && echo "BENCH: ok   sleeps through a battery report" || echo "BENCH: FAIL woke by itself"
+    printf '\001\000\071\000\001\000\000\000\000\000\000\000\000\000\000\000' >> /input
+done
+until_ended 120

@@ -196,13 +196,15 @@ func bonds(args []string) error {
 }
 
 func main() {
-	err := errors.New("用法：yudi-bt up ... | bonds ...")
+	err := errors.New("用法：yudi-bt up ... | bonds ... | power")
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "up":
 			err = up(os.Args[2:])
 		case "bonds":
 			err = bonds(os.Args[2:])
+		case "power":
+			err = gauge("/sys", "/dev", 5*time.Second)
 		}
 	}
 	if err != nil {

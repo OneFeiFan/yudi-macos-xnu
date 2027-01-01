@@ -5,12 +5,15 @@ import argparse
 from hashlib import sha256
 import json
 import os
+import runpy
 from pathlib import Path
 import shutil
 import subprocess as sp
 import tempfile
 
 HERE = Path(__file__).resolve().parent
+EXCLUSIVE = HERE.parent/'memory/exclusive'
+LAUNCH = HERE.parents[1]/'gpu-native/launch'
 BASE = 'a04be911459f16a0c6e6e25f7bc1ecc58ceb81af4eac76c7cb40ec278bed64a5'
 REMOVE = {'bridge-runtime.sh','bin/display-bridge','share/freedreno_icd.json'}
 
@@ -31,6 +34,42 @@ def write(p, data):
 def change(s,a,b):
     need(s.count(a)==1,'unexpected input around '+a[:40])
     return s.replace(a,b)
+
+
+def bind_kernel(kit,slot,probe,meta,kernel,base_boot,selector):
+    """Pair this exact kernel, recovery, module and new KC, including its bootstrap."""
+    pair=runpy.run_path(str(EXCLUSIVE/'pair.py'))
+    size=pair['CHECK']['verify'](kernel)
+    pair['CHECK']['module'](kit/'modules/xnu.ko')
+    need(size==12608 and (kernel/'exclusive-lean').is_file(), 'expected compact lean pool')
+    need(digest(selector)==meta['recovery_sha256'], 'unexpected chooser image')
+    profile=runpy.run_path(str(EXCLUSIVE/'choice.py'))
+    meta.update(profile['bind_release'](selector,kernel,kit))
+    boot=pair['assemble']((kernel/'out/dist/Image').read_bytes(),base_boot.read_bytes())
+    (slot/'boot.img').write_bytes(boot)
+    with tempfile.TemporaryDirectory(dir=slot.parent) as tmp:
+        notes=pair['notes_for'](kernel/'out/dist/vmlinux',Path(tmp))
+    meta.update(boot=sha256(boot).hexdigest(),exclusive_mib=size,
+                pair_script=digest(EXCLUSIVE/'pair.py'),notes=sha256(notes).hexdigest())
+    fit=pair['pairing'](meta['boot'],digest(kit/'modules/xnu.ko'),notes)
+    mem=pair['PROBE']['MEM']
+    with (kit/'firmware/kc.bin').open('rb') as f:
+        n=mem['boot_bytes'](*mem['kc_span'](f),(kit/'firmware/trustcache.bin').stat().st_size)
+    need(0<n<=256*mem['M'], 'unsupported bootstrap')
+    mib=n//(mem['UNIT']*mem['M'])*mem['UNIT']
+    budget=pair['render_budget'](size,str(mib),True)
+    start=probe.index('# FIT1 is tied')
+    end=probe.index('phase=memory',start)
+    probe=change(probe,probe[start:end],fit)
+    start=probe.index('# Desktop only.')
+    end=probe.index('if [ "$check_memory" = 1 ]; then exit 0; fi',start)
+    probe=change(probe,probe[start:end],budget)
+    need('fki_loan=' not in probe and '@BOOT_' not in probe,'stale budget')
+    # Use the current launchers. Retain the exclusive profile's guarded reclaim.
+    owner=(LAUNCH/'yudi-recovery.sh').read_text()
+    (kit/'rec/yudi-recovery.sh').write_text(pair['recovery_with_reclaim'](owner))
+    (kit/'start-main.sh').write_text((LAUNCH/'start-main.sh').read_text())
+    return probe
 
 
 def launch(kit):
@@ -66,7 +105,7 @@ echo "$display_born" > "$base.native.starttime" """.rstrip())
     path.write_text(change(s,'worker bridge bin/display-bridge','panel_live')+(HERE/'verify.sh').read_text())
 
 
-def build(base,inputs,out):
+def build(base,inputs,out,kernel,base_boot,selector):
     need(not os.path.lexists(out),'output exists')
     need(digest(base/'start.sh')==BASE,'expected current FKI_FOX1 pair')
     need(not any(f.is_symlink() for f in base.rglob('*')),'no symlinks in base')
@@ -82,6 +121,9 @@ def build(base,inputs,out):
     need(kc['vendor_corecrypto_text_measurement'] and kc['nfs'] and kc['fki_loans'] and
          kc['kc_sha256']==sha256(guest).hexdigest() and len(kc['driver_entries'])==7 and
          b'YUDI_PANEL_READY ' in guest,'unverified guest')
+    need(b'linux64: system sleep' in guest and b'XnuInput: battery ' in guest,
+         'KC missing system sleep or battery support')
+    need(b'xnu: FKI staging cleared' in module, 'module missing compact staging')
     need(panel['schema']=='rec-panel-v1' and panel['sha256']==sha256(display).hexdigest(),
          'unverified consumer')
     need(b'YUDI_PANEL_POWER ' in guest and b'YUDI_PANEL_SLEEP ' in display and
@@ -113,6 +155,7 @@ def build(base,inputs,out):
                              ('modules/yudi_gpu.ko','modules/yudi_gpu.ko',0),
                              ('bin/yudi-gpu','service/yudi-gpu',0),
                              ('bin/yudi-gpu-probe','service/yudi-gpu-probe',0),
+                             ('rec/yudi-bt','service/yudi-bt',0),
                              ('rec/yudi-native-display','display/yudi-native-display',0)]:
             old=pins[target]
             new=digest(inputs/src)
@@ -122,11 +165,16 @@ def build(base,inputs,out):
                 probe=change(probe,old[:16],new[:16])
             pins[target]=new
             shutil.copyfile(inputs/src,kit/target)
+        need(b'YUDI_POWER percent=' in (kit/'rec/yudi-bt').read_bytes(),'missing power service')
+        probe=bind_kernel(kit,slot,probe,meta,kernel,base_boot,selector)
         (kit/'boot-probe.sh').write_text(change(probe,'yudi-shared-copy-only=1',
                                                'yudi-shared-copy-only=1 yudi-panel-direct=1'))
         receipt.update(kernel=kc['kernel_sha256'],scanout='panel-direct-v3',panel_abi='59504434')
         write(kit/'NATIVE-INPUT.json',receipt)
         launch(kit)
+        need('name=power' in (kit/'start-main.sh').read_text() and
+             'solo_trim /lib/modules' in (kit/'rec/yudi-recovery.sh').read_text(),
+             'missing power or recovery service')
         for name,h in pins.items():
             need(digest(kit/name)==h,'component changed '+name)
         meta.update(payload=digest(kit/'NATIVE-INPUT.json'),kc_sha256=kc['kc_sha256'],
@@ -154,5 +202,8 @@ if __name__=='__main__':
     cli=argparse.ArgumentParser(description=__doc__)
     for field in ('base','inputs','output'):
         cli.add_argument(field,type=Path)
+    cli.add_argument('--kernel',type=Path,required=True)
+    cli.add_argument('--base-boot',type=Path,required=True)
+    cli.add_argument('--selector',type=Path,required=True)
     args=cli.parse_args()
-    build(args.base,args.inputs,args.output)
+    build(args.base,args.inputs,args.output,args.kernel,args.base_boot,args.selector)

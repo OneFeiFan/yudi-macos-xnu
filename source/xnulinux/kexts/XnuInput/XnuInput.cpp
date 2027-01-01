@@ -13,6 +13,10 @@
 #include <IOKit/hid/IOHIDDevice.h>
 #include <IOKit/hid/IOHIDEventServiceKeys.h>
 #include <IOKit/hidevent/IOHIDEventService.h>
+#include <IOKit/pwr_mgt/IOPM.h>
+#include <IOKit/pwr_mgt/IOPMPowerSource.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
+#include "YudiPower.h"
 #if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
 #include "YudiPenHID.h"
 #include "YudiPenEvent.h"
@@ -290,6 +294,61 @@ public:
 OSDefineMetaClassAndStructors(XnuPen, IOHIDEventService)
 #endif
 
+// The battery, as powerd and the menu bar look for one. It never says that the
+// charge is critical: macOS would sleep for that, and the tablet run empty all the
+// same, since Linux stays awake. macOS warns by the percentage.
+class XnuBattery : public IOPMPowerSource {
+  OSDeclareDefaultStructors(XnuBattery)
+
+  void number(const char *name, int value)
+  {
+    const OSSymbol *key = OSSymbol::withCString(name);
+    OSNumber *n = OSNumber::withNumber(static_cast<unsigned long long>(static_cast<long long>(value)), 32);
+    if (key && n)
+      setPSProperty(key, n);
+    OSSafeReleaseNULL(key);
+    OSSafeReleaseNULL(n);
+  }
+
+public:
+  void update(const YudiPower &p)
+  {
+    const bool online = p.value[YUDI_POWER_ONLINE], charging = online && p.value[YUDI_POWER_CHARGING];
+    setBatteryInstalled(true);
+    setLocation(0);
+    setExternalConnected(online);
+    setExternalChargeCapable(online);
+    setIsCharging(charging);
+    setMaxCapacity(100);
+    setCurrentCapacity(p.value[YUDI_POWER_PERCENT]);
+    // 0xffff: still working it out
+    setTimeRemaining(p.value[YUDI_POWER_MINUTES] ? p.value[YUDI_POWER_MINUTES] : 0xffff);
+    setVoltage(p.value[YUDI_POWER_MILLIVOLT]);
+    setAmperage(p.value[YUDI_POWER_MILLIAMP]);
+    setCycleCount(p.value[YUDI_POWER_CYCLES]);
+    setAtWarnLevel(false);
+    setAtCriticalLevel(false);
+    setPSProperty(gFully ? gFully : (gFully = OSSymbol::withCString("FullyCharged")),
+                  online && !charging && p.value[YUDI_POWER_PERCENT] == 100 ? kOSBooleanTrue : kOSBooleanFalse);
+    number("AppleRawMaxCapacity", p.value[YUDI_POWER_FULL_MAH]);
+    number("DesignCapacity", p.value[YUDI_POWER_DESIGN_MAH]);
+    number("Temperature", p.value[YUDI_POWER_DECIKELVIN]);
+    updateStatus();
+    if (!fTold || online != fOnline) {
+      if (IOPMrootDomain *root = getPMRootDomain())
+        root->receivePowerNotification(kIOPMSetACAdaptorConnected | (online ? kIOPMSetValue : 0));
+      fTold = true;
+      fOnline = online;
+    }
+  }
+
+private:
+  const OSSymbol *gFully = nullptr;
+  bool fTold = false, fOnline = false;
+};
+
+OSDefineMetaClassAndStructors(XnuBattery, IOPMPowerSource)
+
 class XnuInput : public IOService {
   OSDeclareDefaultStructors(XnuInput)
 
@@ -317,6 +376,9 @@ class XnuInput : public IOService {
 
   XnuHIDDevice *makeDevice(Kind kind);
   template <class T> T *makeService();
+  XnuBattery *makeBattery();
+  XnuBattery *fBattery = nullptr;
+  YudiPower fPower{};
   void event(const Event &e);
   void report();
   bool tabletReport(int32_t px, int32_t py, uint8_t buttons, int8_t wheel, int8_t pan);
@@ -345,6 +407,20 @@ XnuHIDDevice *XnuInput::makeDevice(Kind kind)
     return nullptr;
   }
   return device;
+}
+
+XnuBattery *XnuInput::makeBattery()
+{
+  XnuBattery *battery = OSTypeAlloc(XnuBattery);
+  if (battery && battery->init() && battery->attach(this)) {
+    if (battery->start(this)) {
+      battery->registerService();
+      return battery;
+    }
+    battery->detach(this);
+  }
+  OSSafeReleaseNULL(battery);
+  return nullptr;
 }
 
 template <class T> T *XnuInput::makeService()
@@ -434,6 +510,17 @@ void XnuInput::penReport()
 #endif
 void XnuInput::event(const Event &e)
 {
+  if (e.type == YUDI_POWER_TYPE) {
+    YudiPower now;
+    if (!fPower.feed(e.code, e.value, now))
+      return;
+    // Only once there is something to show. Without it macOS is a desktop.
+    if (!fBattery && (fBattery = makeBattery()))
+      IOLog("XnuInput: battery %d %%\n", now.value[YUDI_POWER_PERCENT]);
+    if (fBattery)
+      fBattery->update(now);
+    return;
+  }
 #if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
   if ((fPen || fPenEvents) && fPenState.feed(e.type, e.code, static_cast<uint32_t>(e.value))) penReport();
   if (e.type == YUDI_PEN_TYPE) return;

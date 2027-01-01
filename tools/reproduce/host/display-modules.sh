@@ -70,6 +70,7 @@ if (( native )); then
         fi | patch -s --batch --forward --fuzz=0 -d "$module" -p1
     }
     apply_host_patch "$x/fki-memory/xnu-ko.patch"
+    apply_host_patch "$x/fki-memory/sleep-input.patch"
     if (( ! exclusive )); then
         apply_host_patch "$x/fki-memory/host-service.patch"
         cp "$x/fki-memory"/{loan,host-loan,host-exchange,host-service}.h "$module/"

@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: MIT
 blank 16777216
 chroot /r /bin/sh /bench/linux/rec-world.sh
-load_macos rec_wifi=1 rec_wifi_native=1
+: > /input
+load_macos rec_wifi=1 rec_wifi_native=1 input_in=/input
+(until_seen 1200 "linux64: system sleep"; sleep 20; printf '\001\000\071\000\001\000\000\000\001\000\071\000\000\000\000\000\000\000\000\000\000\000\000\000' >> /input) &
 while [ ! -d /sys/module/xnu ] || [ ! -e /sys/class/net/xnu0 ]; do sleep 0.2; done
 chroot /r /bin/sh /bench/linux/rec-up.sh
 until_seen 60 "BENCH: hello"

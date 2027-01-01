@@ -7,9 +7,11 @@ pool=$(cat /sys/module/fki/parameters/exclusive_mb) || fail 'missing FKI pool'
 case "$pool" in ''|*[!0-9]*|??????*) fail 'invalid FKI pool' ;; esac
 floor=1024
 if [ "$pool" != @POOL@ ]; then
-    [ @LEAN@ = 1 ] && [ "$pool" -gt @POOL@ ] && [ "$pool" -le 14336 ] && [ $((pool % 128)) = 0 ] ||
+    [ @LEAN@ = 1 ] && [ "$pool" -gt @POOL@ ] && [ "$pool" -le 15360 ] && [ $((pool % 128)) = 0 ] ||
         fail 'missing or unpaired OrangeFox reservation'
-    floor=896
+    # Linux keeps a fixed share (exclusive-lean). Loading takes little of it,
+    # and OrangeFox gives back about 250 MiB once macOS is on the panel.
+    floor=512
 fi
 rec_cma_kb=$(awk '$1=="CmaFree:" && $3=="kB"{print $2}' /proc/meminfo)
 case "$rec_cma_kb" in ''|*[!0-9]*|?????????*) fail 'invalid CmaFree' ;; esac

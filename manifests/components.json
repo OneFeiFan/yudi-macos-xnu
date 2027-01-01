@@ -186,6 +186,7 @@
         "tools/boot-menu/bluetooth/*",
         "tools/bench/*",
         "tools/boot-menu/keyboard/*",
+        "docs/REC-BATTERY.md",
         "docs/REC-KEYBOARD-COVER.md",
         "tools/boot-menu/files/*",
         "tools/boot-menu/storage/*",

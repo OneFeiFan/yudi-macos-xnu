@@ -114,6 +114,16 @@ if [ "$recovery" = 1 ]; then
         setsid sh "$here/rec/yudi-$accessory.sh" start > "$base.$accessory.log" 2>&1 < /dev/null 9>&- &
         record "event=accessory name=$accessory pid=$!"
     done
+    # The battery for macOS and the brightness keys. Ends with the module.
+    power=$here/rec/yudi-bt
+    if [ ! -x "$power" ]; then
+        power=/tmp/yudi-power
+        cp "$here/rec/yudi-bt" "$power" && chmod 700 "$power" || power=
+    fi
+    if [ -n "$power" ]; then
+        setsid "$power" power > "$base.power.log" 2>&1 < /dev/null 9>&- &
+        record "event=accessory name=power pid=$!"
+    fi
 fi
 stage=trace
 record event=stage_start

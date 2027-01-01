@@ -35,7 +35,7 @@
 
 ## 回退顺序
 
-回退前确认访客已正常停止、工作盘无写入、模块已退出，保留需要的现场。当前[直显包](../../panel/README.md)回退时保留 `boot_a ca17d858`、`recovery_a 55739d3c` 和工作盘，完整切回 `kit-a04be911459f16a0`，再从内置选择页启动。该配对实测领取 13,184 MiB。
+回退前确认访客已正常停止、工作盘无写入、模块已退出，保留需要的现场。当前[直显包](../../panel/README.md)使用 `boot_a 95e949c6` 和 `kit-1579ce06ba0c66a7`。回退须成对恢复 `boot_a ca17d858` 与 `kit-c7324aa32b3ab677`，保留 `recovery_a 55739d3c` 和工作盘。回退版使用 13,184 MiB 连续池。`kit-a04be911459f16a0` 仅用作离线装配底包。
 
 历史配对 `boot_a 6d102e83` 与 `kit-251d6ab3363b6f83` 曾实测领取 12,608 MiB，现已退役。不要使用转储区缩至 4 MiB 的 `007ddb78`。
 
@@ -113,6 +113,27 @@ cat /sys/module/fki/parameters/exclusive_mb
 | 交接 | `status=presented`，橙狐退出前后 MemAvailable 从 1,169,996 增至 1,423,136 KiB，ADB 重连。26B123 显示锁屏，桌面进程已启动 |
 
 普通 Android 在首轮精简内核实测 `exclusive_mb=0`，CMA 仍为 1,096 MiB。修正版的普通 Android 路径仅做了离线回放。此前已有的 `enable_irq` 与 `rcu_note_context_switch` 告警仍可见。
+
+### 固定 Linux 的份额
+
+内核用 `12608+2048` 构建时，Linux 固定保留约 2,048 MiB，其余交给 macOS，可由多段组成。步骤与精简宿主相同，只改这一个参数。`exclusive-lean` 记录 Linux 的份额。
+
+`xnu.ko` 依次领取各段，总量须与启动器计算的一致，段间的空洞告知访客。KC 暂存在最大一段的末尾，第一段须容纳引导映像和初始页表。加载阶段的空闲下限由 896 降为 512 MiB，扣除空闲 CMA 后至少 256 MiB 的要求不变。
+
+启动后核对各段：
+
+~~~sh
+dmesg | grep FKI_FOX1
+cat /sys/module/fki/parameters/exclusive_mb /sys/module/fki/parameters/exclusive_runs
+~~~
+
+2027-01-01 实机 `boot_a 95e949c6` 与 `kit-1579ce06ba0c66a7` 测得 `runs=2 pool_mib=13696`，`exclusive_runs` 为 `512,13184`，`xnu: FKI owned` 为 `0x358000000`，`span` 为 `0x378000000`。若启动器报告 `insufficient host headroom`，保留完整日志并换回 `12608+` 的内核与运行包。
+
+橙狐退出后，`rec/yudi-recovery.sh` 删除内存根文件系统中已加载的驱动文件，约 54 MiB，输出 `YUDI_SOLO_TRIMMED`。只在根文件系统位于内存时执行，重启后恢复。
+
+本次启动记录 `ram_mb=13632`，另有 64 MiB 引导区。macOS 的 `hw.memsize` 实测 14,361,296,896 字节，含两段共 13,696 MiB。宿主 `MemTotal` 为 2,119,456 KiB。收到 `YUDI_SOLO_TRIMMED` 和 `YUDI_SOLO_ADB_BOUND`，退出阶段 `MemAvailable` 从 708,636 增至 1,013,984 KiB，净增 298.2 MiB，包含整段退出过程的变化。新内核的普通 Android 启动仅做离线回放。
+
+依据和测试范围见内核仓 `docs/building.md`。实机已进入直显桌面并完成睡眠唤醒，未单独追踪 GPU 或显示控制器读取的页面属于哪一段。
 
 ### 离线回放
 

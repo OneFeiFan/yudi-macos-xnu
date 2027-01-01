@@ -98,6 +98,13 @@ static void wifi(void) {
     memcpy(bssid, "\2\0\0\0\1\0", 6);
     join_once("first join");
     for (int i = 0; i < WATCH; i++) { msleep(4500); long w = got == 5 ? dhcp(3) : dhcp(1); int r = answer(500); int st = 0; wget(13, &st, 0, 0); put("BENCH: +%d s state %d flags %x renew %d/%d\n", (now_ms() - t) / 1000, (long)st, (long)if_flags("en2"), w, (long)r); }
+#ifdef NAP
+    // Asleep for 20 s and more with the network joined, woken by a key.
+    put("BENCH: nap asked %d\n", (long)io_set(io_find("BenchSleep", ""), "<dict><key>sleep</key><true/></dict>"));
+    for (int i = 0; i < 6; i++) { msleep(1000); show_state("after the nap"); }
+    if (bpf >= 0) { drain(); long w = dhcp(3); put("BENCH: nap renew sent %d answer %d\n", w, answer(3000)); }
+    web(); scan_once(); join_once("join again after the nap");
+#endif
     if (REJOIN) {
         u32 d[2] = {1, 8};
         net = "BenchTwo"; net_last = 1; join_once("switch to another network while connected"); msleep(3000);

@@ -1,0 +1,186 @@
+Subject: [PATCH] linux64: system sleep
+
+A Mac on its battery sleeps when it is left alone. Here a request for it
+stopped every program and then nothing more happened.
+
+- IOService compares two pointers to a virtual member to find out whether a
+  driver overrides powerChangeDone(). This compiler makes them thunks, alike for
+  all classes, so IOPMrootDomain's own, which puts the system to sleep, was
+  never called.
+- The AMP scheduler turned to a set of CPUs of the other type when the last CPU
+  went away. Hosted, all are of one type.
+- No power controller stops the CPUs and starts them again. They wait in the
+  host, and go on through the entry that started them. The boot CPU looks for a
+  key, a button or a touch meanwhile, and says that it was a user.
+
+--- a/iokit/Kernel/IOPMrootDomain.cpp
++++ b/iokit/Kernel/IOPMrootDomain.cpp
+@@ -3043,6 +3043,8 @@
+ //
+ // This overrides powerChangeDone in IOService.
+ //******************************************************************************
++extern "C" bool linux64_woken_by_user(void);
++
+ void
+ IOPMrootDomain::powerChangeDone( unsigned long previousPowerState )
+ {
+@@ -3393,7 +3395,13 @@
+ 		timeSinceReset = ml_get_time_since_reset();
+ 		kdebugTrace(kPMLogSystemWake, 0, (uintptr_t)(timeSinceReset >> 32), (uintptr_t) timeSinceReset);
+ 
+-		if ((gDarkWakeFlags & kDarkWakeFlagPromotionMask) == kDarkWakeFlagPromotionEarly) {
++		if (linux64_woken_by_user()) {
++			// LINUX64 (xnulinux): what the platform's driver claims on a Mac when a key was pressed
++			wranglerTickled = true;
++			darkWakeToSleepASAP = false;
++			fullWakeReason = kFullWakeReasonLocalUser;
++			requestUserActive(this, "linux64 user wake");
++		} else if ((gDarkWakeFlags & kDarkWakeFlagPromotionMask) == kDarkWakeFlagPromotionEarly) {
+ 			wranglerTickled = true;
+ 			fullWakeReason = kFullWakeReasonLocalUser;
+ 			requestUserActive(this, "Full wake on dark wake promotion boot-arg");
+--- a/iokit/Kernel/IOServicePM.cpp
++++ b/iokit/Kernel/IOServicePM.cpp
+@@ -506,13 +506,10 @@
+ 			(thread_call_func_t) &IOService::pmDriverCallout, this);
+ 		assert(fDriverCallEntry);
+ 
+-		// Check for powerChangeDone override.
+-		if (OSMemberFunctionCast(void (*)(void),
+-		    getResourceService(), &IOService::powerChangeDone) !=
+-		    OSMemberFunctionCast(void (*)(void),
+-		    this, &IOService::powerChangeDone)) {
+-			fPCDFunctionOverride = true;
+-		}
++		// LINUX64 (xnulinux): always call it. A pointer to a virtual member is a thunk with this compiler, the same
++		// for every class, so the comparison here found no override anywhere. IOPMrootDomain has one: it is what
++		// puts the system to sleep. IOService's own does nothing.
++		fPCDFunctionOverride = true;
+ 
+ #if PM_VARS_SUPPORT
+ 		IOPMprot * prot = new IOPMprot;
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -334,6 +334,78 @@
+  *	Routine:	cpu_sleep
+  *	Function:
+  */
++/*
++ * LINUX64 (xnulinux): system sleep while hosted. There is no power controller to take the CPUs down and to bring them
++ * back through the reset vector, so each one waits in the host instead, with no thread of XNU's on it, and then goes
++ * on where a reset would have led: linux64_cpu_entry. The boot CPU comes last. It notes the time at which
++ * mach_absolute_time() stands still, and looks for what wakes a Mac: a key, a button or a touch. It only looks. All
++ * events wait for XnuInput, and the key tells IOPMrootDomain then that somebody is there.
++ */
++extern uint64_t wake_abstime;
++extern void linux64_cpu_entry(cpu_data_t *) __attribute__((noreturn));
++static uint32_t linux64_parked[LINUX64_CPU_SLOTS];	/* 1: waiting, 0: go */
++static uint32_t linux64_user_woke;
++
++/* For IOPMrootDomain, once after each sleep: a key ended it, so this is no maintenance in the dark. */
++bool linux64_woken_by_user(void);
++bool
++linux64_woken_by_user(void)
++{
++	return os_atomic_xchg(&linux64_user_woke, 0, relaxed) != 0;
++}
++
++static bool
++linux64_wake_event(uint64_t *ahead)
++{
++	static struct linux64_input_event ev[32];
++	struct linux64_buf_req req = { .buf = ev, .len = sizeof(ev), .result = 0 };
++	bool wake = false;
++
++	linux64_call2(LINUX64_CALL_INPUT_READ, (unsigned long)&req, *ahead + 1);
++	*ahead += req.result > 0 ? req.result : 0;
++	for (int64_t i = 0; i < req.result / (int64_t)sizeof(ev[0]); i++) {
++		wake |= ev[i].type == 1 && ev[i].value == 1;	/* EV_KEY, pressed */
++	}
++	return wake;
++}
++
++static void __attribute__((noreturn))
++linux64_cpu_park(cpu_data_t *cpu_data_ptr)
++{
++	unsigned int slot = linux64_cpu_slot();
++	static unsigned int never[LINUX64_CPU_SLOTS];	/* no IPI ends these waits */
++
++	os_atomic_store(&linux64_parked[slot], 1, seq_cst);
++	if (cpu_data_ptr == &BootCpuData) {
++		for (int cpu = 0; cpu <= ml_get_max_cpu_number(); cpu++) {
++			cpu_data_t *other = (cpu_data_t *)CpuDataEntries[cpu].cpu_data_vaddr;
++			while (other != NULL && other != cpu_data_ptr &&
++			    os_atomic_load(&other->cpu_sleep_token, acquire) != ARM_CPU_ON_SLEEP_PATH) {
++				linux64_call2(LINUX64_CALL_IDLE, NSEC_PER_MSEC, (unsigned long)&never[slot]);
++			}
++		}
++		wake_abstime = ml_get_timebase();
++		ml_set_reset_time(UINT64_MAX);
++		os_atomic_store(&cpu_data_ptr->cpu_sleep_token, ARM_CPU_ON_SLEEP_PATH, release);
++		kprintf("linux64: system sleep\n");
++		for (uint64_t ahead = 0; !linux64_wake_event(&ahead);) {
++			linux64_call2(LINUX64_CALL_IDLE, 200 * NSEC_PER_MSEC, (unsigned long)&never[slot]);
++		}
++		os_atomic_store(&linux64_user_woke, 1, relaxed);
++		ml_set_reset_time(ml_get_hwclock());
++		kprintf("linux64: system wake\n");
++	} else {
++		os_atomic_store(&cpu_data_ptr->cpu_sleep_token, ARM_CPU_ON_SLEEP_PATH, release);
++		/* Until cpu_start signals. An older signal may still be there, which ends one wait. */
++		while (os_atomic_load(&linux64_parked[slot], acquire)) {
++			linux64_call2(LINUX64_CALL_IDLE, 10 * NSEC_PER_SEC, (unsigned long)&linux64_ipi_pending[slot]);
++			os_atomic_store(&linux64_ipi_pending[slot], 0, seq_cst);
++		}
++	}
++	os_atomic_store(&cpu_data_ptr->cpu_sleep_token, 0UL, release);
++	linux64_cpu_entry(cpu_data_ptr);
++}
++
+ void
+ cpu_sleep(void)
+ {
+@@ -358,6 +430,10 @@
+ 	kptimer_stop_curcpu();
+ #endif /* KPERF */
+ 
++	if (linux64_hook) {
++		linux64_cpu_park(cpu_data_ptr);
++	}
++
+ 	CleanPoC_Dcache();
+ 
+ #if USE_APPLEARMSMP
+@@ -1106,6 +1182,11 @@
+ 
+ 		if (linux64_hook) {
+ 			/* LINUX64 (xnulinux): the host starts the CPU, on a Linux CPU of that MPIDR, at linux64_cpu_entry */
++			unsigned int slot = LINUX64_CPU_SLOT(cpu_data_ptr->cpu_phys_id);
++			if (os_atomic_xchg(&linux64_parked[slot], 0, seq_cst)) {
++				linux64_cpu_signal((unsigned int)cpu);	/* waiting in linux64_cpu_park, on its host thread */
++				return;
++			}
+ 			linux64_call2(LINUX64_CALL_CPU_START, cpu_data_ptr->cpu_phys_id, (unsigned long)cpu_data_ptr);
+ 		} else {
+ 			PE_cpu_start_internal(cpu_data_ptr->cpu_id, (vm_offset_t)NULL, (vm_offset_t)NULL);
+--- a/osfmk/kern/sched_amp.c
++++ b/osfmk/kern/sched_amp.c
+@@ -650,12 +650,14 @@
+ 
+ 	choose_pcores = pcores_recommended(thread);
+ 
+-	if (choose_pcores && (pset->pset_type != PSET_AMP_P)) {
++	/*
++	 * LINUX64 (xnulinux): hosted, all CPUs are of one type, and there is no other set to turn to. It comes up when
++	 * the last of them goes offline for system sleep.
++	 */
++	if (choose_pcores && (pset->pset_type != PSET_AMP_P) && pcore_set != NULL) {
+ 		nset = pcore_set;
+-		assert(nset != NULL);
+-	} else if (!choose_pcores && (pset->pset_type != PSET_AMP_E)) {
++	} else if (!choose_pcores && (pset->pset_type != PSET_AMP_E) && ecore_set != NULL) {
+ 		nset = ecore_set;
+-		assert(nset != NULL);
+ 	}
+ 
+ 	if (nset != pset) {

@@ -2,7 +2,9 @@
 
 ## 实机开发入口
 
-2027-01-01 的 16 GiB 平板使用 26B123、`recovery_a 55739d3c`、`boot_a ca17d858` 和 13,184 MiB 独占池。当前 `kit-c7324aa32b3ab677` 配套 KC `55a5702a`、`xnu.ko 32786c7c`、`yudi_gpu.ko c6b61ca8`、GPU 服务 `2fa322e5` 和显示程序 `2d15b858`。正常关机后可整包回退至直显 v2 `kit-a967076553761ac6`。共享结构、模块、脚本和显示程序不能跨版混用。工作盘与分区保持不变。
+2027-01-01 实机开发版使用 26B123、`recovery_a 55739d3c`、`boot_a 95e949c6` 和 `kit-1579ce06ba0c66a7`。KC 为 `8942416e`，`xnu.ko` 为 `ec475ad3`。分段池 13,696 MiB，桌面、[电量、键盘盖实体亮度键和睡眠唤醒](../../../docs/REC-BATTERY.md)已实测。熄屏至系统睡眠约 30 秒，已记录待查。回退时须将 `boot_a ca17d858` 与 `kit-c7324aa32b3ab677` 成对恢复。橙狐和工作盘未更换。
+
+上一次完整渲染验收使用 `kit-c7324aa32b3ab677`，KC `55a5702a`、`xnu.ko 32786c7c` 和 13,184 MiB 独占池。两版的 `yudi_gpu.ko c6b61ca8`、GPU 服务 `2fa322e5` 和显示程序 `2d15b858` 相同。共享结构、模块、脚本和显示程序不能跨版混用。
 
 1. XnuDisplay 在 `yudi-panel-direct=1` 时借出原始 IOSurface 的页面。固定页面并阻止后续 GPU 写任务覆盖。GPU 写入完成后才能扫描。原有 `yudi-shared-copy-only=1` 保留固定布局约束。直显模式不写入差分暂存帧。
 2. 宿主通过 `/dev/xnufb` 交接 DMA-BUF。显示程序将同一帧交给左右两个平面，由显示控制器将 1280×800 放大到 2880×1800。翻转完成后才释放前一帧。光标另用独立平面。
@@ -25,14 +27,19 @@
 
 ## 离线装配
 
-从主仓执行。用当前源码的 [KC 构建入口](../../gpu-native/build/collection.py) 生成七驱动 KC 和校验回执，放到新目录 `$W/kc/{kc.bin,verify.json}`。配套的 `FKI_OUTPUT` 来自[精简宿主](../memory/exclusive/README.md)，`BASE` 固定指向共享单拷贝装配底包 `kit-a04be911459f16a0` 的根目录，勿传入已组装的直显包，`ANLAND` 是有构建脚本指定提交的本地 Git 仓库。`W` 使用主仓 out 下独立路径。此增量入口复用未改组件，不替换首次装盘流程。
+从主仓执行。用当前源码的 [KC 构建入口](../../gpu-native/build/collection.py) 生成七驱动 KC 和校验回执，放到新目录 `$W/kc/{kc.bin,verify.json}`。配套的 `FKI_OUTPUT` 来自[精简宿主](../memory/exclusive/README.md)，`BASE` 固定指向共享单拷贝装配底包 `kit-a04be911459f16a0` 的根目录，勿传入已组装的直显包，`ANLAND` 是有构建脚本指定提交的本地 Git 仓库。`W` 使用主仓 out 下独立路径。此增量入口复用未改组件，不替换首次装盘流程。使用分段内存内核时，`BASE_BOOT` 指向原厂底图，`SELECTOR` 指向编译该内核时使用的橙狐选择器镜像。先将 `W` 设为绝对路径。
 
 ~~~sh
 JOBS=12 bash tools/reproduce/host/display-modules.sh --exclusive "$FKI_OUTPUT" "$W/modules"
 bash tools/gpu-native/build/service.sh "$W/service"
 python3 -IB tools/boot-menu/panel/build.py "$ANLAND" "$W/display"
-python3 -IB tools/boot-menu/panel/assemble.py "$BASE" "$W" "$W/runtime"
+(cd tools/boot-menu/bluetooth && GOARCH=arm64 GOOS=linux CGO_ENABLED=0 GOPROXY=off GOTOOLCHAIN=local go build -trimpath -buildvcs=false -o "$W/service/yudi-bt" .)
+python3 -IB tools/boot-menu/panel/assemble.py "$BASE" "$W" "$W/runtime" \
+    --kernel "$FKI_OUTPUT" --base-boot "$BASE_BOOT" --selector "$SELECTOR"
+tar --owner=0 --group=0 --numeric-owner -C "$W/runtime" -cf "$W/panel.tar" active.conf releases
 ~~~
+
+`runtime/boot.img` 与 `panel.tar` 成对使用。装配器核对橙狐内存盘和内核指纹，按新 KC 计算启动区，使用当前的电源服务和宿主回收脚本。镜像单独存放，不随桌面包解压。更换前保留上一个完整配对。
 
 以新生成的 `active.conf` 和包内回执识别版本。启动须看到 `YUDI_PANEL_READY`、`YUDI_PANEL_KMS_ACTIVE`、第二帧的 `YUDI_PANEL_CACHE … async=1`、连续翻转与上一帧释放。若缺失，保留该次日志和已验证整包，不自动切换显示路径。
 

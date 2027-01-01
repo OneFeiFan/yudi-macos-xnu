@@ -30,6 +30,7 @@ IOLock *gLock;
 bool gBootRegistered;
 XnuCPU *gWaiting[kMaxCPUs];
 unsigned gWaitingCount;
+SInt32 gRegistered;
 }
 
 class XnuCPU : public IOCPU {
@@ -111,6 +112,10 @@ bool XnuCPU::registerProcessor()
     ipi_handler = ipi;	// the machine layer calls cpu_signal_handler itself (linux64_ipi_take)
     registerService();
     IOLog("XnuCPU: CPU %u (MPIDR %#x) registered%s\n", fLogical, fPhysical, boot ? ", boot CPU" : "");
+    // The platform's driver reports the last one. Until then the scheduler refuses to put the system to sleep.
+    if (static_cast<unsigned>(OSIncrementAtomic(&gRegistered)) + 1 == ml_get_topology_info()->num_cpus) {
+        ml_cpu_init_completed();
+    }
     return true;
 }
 

@@ -29,7 +29,7 @@ DVM_URL, DVM_REV = 'https://github.com/Droid-VM/macOS-DroidVM.git', 'abe33e0f0c7
 FKI_URL = 'https://codeload.github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/tar.gz/'
 CLT = 'https://swcdn.apple.com/content/downloads/14/48/052-59890-A_I0F5YGAY0Y/p9n40hio7892gou31o1v031ng6fnm9sb3c/CLTools_Executables.pkg'
 NET_REV = 'IONetworkingFamily-188'
-SCENARIOS = ('wifi', 'input', 'share', 'disk', 'memory')
+SCENARIOS = ('wifi', 'input', 'share', 'disk', 'memory', 'sleep')
 NEED = {'clang-21': 'clang-21 lld-21 llvm-21 (apt.llvm.org)', 'aarch64-linux-gnu-gcc': 'gcc-aarch64-linux-gnu',
         'qemu-system-aarch64': 'qemu-system-arm', 'mkfs.hfsplus': 'hfsprogs', 'cmake': 'cmake ninja-build', 'autoreconf': 'autoconf automake libtool',
         'unifdef': 'unifdef', 'tcsh': 'tcsh', 'pax': 'pax', '7z': 'p7zip-full', 'bison': 'bison', 'flex': 'flex', 'cpio': 'cpio', 'go': 'golang',
@@ -280,7 +280,9 @@ def listener():
     spec = json.loads((XNU/'kexts/XnuInput/XnuInput.json').read_text())
     spec.pop('vtable')
     spec.update(name='BenchTap', bundle='org.xnulinux.driver.BenchTap', objects='out/x12377/native-kexts/BenchTap/objects.json', personalities={
-        'BenchTap': dict(CFBundleIdentifier='org.xnulinux.driver.BenchTap', IOClass='BenchTap', IOProviderClass='IOHIDEventService', IOMatchCategory='BenchTap')})
+        'BenchTap': dict(CFBundleIdentifier='org.xnulinux.driver.BenchTap', IOClass='BenchTap', IOProviderClass='IOHIDEventService', IOMatchCategory='BenchTap'),
+        'BenchPower': dict(CFBundleIdentifier='org.xnulinux.driver.BenchTap', IOClass='BenchPower', IOProviderClass='IOPMPowerSource', IOMatchCategory='BenchPower'),
+        'BenchSleep': dict(CFBundleIdentifier='org.xnulinux.driver.BenchTap', IOClass='BenchSleep', IOProviderClass='IOResources', IOResourceMatch='IOKit', IOMatchCategory='BenchSleep')})
     return kext('BenchTap', HERE/'guest/BenchTap.cpp', spec)
 
 
@@ -330,7 +332,7 @@ def host_modules():
     shutil.rmtree(out, ignore_errors=True)
     channel = Path(runpy.run_path(str(NATIVE/'stage.py'))['rec'](out/'tree'))
     wifi = ROOT/'tools/boot-menu/wifi'
-    for p in (XNU/'fki-memory/xnu-ko.patch', XNU/'fki-memory/host-service.patch', wifi/'scan-host.patch', wifi/'after-disk.patch'):
+    for p in (XNU/'fki-memory/xnu-ko.patch', XNU/'fki-memory/host-service.patch', XNU/'fki-memory/sleep-input.patch', wifi/'scan-host.patch', wifi/'after-disk.patch'):
         sh(f'patch -s --batch --fuzz=0 -p1 -d {ko} -i {p}')
         if p.name == 'scan-host.patch':
             for h in ('scan-abi.h', 'scan-slot.h', 'scan-host.h', 'leave-slot.h'):
@@ -402,7 +404,7 @@ def guest(name):
         sh(f'{cc} -isysroot {sdk} -w -DIOKIT=1 -D_FORTIFY_SOURCE=0 -I{src} -I{mig} -c {f} -o {out}/{f.stem}.o')
     pmk = lambda word: ','.join(map(str, pbkdf2_hmac('sha1', word, b'BenchWpa', 4096, 32)))
     sh(f"{cc} -ffreestanding -nostdlib -Wall -Wno-unused-function -DPMK_GOOD='{pmk(b'benchsecret')}' -DPMK_BAD='{pmk(b'wrongsecret')}' "
-       f"-DPRIVATE={os.environ.get('BENCH_PRIVATE', '1')} -DWATCH={os.environ.get('BENCH_WATCH', '18')} -DWANT={os.environ.get('BENCH_WANT', '1600')} -I{src} -c {src}/{name}.c -o {out}/init.o")
+       f"-DPRIVATE={os.environ.get('BENCH_PRIVATE', '1')} -DWATCH={os.environ.get('BENCH_WATCH', '18')} -DWANT={os.environ.get('BENCH_WANT', '1600')}{' -DNAP -DREJOIN=0' if os.environ.get('BENCH_NAP') else ''} -I{src} -c {src}/{name}.c -o {out}/init.o")
     sh(f'{DVM}/toolchains/linux/toolchain/bin/aarch64-apple-darwin-ld -arch arm64 -static -e start -dead_strip -platform_version ios 26.0 26.0 '
        f'-adhoc_codesign -o init init.o mem.o iokit.o deviceUser.o mach_hostUser.o; '
        f'rcodesign sign --entitlements-xml-path {src}/ent.plist --binary-identifier com.apple.bench init', out)
@@ -431,6 +433,11 @@ def input_events():
              e(1, 0x14a, 1)+e(2, 11, 30)+syn, e(2, 11, 60)+e(2, 12, -15)+syn, e(1, 0x14a, 0)+syn,
              pen(1, 8000, 16000, 0, 10, -20, 8, 40), pen(2, 8000, 16000, 1000, 10, -20, 9, 0), pen(3, 9000, 16500, 8192, 30, -20, 9, 0),
              pen(4, 10000, 17000, 16383, 45, 0, 11, 0), pen(5, 10000, 17000, 0, 0, 0, 0, 0)]
+    # The battery of power.go: draining, on the charger, full, and nonsense.
+    def power(*v):
+        return b''.join(e(0x5951, i, x) for i, x in enumerate((*v, len(v)), 1))
+    steps += [power(57, 0, 0, 290, 7743, -1150, 9800, 10000, 88, 3045), power(58, 1, 1, 85, 7900, 3000, 9800, 10000, 88, 3050),
+              power(100, 1, 0, 0, 8600, 0, 9800, 10000, 88, 3000), power(101, 1, 0, 0, 8600, 0, 9800, 10000, 88, 3000)]
     (out/'list').write_text(''.join(f'{i:02} step-{i}\n' for i in range(len(steps))))
     for i, b in enumerate(steps):
         (out/f'{i:02}').write_bytes(b)
@@ -455,7 +462,7 @@ def boot(name, **env):
     with log.open('wb') as f:
         try:
             sp.run(['qemu-system-aarch64', '-M', 'virt,gic-version=3', '-cpu', 'max,pauth-impdef=on', '-accel', 'tcg,thread=single',
-                    '-icount', 'shift=0,sleep=off', '-smp', '2', '-m', '2600', '-nographic', '-no-reboot', '-net', 'none',
+                    '-icount', 'shift=0,sleep=off', '-smp', str(1+int(env.get('BENCH_CPUS', 1))), '-m', '2600', '-nographic', '-no-reboot', '-net', 'none',
                     '-kernel', tree/'arch/arm64/boot/Image', '-initrd', WORK/'initrd.gz', '-append', 'console=ttyAMA0 loglevel=8 panic=1 nokaslr',
                     '-fsdev', f'local,id=f,path={SHARE},security_model=none', '-device', 'virtio-9p-pci,fsdev=f,mount_tag=share'],
                    stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, timeout=int(os.environ.get('BENCH_TIMEOUT', 900)))
@@ -507,35 +514,41 @@ def run(names):
     for name in names:
         kexts, extra = specs, ()
         if name == 'wifi':
-            kexts, extra = wifi_driver(specs), ('com.apple.iokit.IO80211Family',)
-        if name == 'input':
+            kexts, extra = wifi_driver(specs)+([listener()] if os.environ.get('BENCH_NAP') else []), ('com.apple.iokit.IO80211Family',)
+        if name in ('input', 'sleep'):
             kexts = specs+[listener()]
             input_events()
         link(kexts, *extra)
         rec_programs(name)
         guest(name)
         if name == 'wifi':
-            pages = 9
+            nap = bool(os.environ.get('BENCH_NAP'))  # one join, sleep, and a second join
+            pages, refusals = (2, 0) if nap else (9, 2)
             text = boot(name)
             ok = verdict(name, text, ['BENCH: en2 up 0', 'BENCH: DHCP request sent 342 answer 5', r'BENCH: \+\d+ s state 4', 'BENCH: DONE'],
                          ('FAIL no address',))
             got, wrong = len(re.findall('BENCH: web .*from the internet', text)), len(re.findall('BENCH: FAIL no address', text))
             # Refused: the wrong password, and the first try after the access point threw us out.
             lost = [x for x in re.findall(r'BENCH: \+(\d+) s state (\d)', text) if x[1] != '4']
-            if ok and (got != pages or wrong != 2 or lost):
+            if ok and (got != pages or wrong != refusals or lost):
                 ok = False
-                print(f'wifi: FAIL {got} of {pages} pages, {wrong} of 2 refusals, link lost at {lost[:1]}')
+                print(f'wifi: FAIL {got} of {pages} pages, {wrong} of {refusals} refusals, link lost at {lost[:1]}')
             good &= ok
         elif name == 'input':
             good &= verdict(name, boot(name), [
                 'Keyboard key page=7 usage=0xe3 down', 'Keyboard key page=7 usage=0x6 up', 'Tablet pointer x=499 y=249 buttons=0x1',
                 'Scroll scroll x=-500 y=2000 .* phase=0x2', 'Pen digitizer .* touch=0 .*pressure=0/', 'pressure=4000/65535 tilt=3640', 'pressure=32769/65535',
-                'buttons=0x3 .*pressure=65535/65535', 'Pen digitizer .* range=0 .*pressure=0/', 'BENCH: DONE'])
+                'buttons=0x3 .*pressure=65535/65535', 'Pen digitizer .* range=0 .*pressure=0/',
+                'battery .* 57/100 external=0 charging=0 full=0 minutes=290 mV=7743 mA=-1150 cycles=88 critical=0',
+                'battery changed installed=1 58/100 external=1 charging=1 full=0 minutes=85 ', 'battery changed installed=1 100/100 external=1 charging=0 full=1 minutes=65535 ', 'BENCH: DONE'])
         elif name == 'share':
             good &= verdict(name, boot(name), ['BENCH: mount 0', 'ok   8 MB read back the same', 'ok   unmount', 'ok   700 MB used and intact', 'guest halted, run ended',
                                               'ok   the module unloads', 'ok   the file is there for Android'])
         elif name == 'memory':
             good &= verdict(name, boot(name), ['BENCH: ok .* intact', r'written free .* held in [1-9]\d* MiB', 'BENCH: DONE', 'guest halted, run ended'])
+        elif name == 'sleep':
+            good &= verdict(name, boot(name, BENCH_CPUS=os.environ.get('BENCH_CPUS', '1'), BENCH_DUMP=os.environ.get('BENCH_DUMP', '')), [
+                'asleep 1: 0 beats', 'asleep 2: 0 beats', 'BENCH: back 2', 'ok   time stood still', 'ok   disk after waking', 'BENCH: DONE', 'guest halted, run ended'])
         elif name == 'disk':
             piece = lambda at: sha256(b''.join(struct.pack('<Q', (at+i)*0x9e3779b97f4a7c15 & 2**64-1) for i in range(0, 1 << 20, 8))).hexdigest()
             for size, sector in ((16777216, 4096), (16777728, 512)):

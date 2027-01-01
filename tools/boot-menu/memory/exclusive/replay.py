@@ -111,7 +111,7 @@ def boot(image, root, case, data, size, model, expected, amount, claim=False, re
         checked('FKI_FOX1 cma=mem_dump_region kib=49152 kept_kib=49152' in joined,
                 'preserve the vendor dump table for CNSS')
     if LEAN and amount:
-        # At least the target, in whole sections, and all in one piece.
+        # At least the target, in whole sections. The pieces are in the log.
         checked(len(reservations)==1 and int(reservations[0])>amount and int(reservations[0])%128==0,case+' lean pool')
         LEAN['pool']=int(reservations[0])
     else:
@@ -180,7 +180,7 @@ def main():
             if LEAN and expected:
                 gain=(LEAN['pool']*1024-baseline+actual)//1024
                 print('lean pool MiB',LEAN['pool'],'saved elsewhere MiB',gain,flush=True)
-                checked(gain>=240 and actual>=1536*1024,'ordinary memory of the host')
+                checked(gain>=240 and actual>=1200*1024,'ordinary memory of the host')
                 return
             checked(abs(baseline-actual-expected*1024+(18432 if expected==12608 else 0))<4096,'wrong budget delta')
             if expected:

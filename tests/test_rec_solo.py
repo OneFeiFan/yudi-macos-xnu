@@ -49,5 +49,24 @@ class Solo(unittest.TestCase):
             self.assertNotIn('ctl.', out, scenario)
 
 
+@unittest.skipUnless(shutil.which('mksh'), 'needs mksh')
+class Trim(unittest.TestCase):
+    def test_only_drivers_and_only_in_memory(self):
+        from tempfile import TemporaryDirectory
+        text = (LAUNCH/'yudi-recovery.sh').read_text()
+        body = text[text.index('solo_trim() {'):text.index('available() { awk')]
+        for root, left in (('rootfs / rootfs rw 0 0', ['modules.dep']), ('/dev/block/dm-1 / ext4 ro 0 0', ['a.ko', 'b.ko', 'modules.dep'])):
+            with TemporaryDirectory() as d:
+                d = Path(d)
+                (d/'mounts').write_text('proc /proc proc rw 0 0\n'+root+'\n')
+                (d/'m').mkdir()
+                for n in ('a.ko', 'b.ko', 'modules.dep'):
+                    (d/'m'/n).write_text(n)
+                (d/'link').symlink_to(d/'m')
+                run = body.replace('/proc/mounts', str(d/'mounts'))
+                sp.run(['mksh', '-eu', '-c', run+f'solo_trim {d}/link; solo_trim {d}/none; [ "$(ls {d}/m | wc -l)" = 3 ]; solo_trim {d}/m'], check=True, capture_output=True)
+                self.assertEqual(sorted(p.name for p in (d/'m').iterdir()), left)
+
+
 if __name__ == '__main__':
     unittest.main()

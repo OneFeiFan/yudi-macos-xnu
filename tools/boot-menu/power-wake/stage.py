@@ -32,18 +32,32 @@ def replace(text,old,new):
     return text.replace(old,new)
 
 
-def guest(work,tree,net):
-    pin=runpy.run_path(str(WIFI/'build-scan-kc.py'))
-    before=pin['input_sources']()
-    require(sha(INPUT/'XnuInput.cpp')=='daf6aac5aac799f5dac05090d5661a07a4ed5311a67f261e544394fdcd8a2fb7',
-            'not the approved input driver')
-    src=(INPUT/'XnuInput.cpp').read_text()
+def overlay_source(src):
+    # This offline bridge has its own wire format and power source. Reuse
+    # the existing fPower field and keep just one provider in the test KC.
+    src=replace(src,'#include "YudiPower.h"\n','')
     src=replace(src,'#include <kern/thread.h>','#include <kern/thread.h>\n#include "guest.h"')
-    src=replace(src,'  Event fEvents[64];','  Event fEvents[64];\n  YudiPower fPower{};')
+    for first,following in (
+            ('// The battery, as powerd', 'class XnuInput : public IOService'),
+            ('  XnuBattery *makeBattery();', '  YudiPower fPower{};'),
+            ('XnuBattery *XnuInput::makeBattery()', 'template <class T> T *XnuInput::makeService()'),
+            ('  if (e.type == YUDI_POWER_TYPE) {', '#if defined(YUDI_REC_PEN)')):
+        start=src.index(first)
+        src=src[:start]+src[src.index(following,start):]
+    require(src.count('YudiPower fPower{};')==1 and 'XnuBattery' not in src,
+            'expected one power receiver in the test input driver')
     mark='void XnuInput::event(const Event &e)\n{'
     src=replace(src,mark,mark+'\n  if (fPower.event(this,e.type,e.code,static_cast<uint32_t>(e.value))) return;')
     mark='    if (bytes == noInputSource) {'
-    src=replace(src,mark,'    input->fPower.tick(input);\n'+mark+'\n      input->fPower.clear(input);')
+    return replace(src,mark,'    input->fPower.tick(input);\n'+mark+'\n      input->fPower.clear(input);')
+
+
+def guest(work,tree,net):
+    pin=runpy.run_path(str(WIFI/'build-scan-kc.py'))
+    before=pin['input_sources']()
+    require(sha(INPUT/'XnuInput.cpp')=='e85139b38481d27a54eba4e322452cad08c95d7452497d4bf5e3c084243ef31e',
+            'not the approved input driver')
+    src=overlay_source((INPUT/'XnuInput.cpp').read_text())
     local=pin['abi']['sdk'](tree,net,work)
     sdk=tree/'toolchains/sdks/MacOSX26.1.sdk'
     headers=sdk/'System/Library/Frameworks/Kernel.framework/Headers'

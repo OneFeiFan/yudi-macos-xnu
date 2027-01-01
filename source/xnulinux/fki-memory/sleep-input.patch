@@ -1,0 +1,19 @@
+SPDX-License-Identifier: GPL-2.0-only
+While macOS sleeps, its boot CPU looks into the input stream for the key that
+is to wake it (0035 of the XNU series). The key has to stay there: HID takes it
+for the sign of a user, without which macOS goes back to sleep at once.
+--- a/xnu_main.c
++++ b/xnu_main.c
+@@ -559,8 +559,10 @@
+ 		if (!q) return 0;
+ 		q->result = in_file ? 0 : -19; /* ENODEV: no polling thread without a source */
+ 		if (in_file && q->len >= 8) {
+-			long n = fki_file_rw(in_file, 0, q->buf, (unsigned long)(q->len & ~7ULL), in_off);
+-			if (n > 0) { n &= ~7L; in_off += n; q->result = n; }
++			/* a2: one more than how far ahead to look. Those events stay for the driver. */
++			fki_u64 ahead = a2 ? (a2 - 1) & ~7ULL : 0;
++			long n = fki_file_rw(in_file, 0, q->buf, (unsigned long)(q->len & ~7ULL), in_off + ahead);
++			if (n > 0) { n &= ~7L; q->result = n; if (!a2) in_off += n; }
+ 		}
+ 		return 0;
+ 	}
