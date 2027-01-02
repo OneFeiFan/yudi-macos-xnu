@@ -59,9 +59,11 @@ def cut(work):
     kext = (ROOT/'source/xnulinux/kexts/XnuInput/XnuInput.cpp').read_text()
     (work/'xnuinput-defs.inc').write_text(
         between(kext, 'enum : uint16_t { evSyn', '#if defined(YUDI_REC_PEN)')+between(kext, 'const uint8_t hidToLinux[256]', '\n// QEMU')+
-        between(kext, 'struct Event {', '\n')+'\n'+between(kext, 'int8_t clamp8', '\nIOFixed clampFixed'))
+        between(kext, 'struct Event {', '\n')+'\n'+between(kext, 'const uint16_t buttonKeys[6]', '\n')+'\n'+between(kext, 'int8_t clamp8', '\nIOFixed clampFixed'))
     (work/'xnuinput-body.inc').write_text(
-        between(kext, 'void XnuInput::event(const Event &e)', 'void XnuInput::pollThread'))
+        between(kext, 'void XnuInput::buttonsReport()', 'void XnuInput::event(')+
+        # The battery and the power key are not a matter of pointing.
+        re.sub(r'  if \(e\.type == YUDI_POWER_TYPE.*?\n  }\n', '', between(kext, 'void XnuInput::event(const Event &e)', 'void XnuInput::padEvent'), flags=re.S)+between(kext, 'void XnuInput::report()', 'void XnuInput::pollThread'))
     copy = work/'bridge'
     shutil.copytree(BRIDGE, copy)
     runpy.run_path(str(ROOT/'tools/boot-menu/trackpad/bridge.py'))['scroll'](copy)

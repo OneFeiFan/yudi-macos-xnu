@@ -8,6 +8,7 @@ spoken directly over btvirt, encrypted with the keys of an Android bond.
 import array
 import fcntl
 import glob
+import json
 import os
 from pathlib import Path
 import select
@@ -29,10 +30,13 @@ SERVER = '/tmp/bt-server-bredrle'
 
 
 def until(check, seconds, what=''):
-    end = time.time()+seconds
+    began = time.time()
+    end = began+seconds
     while time.time() < end:
         v = check()
         if v:
+            if time.time()-began > seconds/2:  # close to the limit: worth a look
+                print(f'[{time.time()-began:.0f} s of {seconds}: {what or sys._getframe(1).f_lineno}]', end=' ', flush=True)
             return v
         time.sleep(.1)
     raise AssertionError(what+'\n'+''.join(f'== {p}\n{p.read_text(errors="replace")[-1500:]}' for p in T.glob('*.log')))
@@ -204,11 +208,51 @@ PEN_MAP += bytes.fromhex('05010906a10185020507150025ff190029ff750895018100c0')
 KEY_MAP = bytes.fromhex('05010906a1018501050719e029e71500250175019508810295017508810195067508150025650507190029658100c0')
 
 
+def aes(key, block):
+    """One block of AES-128, for the pairing of a new device."""
+    def times(a, b):
+        r = 0
+        while b:
+            r ^= a if b & 1 else 0
+            a, b = a << 1 ^ (0x11b if a & 0x80 else 0), b >> 1
+        return r
+    box = []
+    for x in range(256):
+        i = next((y for y in range(256) if times(x, y) == 1), 0)
+        box.append(i ^ 0x63 ^ (i << 1 | i >> 7) & 255 ^ (i << 2 | i >> 6) & 255 ^ (i << 3 | i >> 5) & 255 ^ (i << 4 | i >> 4) & 255)
+    w, c = [list(key[i:i+4]) for i in range(0, 16, 4)], 1
+    for i in range(4, 44):
+        x = list(w[-1])
+        if i % 4 == 0:
+            x = [box[v] for v in x[1:]+x[:1]]
+            x[0] ^= c
+            c = times(c, 2)
+        w.append([a ^ b for a, b in zip(x, w[-4])])
+    s = [a ^ b for a, b in zip(block, sum(w[:4], []))]
+    for n in range(1, 11):
+        s = [box[v] for v in s]
+        s = [s[(i+4*(i % 4)) % 16] for i in range(16)]
+        if n < 10:
+            s = [times(s[i//4*4+i % 4], 2) ^ times(s[i//4*4+(i+1) % 4], 3) ^ s[i//4*4+(i+2) % 4] ^ s[i//4*4+(i+3) % 4] for i in range(16)]
+        s = [a ^ b for a, b in zip(s, sum(w[4*n:4*n+4], []))]
+    return bytes(s)
+
+
+def e(key, block):
+    return aes(key[::-1], block[::-1])[::-1]
+
+
+def mix(a, b):
+    return bytes(x ^ y for x, y in zip(a, b))
+
+
 class Peripheral(threading.Thread):
     """A bonded HID-over-GATT device on its own virtual controller."""
-    def __init__(self, name, pnp, report_map, report, ltk):
+    def __init__(self, name, pnp, report_map, report, ltk, io=None, look=0x3c1):
+        """io: what a device that nobody knows yet can do for its pairing,
+        2 has keys to type a number, 3 has nothing."""
         super().__init__(daemon=True)
-        self.name_, self.ltk = name, ltk
+        self.name_, self.ltk, self.io, self.look, self.digits, self.stk, self.failed = name, ltk, io, look, None, None, 0
         self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.s.connect(SERVER)
         self.buf, self.handle, self.encrypted, self.subscribed, self.wrong = b'', None, False, False, 0
@@ -236,7 +280,7 @@ class Peripheral(threading.Thread):
 
     def advertise(self):
         self.cmd(0x2006, struct.pack('<HHBBB6sBB', 0x20, 0x40, 0, 0, 0, bytes(6), 7, 0))
-        data = b'\x02\x01\x06\x03\x03\x12\x18'+bytes([len(self.name_)+1, 9])+self.name_.encode()
+        data = b'\x02\x01\x06\x03\x03'+(b'\x12' if self.look >> 6 == 15 else b'\x4e')+b'\x18'+(b'\x03\x19'+struct.pack('<H', self.look) if self.io else b'')+bytes([len(self.name_)+1, 9])+self.name_.encode()
         self.cmd(0x2008, bytes([len(data)])+data.ljust(31, b'\0'))
         self.cmd(0x200a, b'\x01')
 
@@ -246,8 +290,41 @@ class Peripheral(threading.Thread):
         self.s.sendall(bytes([1])+struct.pack('<HB', op, len(p))+p)
         return until(lambda: self.answer, 5, hex(op))
 
-    def att(self, b):
-        self.s.sendall(b'\x02'+struct.pack('<HHHH', self.handle, len(b)+4, len(b), 4)+b)
+    def att(self, b, channel=4):
+        self.s.sendall(b'\x02'+struct.pack('<HHHH', self.handle, len(b)+4, len(b), channel)+b)
+
+    def smp(self, b):
+        """LE legacy pairing from the device's side, Core 5.3 Vol 3 Part H 2.3.5.5.
+        The check is over the address that the chip tells the kernel, not
+        the one btvirt has on the air."""
+        if b[0] == 1:
+            self.ask, self.reply = b, bytes([2, self.io, 0, 5 if self.io == 2 else 1, 16, 0, 1])
+            self.mine = os.urandom(16)
+            self.att(self.reply, 6)
+        elif b[0] == 3:
+            self.theirs = b[1:]
+            threading.Thread(target=self.confirm, daemon=True).start()
+        elif b[0] == 4:
+            if self.c1(b[1:]) != self.theirs:
+                self.failed += 1
+                return self.att(b'\x05\x04', 6)
+            self.stk = e(self.tk, b[1:9]+self.mine[:8])
+            self.att(b'\x04'+self.mine, 6)
+        elif b[0] == 5:
+            self.failed += 1
+
+    def c1(self, r):
+        return e(self.tk, mix(e(self.tk, mix(r, b'\0\0'+self.ask+self.reply)), self.address+bytes.fromhex(TABLET.replace(':', ''))[::-1]+bytes(4)))
+
+    def confirm(self):
+        if self.io == 2:
+            handle = self.handle
+            while self.digits is None:
+                if self.handle != handle:
+                    return
+                time.sleep(0.05)
+        self.tk = struct.pack('<I12x', self.digits or 0)
+        self.att(b'\x03'+self.c1(self.mine), 6)
 
     def notify(self, value, handle=13):
         self.att(b'\x1b'+struct.pack('<H', handle)+value)
@@ -318,20 +395,25 @@ class Peripheral(threading.Thread):
             a = self.request(p[9:9+size])
             if a:
                 self.att(a)
+        elif cid == 6 and self.io:
+            self.smp(p[9:9+size])
 
     def event(self, p):
         e, d = p[1], p[3:]
         if e == 0x0e and struct.unpack_from('<H', d, 1)[0] == self.want:
             self.answer = d[3:]
         elif e == 0x3e and d[0] in (1, 0x0a) and d[1] == 0:
-            self.handle = struct.unpack_from('<H', d, 2)[0]
+            self.handle, self.stk, self.digits = struct.unpack_from('<H', d, 2)[0], None, None
         elif e == 0x3e and d[0] == 5:
             h, rand, ediv = struct.unpack_from('<HQH', d, 1)
             self.asked = (rand, ediv)
-            self.s.sendall(bytes([1])+struct.pack('<HBH', 0x201a, 18, h)+self.ltk)
+            self.s.sendall(bytes([1])+struct.pack('<HBH', 0x201a, 18, h)+(self.ltk if rand or not self.stk else self.stk))
         elif e == 0x08:
             self.encrypted = d[0] == 0 and d[3] != 0
             self.wrong += d[0] != 0
+            if self.stk and self.encrypted and self.asked[0] == 0:  # and what both keep
+                self.att(b'\x06'+self.ltk, 6)
+                self.att(b'\x07'+struct.pack('<HQ', 0xbeef, 0x1122334455667788), 6)
         elif e == 0x05:
             self.handle, self.encrypted, self.subscribed = None, False, False
 
@@ -361,22 +443,26 @@ class Bluetooth(unittest.TestCase):
         gp.write_text('#!/bin/sh\ncase "$1" in ro.product.device) echo yudi ;; init.svc.recovery) echo running ;; twrp.user.0.decrypt) echo 1 ;; ro.boot.slot_suffix) echo _a ;; esac\n')
         gp.chmod(0o755)
         os.environ['PATH'] = '/system/bin:'+os.environ['PATH']
-        cls.virt = sp.Popen(['btvirt', '-s'], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
-        until(lambda: os.path.exists(SERVER), 10, 'btvirt')
 
     def setUp(self):
         shutil.rmtree(Y, ignore_errors=True)
         shutil.copytree(BUILD/'yudi-bt', Y)
         for f in (Y/'yudi-bt', Y/'run/ld-linux-aarch64.so.1'):
             f.chmod(0o644)  # pushed from Windows
-        for f in ('/tmp/mipp_pen0', '/tmp/touch'):
+        for f in ('/tmp/mipp_pen0', '/tmp/touch', '/tmp/heard'):
             Path(f).write_bytes(b'')
         self.closing = []
+        # A new one for each test: it takes sixteen devices in its life.
+        Path(SERVER).unlink(missing_ok=True)
+        self.virt = sp.Popen(['btvirt', '-s'], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        until(lambda: os.path.exists(SERVER), 10, 'btvirt')
 
     def tearDown(self):
         self.sh('stop')
         for s in self.closing:
             s.close()
+        self.virt.kill()
+        self.virt.wait()
 
     def sh(self, *a, ok=None, **env):
         r = sp.run(['/system/bin/sh', Y/'yudi-bt.sh', *a], capture_output=True, text=True, timeout=120, env=dict(os.environ, **env))
@@ -387,7 +473,7 @@ class Bluetooth(unittest.TestCase):
     @staticmethod
     def env(chip, firmware=FW):
         return dict(os.environ, YUDI_BT_FIRMWARE=str(firmware), YUDI_BT_ARGS=f'--port {chip.port} --power= '
-                    '--android /tmp/bt_config.conf --pen /tmp/mipp_pen0 --touch /tmp/touch')
+                    '--android /tmp/bt_config.conf --pen /tmp/mipp_pen0 --touch /tmp/touch '+('' if (Y/'native').exists() else '--pen-listen /tmp/heard --pen-state /tmp/pen.json'))
 
     def up(self, chip, ok=True, firmware=FW):
         return self.sh('start', ok=ok, **self.env(chip, firmware))
@@ -396,6 +482,10 @@ class Bluetooth(unittest.TestCase):
         p = Peripheral(*a)
         self.closing.append(p.s)
         return p
+
+    def test_0_real_touch_node(self):
+        r = sp.run([BUILD/'yudi-bt.test', '-test.run', 'RealGlass', '-test.v'], capture_output=True, text=True)
+        self.assertIn('--- PASS: TestRealGlass', r.stdout, r.stdout+r.stderr)
 
     def test_1_firmware_is_exact(self):
         android()
@@ -448,6 +538,9 @@ class Bluetooth(unittest.TestCase):
         for r in stroke:
             pen.notify(r)
         until(lambda: Path('/tmp/mipp_pen0').read_bytes() == b''.join(b'\x05'+r for r in stroke), 10, 'pressure')
+        # What the native mode hears on the wire is what the kernel's hidraw gives.
+        heard = lambda: Path('/tmp/heard').read_bytes()
+        until(lambda: heard() == Path('/tmp/mipp_pen0').read_bytes(), 5, 'heard something else')
         # The side keys: two for the pen's own buttons, the third stays a key.
         until(lambda: getattr(pen, 'keys', 0), 10, 'side keys')
         held = lambda: Path('/tmp/yudi-pen-keys').read_bytes()
@@ -476,6 +569,12 @@ class Bluetooth(unittest.TestCase):
         until(lambda: pen.handle is None, 10)
         pen.advertise()
         until(lambda: (T/'radio.log').read_text().count('YUDI_PEN_CONNECTED') == 2, 60, 'pen did not come back')
+        # The second time BlueZ asks the pen nothing: the numbers are remembered.
+        before = len(heard())
+        for r in stroke:
+            pen.notify(r)
+        until(lambda: heard()[before:] == b''.join(b'\x05'+r for r in stroke), 10, 'not heard after the return')
+        self.assertEqual(json.loads(Path('/tmp/pen.json').read_text()), {'0-'+':'.join(f'{b:02X}' for b in reversed(pen.address)): {'model': 'Focus Pen', 'reports': {'13': 5, '19': 2}}})
 
     def test_6_keyboard(self):
         keys = self.peripheral('Some Keyboard', 0x5080, KEY_MAP, 1, bytes(range(100, 116)))
@@ -578,6 +677,82 @@ class Bluetooth(unittest.TestCase):
             if keeper.poll() is None:
                 keeper.kill()
             log.close()
+
+    def test_9_macos_owns_the_chip(self):
+        """The wire of xnu.ko, with this test where macOS would be."""
+        pen = self.peripheral('Focus Pen', 0x4d80, PEN_MAP, 5, bytes(range(16)))
+        android((pen, 0x1122334455667788, 0xbeef))
+        Path('/tmp/pen.json').unlink(missing_ok=True)
+        self.assertIn('macOS', self.sh('native', 'on'))
+        self.up(Chip())
+        self.assertFalse((T/'bus').exists())
+        g = os.open('/dev/xnu-guest', os.O_RDWR)
+        address = array.array('B', bytes(6))
+        self.assertGreater(fcntl.ioctl(g, 1, address, True), 0)
+        # Another host than Android is, in the last place of the address.
+        self.assertEqual(bytes(address), bytes.fromhex(TABLET.replace(':', ''))[:5]+bytes([int(TABLET[-2:], 16) ^ 0x80]))
+        buf, got = b'', []
+
+        def take(match, what, seconds=15):
+            nonlocal buf
+            def one():
+                nonlocal buf
+                try:
+                    buf += os.read(g, 4096)
+                except BlockingIOError:
+                    pass
+                while len(buf) >= 5:
+                    n = 3+buf[2] if buf[0] == 4 else 5+struct.unpack_from('<H', buf, 3)[0]
+                    if len(buf) < n:
+                        break
+                    got.append(buf[:n])
+                    buf = buf[n:]
+                for i, p in enumerate(got):
+                    if match(p):
+                        return got.pop(i)
+            return until(one, seconds, what)
+
+        def command(op, p=b''):
+            os.write(g, struct.pack('<BHB', 1, op, len(p))+p)
+            return take(lambda x: x[0] == 4 and (x[1] == 0x0e and x[4:6] == struct.pack('<H', op) or x[1] == 0x0f and x[5:7] == struct.pack('<H', op)), hex(op))
+        for op, p in ((0x0c03, b''), (0x0c01, b'\xff'*8), (0x2001, b'\xff'*8), (0x200d, struct.pack('<HHBB6sBHHHHHH', 96, 96, 0, 0, pen.address, 0, 24, 40, 0, 42, 0, 0))):
+            command(op, p)
+        link = struct.unpack_from('<H', take(lambda x: x[0] == 4 and x[1] == 0x3e and x[3] in (1, 10), 'no link'), 5)[0]
+        command(0x2019, struct.pack('<HQH', link, 0x1122334455667788, 0xbeef)+pen.ltk)
+        take(lambda x: x[0] == 4 and x[1] == 8, 'not encrypted')
+
+        def att(q):
+            os.write(g, struct.pack('<BHHHH', 2, link, len(q)+4, len(q), 4)+q)
+            return take(lambda x: x[0] == 2 and x[9] != 0x1b, 'no answer to '+q.hex())[9:]
+        # The order of any host: characteristics, what is between them, the values.
+        at = 1
+        while (a := att(struct.pack('<BHHH', 8, at, 0xffff, 0x2803)))[0] == 9:
+            at = struct.unpack_from('<H', a, len(a)-a[1])[0]+1
+        att(struct.pack('<BHH', 4, 1, 0xffff))
+        for h in (6, 15, 21):
+            att(struct.pack('<BH', 10, h))
+        until(lambda: 'YUDI_PEN_CONNECTED Focus Pen' in (T/'radio.log').read_text(), 10, 'the pen was not recognised')
+        att(b'\x12\x0e\0\1\0')
+        stroke = [bytes([p & 255, p >> 8])+bytes(range(12)) for p in (1, 900, 4095, 0)]
+        for r in stroke:
+            pen.notify(r)
+        pen.notify(b'\x4e', 19)
+        pen.notify(b'\x6e', 19)
+        until(lambda: Path('/tmp/mipp_pen0').read_bytes() == b''.join(b'\x05'+r for r in stroke), 10, 'pressure')
+        # macOS gets the third key and nothing of what belongs to the panel.
+        self.assertEqual(take(lambda x: x[0] == 2, 'third key')[9:], b'\x1b\x13\0\x6e')
+        self.assertEqual([x for x in got if x[0] == 2], [])
+        pen.s.sendall(bytes([1])+struct.pack('<HBHB', 0x0406, 3, pen.handle, 0x13))
+        until(lambda: 'YUDI_PEN_GONE' in (T/'radio.log').read_text(), 10, 'pen gone')
+        self.assertIn('由 macOS 控制', self.sh('status'))
+        # Back to the other way: Android's bond is as it was.
+        self.sh('stop')
+        self.assertEqual(fcntl.ioctl(g, 1, address, True), 0)
+        os.close(g)
+        self.sh('native', 'off')
+        self.up(Chip())
+        pen.reset()
+        until(lambda: pen.subscribed, 60, 'the pen does not know the tablet any more')
 
     def test_5_stop_and_restart_keep_bonds(self):
         pen = self.peripheral('Focus Pen', 0x4d80, PEN_MAP, 5, bytes(range(16)))

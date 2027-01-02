@@ -14,10 +14,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
+#include "YudiPad.h"
 
 // Carried in pointer_axis.discrete. The value is then in the guest's unit of
 // one third of a pixel, positive for content that moves up or left.
@@ -45,6 +48,9 @@ struct yt_pad {
     float vx, vy, rest_x, rest_y;
     int64_t coasting;            // last inertia step, 0 when still
     int swipe;                   // key to send with Control, consumed by the caller
+    bool raw;                    // macOS knows the gestures: it gets the fingers
+    int input;                   // its input channel
+    float min_x, min_y, span_x, span_y;
 };
 
 // Motion may be dropped while the guest is not reading. A button never may.
@@ -275,16 +281,63 @@ static inline int yt_tick(struct yt_pad *p, int data, int64_t now)
     return yt_scroll(p, data, dx, dy, speed);
 }
 
+static inline int64_t yt_now(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000;
+}
+
+struct yt_record { uint16_t type, code; int32_t value; };
+
+// One write for a frame, so that no other writer of the channel comes between.
+static inline void yt_raw(const struct yt_pad *p, int64_t now, bool lift)
+{
+    struct yt_record r[YUDI_PAD_FINGERS + 1];
+    int n = 0;
+    for (int i = 0; i < YT_SLOTS && n < YUDI_PAD_FINGERS && !lift; ++i) {
+        const struct yt_contact *c = &p->finger[i];
+        if (!c->down || c->palm) continue;
+        const float x = fminf(fmaxf((c->x - p->min_x) / p->span_x, 0), 1), y = fminf(fmaxf((c->y - p->min_y) / p->span_y, 0), 1);
+        // The glass counts down from its upper edge, Apple's up from the lower.
+        const uint32_t at = (uint32_t)lrintf(x * YUDI_PAD_X) | (uint32_t)lrintf((1 - y) * YUDI_PAD_Y) << 16;
+        r[n++] = (struct yt_record){YUDI_PAD_TYPE, (uint16_t)i, (int32_t)at};
+    }
+    r[n++] = (struct yt_record){YUDI_PAD_TYPE, (uint16_t)(YUDI_PAD_END | (p->pressed && !lift)), (int32_t)(now / 1000)};
+    if (write(p->input, r, (size_t)n * sizeof *r) < 0) { } // the guest is gone, and this program soon
+}
+
+// The channel of the module that runs macOS. The file or YUDI_TRACKPAD_CLASSIC
+// keeps the gestures of this program.
+#define YT_CLASSIC "/data/adb/yudi-trackpad-classic"
+static inline int yt_channel(void)
+{
+    char path[256] = "";
+    const char *given = getenv("YUDI_INPUT_IN"), *classic = getenv("YUDI_TRACKPAD_CLASSIC");
+    if ((classic && *classic == '1') || !access(YT_CLASSIC, F_OK)) return -1;
+    if (given) snprintf(path, sizeof path, "%s", given);
+    else {
+        const int fd = open("/sys/module/xnu/parameters/input_in", O_RDONLY | O_CLOEXEC);
+        const ssize_t n = fd < 0 ? 0 : read(fd, path, sizeof path - 1);
+        if (fd >= 0) close(fd);
+        path[n > 0 ? n : 0] = 0;
+        path[strcspn(path, "\n")] = 0;
+    }
+    return path[0] == '/' ? open(path, O_WRONLY | O_APPEND | O_CLOEXEC | O_NOFOLLOW) : -1;
+}
+
 static inline int yt_feed(struct yt_pad *p, int data, const struct input_event *e)
 {
     const int64_t now = (int64_t)e->input_event_sec * 1000000 + e->input_event_usec;
     if (e->type == EV_SYN && e->code == SYN_DROPPED) {
         p->dropped = true;
+        if (p->raw) { yt_raw(p, now, true); return 0; }
         return yt_reset(p, data);
     }
     if (e->type == EV_SYN && e->code == SYN_REPORT) {
         // Fingers that were down before the gap only count once they return.
         if (p->dropped) { p->dropped = false; return 0; }
+        if (p->raw) { yt_raw(p, now, false); return 0; }
         return yt_frame(p, data, now);
     }
     if (p->dropped) return 0;
@@ -391,6 +444,11 @@ static inline int yt_close(struct yt_reader *r, struct pollfd *pf, int which, in
     close(pf[which].fd);
     pf[which] = (struct pollfd){-1, POLLIN, 0};
     r->node[which][0] = 0;
+    if (which == YT_PAD_FD && r->pad.raw) {
+        yt_raw(&r->pad, yt_now(), true);
+        close(r->pad.input);
+        r->pad.raw = false;
+    }
     return which == YT_PAD_FD ? yt_reset(&r->pad, data) : yt_mouse_release(&r->mouse, data);
 }
 
@@ -407,6 +465,12 @@ static inline void yt_open(struct yt_reader *r, struct pollfd *pf, enum yt_kind 
         const int64_t quiet = r->pad.quiet;
         r->pad = (struct yt_pad){.at = &r->at, .mm_x = yt_density(&x, 105), .mm_y = yt_density(&y, 65),
                                  .slot = slot.value, .quiet = quiet};
+        r->pad.min_x = (float)x.minimum; r->pad.span_x = (float)(x.maximum - x.minimum);
+        r->pad.min_y = (float)y.minimum; r->pad.span_y = (float)(y.maximum - y.minimum);
+        r->pad.input = yt_channel();
+        const struct yt_record hello = {YUDI_PAD_TYPE, YUDI_PAD_HELLO, YUDI_PAD_X | YUDI_PAD_Y << 16};
+        r->pad.raw = r->pad.input >= 0 && write(r->pad.input, &hello, sizeof hello) == (ssize_t)sizeof hello;
+        printf("YUDI_TRACKPAD_%s\n", r->pad.raw ? "NATIVE" : "CLASSIC");
         printf("YUDI_TRACKPAD_READY %s %.1f x %.1f mm\n", name, (float)(x.maximum - x.minimum) / r->pad.mm_x,
                (float)(y.maximum - y.minimum) / r->pad.mm_y);
     } else {
@@ -433,13 +497,6 @@ static inline int yt_scan(struct yt_reader *r, struct pollfd *pf)
     }
     closedir(dir);
     return 0;
-}
-
-static inline int64_t yt_now(void)
-{
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000;
 }
 
 static inline int yt_start(struct yt_reader *r, struct pollfd *pf, const char *dir, int width, int height)

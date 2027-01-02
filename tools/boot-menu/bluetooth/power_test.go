@@ -4,6 +4,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -85,13 +86,13 @@ func TestBrightness(t *testing.T) {
 		}{Y: uint16(e[0]), C: uint16(e[1]), V: int32(e[2])})
 	}
 	again := bytes.NewReader(ev.Bytes())
-	watchKeys(&ev, d, func() { t.Error("no power key was pressed") })
+	newKeys(t.TempDir(), d, io.Discard).watch(&ev, false)
 	if n, _ := number(d + "/brightness"); n != 694 {
 		t.Error(n)
 	}
 	// The panel is off.
 	put(t, d, map[string]string{"brightness": "0"})
-	watchKeys(again, d, nil)
+	newKeys(t.TempDir(), d, io.Discard).watch(again, false)
 	if n, _ := number(d + "/brightness"); n != 0 {
 		t.Error("woke the panel", n)
 	}
@@ -221,24 +222,126 @@ func TestEmpty(t *testing.T) {
 	}
 }
 
-func TestPowerKey(t *testing.T) {
+func newKeys(sys, light string, out io.Writer) *keys {
+	return &keys{out: out, sys: sys, light: light, down: map[int]bool{}, sent: map[int]int{}}
+}
+
+// press plays code/value pairs through one node, which is gone afterwards.
+func press(k *keys, events ...[2]int) {
 	var ev bytes.Buffer
-	for _, e := range [][2]int{{keyPower, 1}, {keyPower, 2}, {keyPower, 0}, {keyUp, 1}} {
+	for _, e := range events {
 		binary.Write(&ev, binary.LittleEndian, struct {
 			T    [2]int64
 			Y, C uint16
 			V    int32
 		}{Y: evKey, C: uint16(e[0]), V: int32(e[1])})
 	}
-	n := 0
-	watchKeys(&ev, "", func() { n++ })
-	if n != 1 {
-		t.Error(n)
+	k.watch(&ev, false)
+}
+
+func TestPowerKey(t *testing.T) {
+	sys := t.TempDir()
+	sleep := encode(record{powerType, powerSleep, 1})
+	try := func(want []byte, state string) {
+		t.Helper()
+		if state != "" {
+			put(t, sys, map[string]string{"class/drm/card0-DSI-1/enabled": state, "class/drm/card0-DP-1/enabled": "disabled"})
+		}
+		var out bytes.Buffer
+		press(newKeys(sys, "", &out), [2]int{keyPower, 1}, [2]int{keyPower, 2}, [2]int{keyPower, 0})
+		if !bytes.Equal(out.Bytes(), want) {
+			t.Errorf("%q: %x", state, out.Bytes())
+		}
 	}
+	try(tap(), "") // not known
+	try(sleep, "enabled")
+	try(tap(), "disabled")
 	// What XNU looks for while it sleeps, and nothing left pressed.
 	if b := tap(); len(b) != 32 || !bytes.Equal(b[:8], []byte{1, 0, 42, 0, 1, 0, 0, 0}) || !bytes.Equal(b[16:24], []byte{1, 0, 42, 0, 0, 0, 0, 0}) {
 		t.Errorf("%x", b)
 	}
+	// The sleep request is no key to XNU, which would wake on it.
+	if binary.LittleEndian.Uint16(sleep) == evKey {
+		t.Error("wakes")
+	}
+}
+
+func TestTwoTaps(t *testing.T) {
+	sys := t.TempDir()
+	try := func(state string, want []byte, events ...[2]int) {
+		t.Helper()
+		put(t, sys, map[string]string{"class/drm/card0-DSI-1/enabled": state})
+		var ev, out bytes.Buffer
+		for _, e := range events {
+			binary.Write(&ev, binary.LittleEndian, struct {
+				T    [2]int64
+				Y, C uint16
+				V    int32
+			}{Y: evKey, C: uint16(e[0]), V: int32(e[1])})
+		}
+		newKeys(sys, "", &out).watch(&ev, true)
+		if !bytes.Equal(out.Bytes(), want) {
+			t.Errorf("%s %v: %x", state, events, out.Bytes())
+		}
+	}
+	try("disabled", tap(), [2]int{keyWakeup, 1}, [2]int{keyWakeup, 0})
+	try("enabled", nil, [2]int{keyWakeup, 1}, [2]int{keyWakeup, 0})
+	// Letters and swipes of the same firmware, and an ordinary finger.
+	try("disabled", nil, [2]int{keyPower, 1}, [2]int{keyPower, 0}, [2]int{330, 1}, [2]int{330, 0})
+	if err := twoTaps(t.TempDir(), 1); err == nil {
+		t.Error("no such device")
+	}
+}
+
+func TestMediaKeys(t *testing.T) {
+	sys := t.TempDir()
+	put(t, sys, map[string]string{"class/drm/card0-DSI-1/enabled": "enabled"})
+	key := func(code uint16, v int32) []byte { return encode(record{evKey, code, v}, record{}) }
+	join := func(b ...[]byte) []byte { return bytes.Join(b, nil) }
+	check := func(what string, out *bytes.Buffer, want []byte) {
+		t.Helper()
+		if !bytes.Equal(out.Bytes(), want) {
+			t.Errorf("%s: %x instead of %x", what, out.Bytes(), want)
+		}
+		out.Reset()
+	}
+	var out bytes.Buffer
+	k := newKeys(sys, "", &out)
+	press(k, [2]int{volumeUp, 1}, [2]int{volumeUp, 2}, [2]int{volumeUp, 0}, [2]int{30, 1}, [2]int{164, 1}, [2]int{164, 0})
+	check("held, a letter, play", &out, join(key(115, 1), key(115, 0), key(164, 1), key(164, 0)))
+	press(k, [2]int{volumeDown, 1})
+	check("unplugged", &out, join(key(114, 1), key(114, 0)))
+
+	// The tablet's two buttons are two nodes. Together they are no volume.
+	up, down := map[int]bool{}, map[int]bool{}
+	k.event(volumeUp, 1, up)
+	check("the first", &out, key(115, 1))
+	k.event(volumeDown, 1, down)
+	check("the pair", &out, key(115, 0))
+	k.event(volumeUp, 0, up)
+	k.event(volumeUp, 1, up)
+	k.event(volumeUp, 0, up)
+	k.event(volumeDown, 0, down)
+	check("until both are up", &out, nil)
+	k.event(volumeDown, 1, down)
+	k.event(volumeDown, 0, down)
+	check("single again", &out, join(key(114, 1), key(114, 0)))
+
+	// The same key on two keyboards is released once, by the last.
+	k.event(113, 1, up)
+	k.event(113, 1, down)
+	k.event(113, 0, up)
+	check("held by the other", &out, key(113, 1))
+	k.event(113, 0, down)
+	check("released", &out, key(113, 0))
+
+	// Dark: no volume, but a key from before is let go.
+	k.event(volumeUp, 1, up)
+	put(t, sys, map[string]string{"class/drm/card0-DSI-1/enabled": "disabled"})
+	k.event(volumeUp, 0, up)
+	check("released in the dark", &out, join(key(115, 1), key(115, 0)))
+	press(k, [2]int{volumeUp, 1}, [2]int{volumeUp, 0}, [2]int{164, 1}, [2]int{164, 0})
+	check("dark", &out, nil)
 }
 
 func TestIdentity(t *testing.T) {

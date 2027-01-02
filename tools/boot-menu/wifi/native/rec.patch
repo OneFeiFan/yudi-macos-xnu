@@ -1005,3 +1005,84 @@
  }
  owned_addr() {
      "$bb" ip -o -4 addr show dev wlan0 | "$bb" awk -v a="$1" -v t="$label" '
+--- a/scan-run.inc
++++ b/scan-run.inc
+@@ -59,9 +59,12 @@
+     memcpy(current->addr, sta->own_addr, sizeof current->addr);
+     if (!yw_station_valid(current)) {
+         memset(current, 0, sizeof *current);
+-    } else if (yw_same(reported.generation, previous) &&
++    } else if (yw_station_valid(&reported) && reported.generation.boot == p->ticket.boot &&
++               (yw_same(reported.generation, previous) || (!previous.boot && !previous.serial)) &&
+                !memcmp(reported.addr, current->addr, sizeof current->addr)) {
+-        current->generation = previous;
++        // Same process, same card. That the slot forgot it after a silence
++        // does not make another card of it: XNU would replace en2 for that.
++        current->generation = reported.generation;
+     }
+ }
+ 
+@@ -71,6 +74,19 @@
+ #include "leave-producer.inc"
+ #include "native.inc"
+ 
++// The module waits for the slot itself. This is for the rest: one report more
++// costs nothing, one less leaves XNU with the last one for another half second.
++static ssize_t yw_report_io(int fd, struct yw_station_packet *p, int out)
++{
++    ssize_t n = -1;
++    for (int i = 0; i < 5; ++i) {
++        n = out ? write(fd, p, sizeof *p) : read(fd, p, sizeof *p);
++        if (n >= 0 || (errno != EAGAIN && errno != EINTR)) break;
++        os_sleep(0, 1000);
++    }
++    return n;
++}
++
+ static void yw_report_radio(struct wpa_global *global)
+ {
+     struct yw_station_packet p;
+@@ -79,11 +95,11 @@
+     if (yw_dhcp.active && !yw_current_owner(sta)) yw_lease_release();
+     int fd = yw_device(O_RDWR);
+     if (fd < 0) return;
+-    ssize_t n = read(fd, &p, sizeof p);
++    ssize_t n = yw_report_io(fd, &p, 0);
+     if (n == sizeof p && p.report.radio.abi == YW_STATION_ABI &&
+         p.report.radio.status == YW_STALE) {
+         yw_station_sample(sta, &p);
+-        if (write(fd, &p, sizeof p) == sizeof p) {
++        if (yw_report_io(fd, &p, 1) == sizeof p) {
+             reported = p.report.station;
+             yw_native_radio(sta);
+         }
+@@ -252,6 +268,8 @@
+         answer->status = YW_ERROR;
+         publishing = 1;
+         yw_publish();
++    } else {
++        operation.passive = job.reserved[0];
+     }
+ }
+ 
+--- a/scan.h
++++ b/scan.h
+@@ -17,6 +17,7 @@
+     unsigned count, pages, skipped;
+     uint32_t next;
+     int64_t until_ms;
++    int passive;            // listen only, set between open and the first step
+     struct yw_bss *records;
+ };
+ // Caller supplies YW_SCAN_MAX records. Use an existing host event loop:
+--- a/scan.c
++++ b/scan.c
+@@ -198,7 +198,7 @@
+     }
+     if (!strcmp(buf, "FAIL-BUSY\n")) return -EBUSY;
+     if (strcmp(buf, "OK\n")) return -EPROTO;
+-    if (s->phase == YW_ATTACH) return request(s, "SCAN", YW_START);
++    if (s->phase == YW_ATTACH) return request(s, s->passive ? "SCAN passive=1" : "SCAN", YW_START);
+     if (s->phase != YW_START) return -EPROTO;
+     s->phase = YW_WAIT;
+     return 0;

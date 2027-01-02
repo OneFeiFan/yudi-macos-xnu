@@ -8,8 +8,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -131,20 +134,32 @@ func step(now, top int, up bool) int {
 const (
 	keyDown, keyUp = 224, 225 // KEY_BRIGHTNESSDOWN, KEY_BRIGHTNESSUP
 	keyPower       = 116
+	keyWakeup      = 143
+	volumeDown     = 114
+	volumeUp       = 115
 	evKey          = 1
+	powerSleep     = 32 // YUDI_POWER_SLEEP
 )
+
+// media are the keys that macOS takes from any keyboard: mute, volume, next,
+// play and previous. The display leaves them alone.
+var media = []int{113, volumeDown, volumeUp, 163, 164, 165}
+
+type record struct {
+	Type, Code uint16
+	Value      int32
+}
+
+func encode(records ...record) []byte {
+	var out bytes.Buffer
+	binary.Write(&out, binary.LittleEndian, records)
+	return out.Bytes()
+}
 
 // tap is a press of Shift in the input stream. It wakes macOS from sleep and
 // does nothing in any program.
 func tap() []byte {
-	var out bytes.Buffer
-	for _, e := range [4][3]int32{{evKey, 42, 1}, {}, {evKey, 42, 0}, {}} {
-		binary.Write(&out, binary.LittleEndian, struct {
-			Type, Code uint16
-			Value      int32
-		}{uint16(e[0]), uint16(e[1]), e[2]})
-	}
-	return out.Bytes()
+	return encode(record{evKey, 42, 1}, record{}, record{evKey, 42, 0}, record{})
 }
 
 // At this charge macOS is shut down in good order. It may be asleep while Linux
@@ -178,9 +193,144 @@ func ask(stop string) error {
 	return f.Close()
 }
 
-// watchKeys follows one input node that has a brightness or the power key, until
-// it is gone. light is empty without a backlight to set.
-func watchKeys(f io.Reader, light string, wake func()) {
+// panel tells whether the screen is lit, from the connector that the display
+// takes off its CRTC for sleep. known is false without such a file.
+func panel(sys string) (lit, known bool) {
+	files, _ := filepath.Glob(filepath.Join(sys, "class/drm/card*-*/enabled"))
+	for _, f := range files {
+		if b, err := os.ReadFile(f); err == nil {
+			known = true
+			lit = lit || strings.TrimSpace(string(b)) == "enabled"
+		}
+	}
+	return
+}
+
+// keys serves what the keyboards and the tablet's own buttons have beside
+// letters. Every node has a goroutine, the state is common: the two volume
+// buttons of the tablet are two nodes.
+type keys struct {
+	sync.Mutex
+	out   io.Writer
+	sys   string
+	light string       // empty without a backlight to set
+	down  map[int]bool // the tablet's volume buttons, as they are
+	sent  map[int]int  // pressed in macOS, from that many nodes
+	both  bool         // both volume buttons ask for a shutdown, see panel.c
+}
+
+func (k *keys) send(code int, press bool) {
+	n := k.sent[code]
+	if press {
+		k.sent[code]++
+	} else if n > 0 {
+		k.sent[code]--
+	}
+	switch {
+	case press && n == 0:
+		k.out.Write(encode(record{evKey, uint16(code), 1}, record{}))
+	case !press && n == 1:
+		k.out.Write(encode(record{evKey, uint16(code), 0}, record{}))
+	}
+}
+
+func (k *keys) brightness(up bool) {
+	now, ok1 := number(filepath.Join(k.light, "brightness"))
+	top, ok2 := number(filepath.Join(k.light, "max_brightness"))
+	// 0: the display turned the panel off. Leave it to that.
+	if k.light != "" && ok1 && ok2 && now > 0 && top > 0 {
+		os.WriteFile(filepath.Join(k.light, "brightness"), []byte(strconv.Itoa(step(now, top, up))), 0)
+	}
+}
+
+// volume keeps the pair apart from the single buttons. What the first one of a
+// pair has begun ends when the second comes, and both have to go up again.
+func (k *keys) volume(code int, press bool, mine map[int]bool) bool {
+	k.down[code] = press
+	if k.down[volumeUp] && k.down[volumeDown] {
+		k.both = true
+		for _, c := range []int{volumeUp, volumeDown} {
+			for k.sent[c] > 0 {
+				k.send(c, false)
+			}
+			delete(mine, c)
+		}
+	}
+	if k.both {
+		k.both = k.down[volumeUp] || k.down[volumeDown]
+		return false
+	}
+	return true
+}
+
+// served are the keys that event has something to do for.
+var served = append([]int{keyUp, keyDown, keyPower}, media...)
+
+func (k *keys) event(code, value int, mine map[int]bool) {
+	if !slices.Contains(served, code) {
+		return // letters are the display's, and too many to look at the panel for
+	}
+	k.Lock()
+	defer k.Unlock()
+	lit, known := panel(k.sys)
+	switch {
+	case (code == keyUp || code == keyDown) && value != 0:
+		k.brightness(code == keyUp)
+	case code == keyPower && value == 1:
+		// Unknown counts as dark: a key that only wakes is better than one
+		// that cannot.
+		if lit {
+			fmt.Println("YUDI_KEY_POWER sleep")
+			k.out.Write(encode(record{powerType, powerSleep, 1}))
+		} else {
+			fmt.Println("YUDI_KEY_POWER wake")
+			k.out.Write(tap())
+		}
+	case slices.Contains(media, code) && value != 2:
+		if (code == volumeUp || code == volumeDown) && !k.volume(code, value == 1, mine) {
+			return
+		}
+		if value == 1 {
+			// In the dark it would wake macOS, and nobody sees what it does.
+			if (lit || !known) && !mine[code] {
+				mine[code] = true
+				k.send(code, true)
+			}
+		} else if mine[code] {
+			delete(mine, code)
+			k.send(code, false)
+		}
+	}
+}
+
+// glass is the touch screen's node. In the dark its firmware looks for two taps
+// of a finger and reports them as one key. All its other gestures report the
+// power key, asked for or not, and mean nothing here.
+func (k *keys) glass(code, value int) {
+	if code != keyWakeup || value != 1 {
+		return
+	}
+	k.Lock()
+	defer k.Unlock()
+	if lit, _ := panel(k.sys); !lit {
+		fmt.Println("YUDI_KEY_TOUCH wake")
+		k.out.Write(tap())
+	}
+}
+
+// watch follows one input node until it is gone, and lets go of its keys then.
+func (k *keys) watch(f io.Reader, touch bool) {
+	mine := map[int]bool{}
+	defer func() {
+		k.Lock()
+		defer k.Unlock()
+		for code := range mine {
+			if code == volumeUp || code == volumeDown {
+				k.down[code] = false
+			}
+			k.send(code, false)
+		}
+	}()
 	b := make([]byte, 24*16)
 	for {
 		n, err := f.Read(b)
@@ -188,29 +338,58 @@ func watchKeys(f io.Reader, light string, wake func()) {
 			return
 		}
 		for e := b[:n]; len(e) >= 24; e = e[24:] {
-			code, value := binary.LittleEndian.Uint16(e[18:]), binary.LittleEndian.Uint32(e[20:])
-			if binary.LittleEndian.Uint16(e[16:]) != evKey || value == 0 {
+			if binary.LittleEndian.Uint16(e[16:]) != evKey {
 				continue
 			}
-			if code == keyPower && value == 1 {
-				wake()
-			}
-			if light == "" || code != keyUp && code != keyDown {
-				continue
-			}
-			now, ok1 := number(filepath.Join(light, "brightness"))
-			top, ok2 := number(filepath.Join(light, "max_brightness"))
-			// 0: the display turned the panel off. Leave it to that.
-			if ok1 && ok2 && now > 0 && top > 0 {
-				os.WriteFile(filepath.Join(light, "brightness"), []byte(strconv.Itoa(step(now, top, code == keyUp))), 0)
+			code, value := int(binary.LittleEndian.Uint16(e[18:])), int(int32(binary.LittleEndian.Uint32(e[20:])))
+			if touch {
+				k.glass(code, value)
+			} else {
+				k.event(code, value, mine)
 			}
 		}
 	}
 }
 
-func hasKey(f *os.File, keys ...int) bool {
+// twoTaps makes the stock touch driver listen in the dark instead of going to
+// deep sleep: /dev/xiaomi-touch of xiaomi_touch.ko, SET_CUR_VALUE of
+// Touch_Doubletap_Mode. Android sets the same for "double tap to wake". The
+// driver takes 256 numbers, the first one is not for it.
+func twoTaps(dev string, on int32) error {
+	const setValue, doubleTap = 0x5400, 14
+	arg := [256]int32{0, doubleTap, on}
+	return ioctl(filepath.Join(dev, "xiaomi-touch"), setValue, uintptr(unsafe.Pointer(&arg[0])))
+}
+
+// onlyKeys keeps what is not a key from waking this program: a finger on the glass
+// reports 240 times a second. Without it the events are only skipped.
+func onlyKeys(f *os.File, codes ...int) {
+	type mask struct {
+		kind, size uint32
+		codes      uint64
+	}
+	const evAbs, evMsc, set = 3, 4, 0x40104593 // EVIOCSMASK
+	var keep [96]byte
+	for _, c := range codes {
+		keep[c/8] |= 1 << (c % 8)
+	}
+	none := [8]byte{}
+	for _, m := range []struct {
+		kind uint32
+		bits []byte
+	}{{evKey, keep[:]}, {evAbs, none[:]}, {2, none[:]}, {evMsc, none[:]}} {
+		arg := mask{m.kind, uint32(len(m.bits)), uint64(uintptr(unsafe.Pointer(&m.bits[0])))}
+		syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), set, uintptr(unsafe.Pointer(&arg)))
+		runtime.KeepAlive(m.bits)
+	}
+}
+
+func hasKey(f *os.File, keys ...int) bool { return has(f, evKey, keys...) }
+
+// has: whether the node can report one of these codes of a kind.
+func has(f *os.File, kind uintptr, keys ...int) bool {
 	var bits [96]byte
-	_, _, e := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), 0x80004520|uintptr(len(bits))<<16|evKey, uintptr(unsafe.Pointer(&bits[0]))) // EVIOCGBIT
+	_, _, e := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), 0x80004520|uintptr(len(bits))<<16|kind, uintptr(unsafe.Pointer(&bits[0]))) // EVIOCGBIT
 	for _, key := range keys {
 		if e == 0 && bits[key/8]&(1<<(key%8)) != 0 {
 			return true
@@ -233,7 +412,7 @@ func identity(path string) (n node, ok bool) {
 	return node{uint64(st.Ino), int64(st.Ctim.Sec), int64(st.Ctim.Nsec)}, true
 }
 
-// gauge tells macOS about the battery and serves the brightness and power keys
+// gauge tells macOS about the battery and serves the keys beside the letters
 // until the module that runs macOS is gone. stop asks for a shutdown.
 func gauge(sys, dev, stop string, each time.Duration) error {
 	param := filepath.Join(sys, "module/xnu/parameters/input_in")
@@ -254,11 +433,16 @@ func gauge(sys, dev, stop string, each time.Duration) error {
 	}
 	defer out.Close()
 	lights, _ := filepath.Glob(filepath.Join(sys, "class/backlight/*"))
-	light := ""
+	buttons := &keys{out: out, sys: sys, down: map[int]bool{}, sent: map[int]int{}}
 	if len(lights) == 1 {
-		light = lights[0]
+		buttons.light = lights[0]
 	}
-	wake := func() { out.Write(tap()) }
+	if err := twoTaps(dev, 1); err != nil {
+		fmt.Println("YUDI_TOUCH_WAKE_UNAVAILABLE", err)
+	} else {
+		fmt.Println("YUDI_TOUCH_WAKE on")
+		defer twoTaps(dev, 0)
+	}
 	// Every node is opened once, not every five seconds: opening one can power
 	// up its device.
 	known := map[string]node{}
@@ -286,7 +470,7 @@ func gauge(sys, dev, stop string, each time.Duration) error {
 			switch low.add(b) {
 			case wakeAt: // the shutdown needs macOS awake
 				fmt.Printf("YUDI_POWER_LOW percent=%d\n", b[percent])
-				wake()
+				out.Write(tap())
 			case stopAt:
 				if err := ask(stop); err != nil {
 					fmt.Println("YUDI_POWER_STOP_FAILED", err)
@@ -307,11 +491,18 @@ func gauge(sys, dev, stop string, each time.Duration) error {
 				continue
 			}
 			known[n] = id
-			if !hasKey(f, keyUp, keyPower) {
+			const slot = 0x2f // ABS_MT_SLOT
+			touch := has(f, 3, slot) && hasKey(f, keyWakeup)
+			if !touch && !hasKey(f, served...) {
 				f.Close()
 				continue
 			}
-			go func() { watchKeys(f, light, wake); f.Close(); closed <- n }()
+			if touch {
+				onlyKeys(f, keyWakeup)
+			} else {
+				onlyKeys(f, served...)
+			}
+			go func() { buttons.watch(f, touch); f.Close(); closed <- n }()
 		}
 		for wait := time.After(each); wait != nil; {
 			select {

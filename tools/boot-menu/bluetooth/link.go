@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -32,6 +33,7 @@ type link struct {
 	ack         chan struct{}
 	done        chan error
 	sent        time.Time
+	tap         *penTap
 
 	stats                        sync.Mutex
 	wakes, calls, silent, broken int
@@ -125,8 +127,10 @@ func (l *link) fromChip() error {
 				b = b[1:]
 				continue
 			}
-			if _, err := l.host.Write(b[:n]); err != nil {
-				return err
+			if l.tap == nil || l.tap.fromChip(b[:n]) {
+				if _, err := l.host.Write(b[:n]); err != nil {
+					return err
+				}
 			}
 			b = b[n:]
 		}
@@ -177,6 +181,9 @@ func (l *link) fromHost() error {
 			if err := l.wake(); err != nil {
 				return err
 			}
+			if l.tap != nil { // before the answer can come
+				l.tap.fromHost(b[:n])
+			}
 			// In one piece: an answer to a call may not end up inside it.
 			if err := l.raw(b[:n]); err != nil {
 				return err
@@ -204,12 +211,12 @@ func openPTY() (master, slave *os.File, err error) {
 }
 
 // attach gives the running controller to the kernel and returns its hci index.
-func (u *uart) attach() (*link, int, error) {
+func (u *uart) attach(t *penTap) (*link, int, error) {
 	host, slave, err := openPTY()
 	if err != nil {
 		return nil, 0, fmt.Errorf("没有可用的虚拟终端：%w", err)
 	}
-	l := &link{u: u, host: host, slave: slave, ack: make(chan struct{}, 1), done: make(chan error, 2)}
+	l := &link{u: u, host: host, slave: slave, tap: t, ack: make(chan struct{}, 1), done: make(chan error, 2)}
 	s := &uart{f: slave}
 	if err = s.speed(fastBaud, false); err != nil {
 		return l, 0, err
@@ -222,10 +229,43 @@ func (u *uart) attach() (*link, int, error) {
 	return l, n, err
 }
 
+// hand gives the running controller to macOS: /dev/xnu-bt of xnu.ko, wire-host.h.
+func (u *uart) hand(path string, address string, t *penTap) (*link, error) {
+	var host *os.File
+	var err error
+	for range 1200 { // the chip may be faster than macOS
+		if host, err = os.OpenFile(path, os.O_RDWR|syscall.O_NONBLOCK, 0); err == nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("macOS 没有提供蓝牙通道：%w", err)
+	}
+	a, err := parseAddress(address)
+	if err != nil {
+		host.Close()
+		return nil, err
+	}
+	slices.Reverse(a) // as it is written
+	l := &link{u: u, host: host, tap: t, ack: make(chan struct{}, 1), done: make(chan error, 2)}
+	u.flush()
+	u.f.SetDeadline(time.Time{})
+	const ready = 1<<30 | 6<<16 | 'Y'<<8 | 0x42 // BT_READY
+	if _, err = (&uart{f: host}).ioctl(ready, uintptr(unsafe.Pointer(&a[0]))); err != nil {
+		return l, err
+	}
+	go func() { l.done <- l.fromChip() }()
+	go func() { l.done <- l.fromHost() }()
+	return l, nil
+}
+
 func (l *link) detach() {
-	line := int32(0) // N_TTY
-	(&uart{f: l.slave}).ioctl(tiocsetd, uintptr(unsafe.Pointer(&line)))
-	l.slave.Close()
+	if l.slave != nil {
+		line := int32(0) // N_TTY
+		(&uart{f: l.slave}).ioctl(tiocsetd, uintptr(unsafe.Pointer(&line)))
+		l.slave.Close()
+	}
 	l.host.Close()
 	l.u.close()
 }

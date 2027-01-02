@@ -50,6 +50,23 @@ def amp_probe(probe, module, meta, *, required=False):
     return probe
 
 
+# What xnu.ko shares with one driver of macOS each: the memory for sound, the
+# packets of the Bluetooth controller and those of a USB device.
+SHARED=(('rec_audio','XnuShm','sound'),('rec_bt','XnuBluetooth','Bluetooth'),('rec_usb','XnuUsb','USB'))
+
+
+def shared_probe(probe, module, guest):
+    """Switch on what both sides know about."""
+    marker = 'echo "FKI_REC_CPU cpus=$rec_cpus cpu_first=$rec_first"\n'
+    options = ''
+    for option, driver, what in SHARED:
+        host = f'parmtype={option}:bool\0'.encode() in module
+        need(host == (b'org.xnulinux.driver.'+driver.encode() in guest), what+' in only one of KC and xnu.ko')
+        need(option+'=' not in probe, 'duplicate option for '+what)
+        options += f'set -- "$@" {option}=1\n' if host else ''
+    return change(probe, marker, marker + options) if options else probe
+
+
 def bind_kernel(kit,slot,probe,meta,kernel,base_boot,selector):
     """Pair this exact kernel, recovery, module and new KC, including its bootstrap."""
     pair=runpy.run_path(str(EXCLUSIVE/'pair.py'))
@@ -99,6 +116,28 @@ def carry(kit,pins):
          '|keep)' in (kit/'rec/yudi-bt.sh').read_text(),'Bluetooth script does not fit its launcher')
 
 
+def usb(kit,pins,program):
+    """New in the kit: who hands a USB device over, started like the keyboard."""
+    need(program.is_file() and b'/dev/xnu-chan2' in program.read_bytes(),'need xnu-usb')
+    for name,source in (('rec/yudi-usb.sh',HERE.parent/'usb/yudi-usb.sh'),('rec/xnu-usb',program)):
+        need(name not in pins,'already there: '+name)
+        shutil.copyfile(source,kit/name)
+        pins[name]=digest(kit/name)
+    (kit/'rec/xnu-usb').chmod(0o700)
+    path=kit/'start-main.sh'
+    path.write_text(change(path.read_text(),'    for accessory in keyboard bt; do\n','    for accessory in keyboard bt usb; do\n'))
+
+
+def station(kit,pins,probe,source):
+    """REC's half of the Wi-Fi fixes. The base kit has the program from before."""
+    name='rec-wifi/wpa_supplicant'
+    need(name in pins and (kit/name).is_file(),'missing in base '+name)
+    need(source.is_file() and b'SCAN passive=1' in source.read_bytes(),'need the current wpa_supplicant')
+    old,pins[name]=pins[name],digest(source)
+    shutil.copyfile(source,kit/name)
+    return probe.replace(old,pins[name])
+
+
 def launch(kit):
     path=kit/'start-main.sh'
     s=change(path.read_text(),"""require 'display bridge' test -x "$here/bin/display-bridge" """.rstrip(),
@@ -146,10 +185,13 @@ def build(base,inputs,out,kernel,base_boot,selector):
     display=(inputs/'display/yudi-native-display').read_bytes()
     module=(inputs/'modules/xnu.ko').read_bytes()
     need(kc['vendor_corecrypto_text_measurement'] and kc['nfs'] and kc['fki_loans'] and
-         kc['kc_sha256']==sha256(guest).hexdigest() and len(kc['driver_entries'])==7 and
+         kc['kc_sha256']==sha256(guest).hexdigest() and len(kc['driver_entries'])==10 and
+         kc['driver_entries'][-3:]==['org.xnulinux.driver.'+n for n in ('XnuShm','XnuBluetooth','XnuUsb')] and
          b'YUDI_PANEL_READY ' in guest,'unverified guest')
     need(b'linux64: system sleep' in guest and b'XnuInput: battery ' in guest,
          'KC missing system sleep or battery support')
+    need((b'XnuInput: trackpad ' in guest)==(b'YUDI_TRACKPAD_CLASSIC' in display),
+         'the trackpad needs matching KC and display')
     need(b'xnu: FKI staging cleared' in module, 'module missing compact staging')
     need(panel['schema']=='rec-panel-v1' and panel['sha256']==sha256(display).hexdigest(),
          'unverified consumer')
@@ -195,12 +237,16 @@ def build(base,inputs,out,kernel,base_boot,selector):
             pins[target]=new
             shutil.copyfile(inputs/src,kit/target)
         need(b'YUDI_POWER percent=' in (kit/'rec/yudi-bt').read_bytes(),'missing power service')
+        need(b'/dev/xiaomi-touch' in (kit/'rec/yudi-bt').read_bytes() and b'pen-state' in (kit/'rec/yudi-bt').read_bytes(),
+             'need the current yudi-bt')
+        probe=station(kit,pins,probe,inputs/'service/wpa_supplicant')
         probe=bind_kernel(kit,slot,probe,meta,kernel,base_boot,selector)
-        probe=amp_probe(probe,module,meta)
+        probe=shared_probe(amp_probe(probe,module,meta),module,guest)
         (kit/'boot-probe.sh').write_text(change(probe,'yudi-shared-copy-only=1',
-                                               'yudi-shared-copy-only=1 yudi-panel-direct=1'))
+                                               'yudi-shared-copy-only=1 yudi-panel-direct=1 xnuusb=1'))
         receipt.update(kernel=kc['kernel_sha256'],scanout='panel-direct-v3',panel_abi='59504434')
         carry(kit,pins)
+        usb(kit,pins,inputs/'service/xnu-usb')
         write(kit/'NATIVE-INPUT.json',receipt)
         launch(kit)
         need('name=power' in (kit/'start-main.sh').read_text() and

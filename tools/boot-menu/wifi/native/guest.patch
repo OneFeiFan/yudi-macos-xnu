@@ -659,3 +659,63 @@
      __builtin_memcpy(out, &caps, sizeof caps);
      return kIOReturnSuccess;
  }
+--- a/wcl-scan.h
++++ b/wcl-scan.h
+@@ -25,7 +25,7 @@
+     return 1;
+ }
+ struct yw_filter {
+-    unsigned char name[32], name_len, addr[6], directed, limited;
++    unsigned char name[32], name_len, addr[6], directed, limited, passive;
+     unsigned char channels[197];
+ };
+ struct yw_message {
+@@ -46,10 +46,10 @@
+     const unsigned kind = yw_u32(src + 64);
+     const unsigned len = yw_u32(src + 28);
+     if (len > 32 || !kind || kind > 4 || n > 400 || n > (bytes - 88) / 12) return -1;
+-    // Passive scans need a host operation that cannot transmit probe frames.
+-    // Never silently replace a passive request with our current active scan.
+-    if (kind == 2) return -2;
+     __builtin_memset(out, 0, sizeof(*out));
++    // REC then sends no probe either. airportd begins with these, and a
++    // refusal is -3903 to it: it tries again and again over an empty list.
++    out->passive = kind == 2;
+     out->name_len = (unsigned char)len;
+     __builtin_memcpy(out->name, src + 32, len);
+     __builtin_memcpy(out->addr, src + 20, 6);
+--- a/scan-client.h
++++ b/scan-client.h
+@@ -30,6 +30,7 @@
+ }
+ unsigned yudi_wifi_query(struct yw_query *, unsigned, unsigned);
+ unsigned yudi_wifi_begin(struct yw_client *);
++unsigned yudi_wifi_listen(struct yw_client *);
+ unsigned yudi_wifi_join(struct yw_client *, const struct yw_target *, const struct yw_credential *);
+ unsigned yudi_wifi_next(struct yw_client *);
+ unsigned yudi_wifi_stop(struct yw_client *);
+--- a/scan-client.c
++++ b/scan-client.c
+@@ -1,15 +1,20 @@
+ // SPDX-License-Identifier: MIT
+ #include "scan-client.h"
+ 
+-unsigned yudi_wifi_begin(struct yw_client *s)
++static unsigned begin(struct yw_client *s, unsigned passive)
+ {
+     if (s->active) return YW_BUSY;
+-    unsigned r = yudi_wifi_query(&s->request, YW_BEGIN, 0);
++    unsigned r = yudi_wifi_query(&s->request, YW_BEGIN, passive);
+     s->active = r == YW_PENDING;
+     s->next = s->total = 0;
+     return r;
+ }
+ 
++unsigned yudi_wifi_begin(struct yw_client *s) { return begin(s, 0); }
++
++// Without probe requests.
++unsigned yudi_wifi_listen(struct yw_client *s) { return begin(s, 1); }
++
+ unsigned yudi_wifi_join(struct yw_client *s, const struct yw_target *t, const struct yw_credential *c)
+ {
+     if (!yw_target_ok(t) || !yw_credential_ok(c)) return YW_ERROR;

@@ -54,6 +54,29 @@ static void native(IOService &provider)
         assert(!b[68] && b[69]==4 && !memcmp(b+70,"test",4));
         for (unsigned i=82;i<sizeof r.b.data;i++) assert(!b[i]);
     };
+    {   // The menu's bars and the rate. REC's last word holds while it writes the next.
+        const unsigned flags=radioFlags, status=radioStatus;
+        apple80211_rssi_data rssi; apple80211_rate_data rate;
+        auto ask=[&](IOReturn a, IOReturn b) {
+            memset(&rssi,0xa5,sizeof rssi); memset(&rate,0xa5,sizeof rate);
+            assert(s->getRSSI(&rssi)==a && s->getRATE(&rate)==b);
+            assert(rate.v[3]==int(0xa5a5a5a5));         // the family's buffer is longer, the answer is not
+        };
+        assert(s->getRSSI(nullptr)==kIOReturnBadArgument && s->getRATE(nullptr)==kIOReturnBadArgument);
+        radioStatus=YW_READY; radioFlags=YW_RADIO_ON;
+        ask(kIOReturnNotReady,kIOReturnNotReady);
+        assert(!rssi.v[1] && !rate.v[1]);
+        radioFlags=YW_RADIO_ON|YW_RADIO_ASSOC|YW_RADIO_SIGNAL|866u<<16; radioDbm=-57;
+        ask(kIOReturnSuccess,kIOReturnSuccess);
+        const int expected[13]={1,1,0,-57,0,0,0,-57};   // version, radios, dBm, first chain, all
+        assert(!memcmp(rssi.v,expected,sizeof expected) && rate.v[0]==1 && rate.v[1]==1 && rate.v[2]==866);
+        radioStatus=YW_BUSY; ask(kIOReturnSuccess,kIOReturnSuccess);
+        assert(rssi.v[7]==-57 && rate.v[2]==866);
+        radioStatus=YW_STALE; ask(kIOReturnNotReady,kIOReturnNotReady);
+        radioStatus=YW_READY; radioFlags=YW_RADIO_ON|YW_RADIO_ASSOC; radioDbm=0;
+        ask(kIOReturnNotReady,kIOReturnNotReady);       // linked, and the driver does not say
+        radioFlags=flags; radioStatus=status;
+    }
     assert(s->getWCL_EXTENDED_BSS_INFO(nullptr)==kIOReturnBadArgument);
     assert(s->setWCL_UPDATE_FAST_LANE(nullptr)==kIOReturnBadArgument);
     apple80211_fastlane enabled{1,1};

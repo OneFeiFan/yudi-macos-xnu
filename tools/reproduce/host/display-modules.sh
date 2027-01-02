@@ -98,6 +98,10 @@ PY_MODULE
     apply_host_patch "$gpu/host/xnu-ko.patch"
     if (( exclusive )); then
         patch -s --batch --forward --fuzz=0 -d "$module" -p1 < "$x/fki-memory/panel-host.patch"
+        cp "$project/tools/boot-native/audio-owner"/audio-{abi,state,host}.h "$module/"
+        patch -s --batch --forward --fuzz=0 -d "$module" -p1 < "$x/fki-memory/sound-host.patch"
+        cp "$x/fki-memory/wire-host.h" "$x/kexts/include/wire-abi.h" "$module/"
+        python3 -IB "$x/fki-memory/wire-host.py" "$module/xnu_main.c"
         profile=$(cat "$ack/exclusive-mib")
         if [[ $profile == 12608 ]]; then
             cp "$pool/compact.h" "$module/fox-claim.h"

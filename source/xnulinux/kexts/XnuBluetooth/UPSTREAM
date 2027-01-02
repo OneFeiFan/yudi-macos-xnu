@@ -1,0 +1,10 @@
+QbtTty.c, qbt_transport.h, Sm8750BtTtyState.h, ErhaiBtHciShim.h and HciH4.h are
+unchanged files of https://github.com/yzddmr6/onepluspad-2pro-macos at
+58fbb28c3de8e10b79753f79461ecf30169f9f17, drivers/soc/bluetooth.
+BSD-2-Clause-Patent. Copyright (c) 2026 Leo Zhang, breezeczz, yzddmr6 and the
+UniXNU contributors. They come from lenzhang/UniXNU-xiaomipad8pro 3365412 and
+breezeczz/UniXNU-caihong 53670d2, as the files say.
+
+They give macOS's own bluetoothd, unmodified, a serial controller at
+/dev/cu.BLTH and answer its vendor commands for Broadcom chips. XnuBluetooth.cpp
+is ours and only carries packets between them and REC (wire-abi.h).

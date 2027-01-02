@@ -32,9 +32,9 @@ enum : uint16_t { evSyn = 0, evKey = 1, evRel = 2, evAbs = 3, synReport = 0 };
 enum : uint16_t { absX = 0x00, absY = 0x01, relHWheel = 0x06, relWheel = 0x08, relWheelHiRes = 0x0b, relHWheelHiRes = 0x0c,
                   btnLeft = 0x110, btnRight = 0x111, btnMiddle = 0x112, btnTouch = 0x14a };
 #if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
-enum class Kind : uint8_t { keyboard, tablet, pen };
+enum class Kind : uint8_t { keyboard, tablet, buttons, pen };
 #else
-enum class Kind : uint8_t { keyboard, tablet };
+enum class Kind : uint8_t { keyboard, tablet, buttons };
 #endif
 constexpr unsigned pollMs = 4;
 constexpr long noInputSource = -19;   // Linux's -ENODEV (linux64_input_read): the host has no input source
@@ -81,6 +81,14 @@ const uint8_t tabletDescriptor[] = {
   0xc0, 0xc0,
 };
 
+// Volume and playback, as the same keys of Apple's keyboards report them. Linux key code of each bit.
+const uint8_t buttonsDescriptor[] = {
+  0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x06,
+  0x09, 0xe9, 0x09, 0xea, 0x09, 0xe2, 0x09, 0xcd, 0x09, 0xb5, 0x09, 0xb6, 0x81, 0x02,
+  0x95, 0x02, 0x81, 0x01, 0xc0,
+};
+const uint16_t buttonKeys[6] = {115, 114, 113, 164, 163, 165};   // up, down, mute, play, next, previous
+
 struct Event { uint16_t type, code; int32_t value; };
 static_assert(sizeof(Event) == 8, "evdev record");
 
@@ -107,35 +115,36 @@ public:
 #if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
     if (fKind == Kind::pen) return OSString::withCString("xnulinux Pen");
 #endif
-    return OSString::withCString(fKind == Kind::keyboard ? "xnulinux Keyboard" : "xnulinux Tablet");
+    return OSString::withCString(fKind == Kind::buttons ? "xnulinux Buttons" : fKind == Kind::keyboard ? "xnulinux Keyboard" : "xnulinux Tablet");
   }
   OSNumber *newVendorIDNumber() const override { return OSNumber::withNumber(0x1209, 32); }   // pid.codes' open-source vendor ID
 #if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
   OSNumber *newProductIDNumber() const override
   {
     if (fKind == Kind::pen) return OSNumber::withNumber(0x5804, 32);
-    return OSNumber::withNumber(fKind == Kind::keyboard ? 0x5801 : 0x5802, 32);
+    return OSNumber::withNumber(fKind == Kind::buttons ? 0x5805 : fKind == Kind::keyboard ? 0x5801 : 0x5802, 32);
   }
   OSNumber *newLocationIDNumber() const override
   {
     if (fKind == Kind::pen) return OSNumber::withNumber(0x58550004, 32);
-    return OSNumber::withNumber(fKind == Kind::keyboard ? 0x58550001 : 0x58550002, 32);
+    return OSNumber::withNumber(fKind == Kind::buttons ? 0x58550005 : fKind == Kind::keyboard ? 0x58550001 : 0x58550002, 32);
   }
   OSNumber *newPrimaryUsagePageNumber() const override
   {
     if (fKind == Kind::pen) return OSNumber::withNumber(0x0d, 32);
-    return OSNumber::withNumber(kHIDPage_GenericDesktop, 32);
+    return OSNumber::withNumber(fKind == Kind::buttons ? kHIDPage_Consumer : kHIDPage_GenericDesktop, 32);
   }
 #else
-  OSNumber *newProductIDNumber() const override { return OSNumber::withNumber(fKind == Kind::keyboard ? 0x5801 : 0x5802, 32); }
-  OSNumber *newLocationIDNumber() const override { return OSNumber::withNumber(fKind == Kind::keyboard ? 0x58550001 : 0x58550002, 32); }
-  OSNumber *newPrimaryUsagePageNumber() const override { return OSNumber::withNumber(kHIDPage_GenericDesktop, 32); }
+  OSNumber *newProductIDNumber() const override { return OSNumber::withNumber(fKind == Kind::buttons ? 0x5805 : fKind == Kind::keyboard ? 0x5801 : 0x5802, 32); }
+  OSNumber *newLocationIDNumber() const override { return OSNumber::withNumber(fKind == Kind::buttons ? 0x58550005 : fKind == Kind::keyboard ? 0x58550001 : 0x58550002, 32); }
+  OSNumber *newPrimaryUsagePageNumber() const override { return OSNumber::withNumber(fKind == Kind::buttons ? kHIDPage_Consumer : kHIDPage_GenericDesktop, 32); }
 #endif
   OSNumber *newPrimaryUsageNumber() const override
   {
 #if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
     if (fKind == Kind::pen) return OSNumber::withNumber(0x02, 32);
 #endif
+    if (fKind == Kind::buttons) return OSNumber::withNumber(kHIDUsage_Csmr_ConsumerControl, 32);
     return OSNumber::withNumber(fKind == Kind::keyboard ? kHIDUsage_GD_Keyboard : kHIDUsage_GD_Mouse, 32);
   }
 };
@@ -146,6 +155,10 @@ IOReturn XnuHIDDevice::newReportDescriptor(IOMemoryDescriptor **descriptor) cons
 {
   const uint8_t *bytes = fKind == Kind::keyboard ? keyboardDescriptor : tabletDescriptor;
   size_t length = fKind == Kind::keyboard ? sizeof(keyboardDescriptor) : sizeof(tabletDescriptor);
+  if (fKind == Kind::buttons) {
+    bytes = buttonsDescriptor;
+    length = sizeof(buttonsDescriptor);
+  }
 #if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
   if (fKind == Kind::pen) {
     bytes = yudiPenDescriptor;
@@ -349,10 +362,15 @@ private:
 
 OSDefineMetaClassAndStructors(XnuBattery, IOPMPowerSource)
 
+#include "XnuTrackpad.h"
+
 class XnuInput : public IOService {
   OSDeclareDefaultStructors(XnuInput)
 
   XnuHIDDevice *fKeyboard = nullptr, *fTablet = nullptr;
+  XnuHIDDevice *fMedia = nullptr;   // volume and playback
+  uint8_t fPressed = 0, fReported = 0;
+  void buttonsReport();
 #if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
   XnuHIDDevice *fPen = nullptr;     // yudi_pen_hid=1: a plain HID pen, a pointer without pressure
   XnuPen *fPenEvents = nullptr;
@@ -372,6 +390,9 @@ class XnuInput : public IOService {
   int32_t fX = 0, fY = 0, fWheel = 0, fPan = 0;
   uint8_t fButtons = 0, fLastTablet[7] = {};
   bool fFirstTablet = true;
+  XnuTrackpad *fPad = nullptr;      // from the first word of a touchpad on
+  YudiPad fPadFrame;
+  void padEvent(const Event &e);
   Event fEvents[64];
 
   XnuHIDDevice *makeDevice(Kind kind);
@@ -449,6 +470,9 @@ bool XnuInput::start(IOService *provider)
       linuxToHid[hidToLinux[usage]] = static_cast<uint8_t>(usage);
   fKeyboard = makeDevice(Kind::keyboard);
   fTablet = makeDevice(Kind::tablet);
+  fMedia = makeDevice(Kind::buttons);
+  if (!fMedia)
+    IOLog("XnuInput: no volume keys\n");
   fScroll = makeService<XnuScroll>();
   if (!fKeyboard || !fTablet || !fScroll) {
     IOLog("XnuInput: cannot start the HID devices (keyboard %p, tablet %p, scroll %p)\n", fKeyboard, fTablet, fScroll);
@@ -508,8 +532,35 @@ void XnuInput::penReport()
   }
 }
 #endif
+void XnuInput::buttonsReport()
+{
+  if (!fMedia || fPressed == fReported)
+    return;
+  if (IOBufferMemoryDescriptor *r = IOBufferMemoryDescriptor::withBytes(&fPressed, 1, kIODirectionNone)) {
+    if (fMedia->handleReport(r) == kIOReturnSuccess)
+      fReported = fPressed;
+    r->release();
+  }
+}
+
 void XnuInput::event(const Event &e)
 {
+  if (e.type == YUDI_POWER_TYPE && e.code == YUDI_POWER_SLEEP) {
+    // A short press of the tablet's power key. Waking is an ordinary key.
+    IOPMrootDomain *root = e.value == 1 ? getPMRootDomain() : nullptr;
+    if (root) {
+      IOLog("XnuInput: power key, going to sleep\n");
+      root->receivePowerNotification(kIOPMSleepNow);
+    }
+    return;
+  }
+  if (e.type == evKey)
+    for (unsigned i = 0; i < sizeof(buttonKeys) / sizeof(buttonKeys[0]); i++)
+      if (e.code == buttonKeys[i]) {
+        if (e.value != 2)
+          fPressed = static_cast<uint8_t>(e.value ? fPressed | 1u << i : fPressed & ~(1u << i));
+        return;
+      }
   if (e.type == YUDI_POWER_TYPE) {
     YudiPower now;
     if (!fPower.feed(e.code, e.value, now))
@@ -524,9 +575,12 @@ void XnuInput::event(const Event &e)
 #if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
   if ((fPen || fPenEvents) && fPenState.feed(e.type, e.code, static_cast<uint32_t>(e.value))) penReport();
   if (e.type == YUDI_PEN_TYPE) return;
+  if (e.type == YUDI_PAD_TYPE) return padEvent(e);
   // Do not replace the last stroke position with an overlapping finger.
   if (e.type == evAbs && (fPenPointer.down || fPenPointer.suppressOther)) return;
   if (e.type == evSyn && YudiKeyboardHID::resetRecord(e.code, e.value)) {
+    fPressed = 0;
+    buttonsReport();
     keyboardReport(true);
     return;
   }
@@ -576,8 +630,23 @@ void XnuInput::event(const Event &e)
 }
 
 // At the end of a frame: a report from each device whose state changed.
+void XnuInput::padEvent(const Event &e)
+{
+  if (e.code & YUDI_PAD_END) {
+    fPadFrame.end(fPad, e.code & 1, static_cast<uint32_t>(e.value));
+  } else if (!(e.code & YUDI_PAD_HELLO)) {
+    fPadFrame.finger(e.code, static_cast<uint32_t>(e.value));
+  } else if (!fPad) {
+    fPad = makeService<XnuTrackpad>();
+    if (fPad)
+      fPad->registerService();
+    IOLog("XnuInput: trackpad %s\n", fPad ? "started" : "unavailable");
+  }
+}
+
 void XnuInput::report()
 {
+  buttonsReport();
 #if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
   keyboardReport(false);
 #else
@@ -646,6 +715,8 @@ void XnuInput::pollThread(void *self, wait_result_t)
   for (;;) {
     long bytes = linux64_input_read(input->fEvents, sizeof(input->fEvents));
     if (bytes == noInputSource) {
+      input->fPressed = 0;
+      input->buttonsReport();
 #if defined(YUDI_REC_PEN) && YUDI_REC_PEN == 1
       if (input->fPenState.release() || input->fPenPending) input->penReport();
       input->keyboardReport(true);

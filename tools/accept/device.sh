@@ -87,6 +87,12 @@ else case "$secure" in
     *) say D6 FAIL "驱动拒绝加密网络：$secure" ;;
 esac; fi
 
+# D6a: a link that went down by itself, and steps of a change that failed
+down=$(n 'YudiWifi: port retired' "$k") step=$(last 'YudiWifi: \(leave\|join abort\|scan abort\) rc=' "$k" | sed 's/.*YudiWifi: //')
+if [ "$down" = 0 ]; then [ -z "$join" ] || say D6a PASS "连接没有自行中断"
+else say D6a LOOK "连接自行中断 $down 次：$(last 'YudiWifi: port retired' "$k" | sed 's/.*YudiWifi: //')。睡眠唤醒各计一次属正常"; fi
+[ -z "$step" ] || say D6b LOOK "切换网络的前一步失败：$step"
+
 # D7: Bluetooth
 if grep -q '已启动' "$b.bt.log" 2>/dev/null; then
     lost=$(n '^YUDI_BT_LOST ' "$b.bt.log") back=$(n '^YUDI_BT_RESTARTED ' "$b.bt.log") failed=$(n 'YUDI_BT_RESTART_FAILED\|不再自动重启' "$b.bt.log")
@@ -118,5 +124,27 @@ if grep -q 'YUDI_AMP E=0-3 P=4-7' "$k"; then
     e=$(n 'processor_init\] processor .* of type 0' "$k") p=$(n 'processor_init\] processor .* of type 1' "$k")
     if [ "$e" = 4 ] && [ "$p" = 4 ]; then say D11 PASS "大小核分组 4+4"; else say D11 FAIL "大小核分组为 $e+$p"; fi
 else say D11 NONE "没有启用大小核分组"; fi
+# D12: the memory for sound
+if grep -q 'XnuShm: 65536 bytes shared' "$k"; then say D12 PASS "声音共享内存已就绪"
+elif grep -q 'optional REC audio unavailable' "$k"; then say D12 FAIL "宿主没有分配到声音共享内存"
+else say D12 NONE "没有启用声音"; fi
+# D13: two taps of a finger wake the panel
+if grep -q '^YUDI_TOUCH_WAKE on' "$b.power.log" 2>/dev/null; then say D13 PASS "双击唤醒已打开，唤醒 $(n '^YUDI_KEY_TOUCH wake' "$b.power.log") 次"
+elif grep -q '^YUDI_TOUCH_WAKE_UNAVAILABLE' "$b.power.log" 2>/dev/null; then say D13 FAIL "$(grep '^YUDI_TOUCH_WAKE_UNAVAILABLE' "$b.power.log" | head -n 1)"
+else say D13 NONE "旧版程序，没有双击唤醒"; fi
+# D14: macOS has the Bluetooth controller
+if grep -q '^YUDI_BT_READY macos' "$root/tmp/yudi-bt/radio.log" 2>/dev/null; then
+    if grep -q 'XnuBluetooth: controller ready' "$k"; then say D14 PASS "蓝牙芯片已交给 macOS"; else say D14 FAIL "macOS 没有接手蓝牙芯片"; fi
+else say D14 NONE "蓝牙由橙狐控制"; fi
+# D15: the touchpad's fingers go to Apple's driver
+if grep -q '^YUDI_TRACKPAD_NATIVE' "$native"; then
+    if grep -q 'XnuInput: trackpad started' "$k"; then say D15 PASS "触控板交给 macOS 识别手势"; else say D15 FAIL "macOS 没有建立触控板"; fi
+elif grep -q '^YUDI_TRACKPAD_CLASSIC' "$native"; then say D15 NONE "触控板沿用旧手势"
+else say D15 NONE "没有发现触控板"; fi
+# D16: USB
+if grep -q '^YUDI_USB_TAKEN' "$b.usb.log" 2>/dev/null; then
+    if grep -q 'XnuUsb: controller started' "$k"; then say D16 PASS "已接给 macOS $(n '^YUDI_USB_TAKEN' "$b.usb.log") 次，最近：$(last '^YUDI_USB_TAKEN' "$b.usb.log" | sed 's/^YUDI_USB_TAKEN //')"; else say D16 FAIL "macOS 没有 USB 控制器"; fi
+elif grep -q '^YUDI_USB_READY' "$b.usb.log" 2>/dev/null; then say D16 NONE "没有插过设备"
+else say D16 NONE "没有启用 USB"; fi
 echo "YUDI_ACCEPT_DEVICE FAIL=$fails"
 [ "$fails" = 0 ]

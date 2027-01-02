@@ -58,12 +58,22 @@ OFFLINE = [
     ('P7', '扬声器采集脚本', [*PY, 'tests/test_rec_speaker_probe.py'], ROOT, has('sh'), ''),
     ('P8', '平板汇总脚本', [*PY, 'tests/test_accept_device.py'], ROOT, has('sh'), ''),
     ('P9', '组件清单', [*PY, 'tests/test_gpu_native_kit.py'], ROOT, has('sh'), ''),
+    ('P11', '无线状态丢失与迟到', [*PY, 'tests/test_rec_wifi_steady.py'], ROOT, has('gcc', 'patch'), ''),
+    ('P15', '无线信号强度与速率', [*PY, 'tests/test_rec_wifi_quality.py'], ROOT, has('gcc', 'patch'), ''),
+    ('P13', '触控板原始触点，从驱动到苹果的数据帧', [*PY, 'tests/test_rec_trackpad_native.py'], ROOT, has('gcc', 'g++'), ''),
+    ('P14', 'USB 设备自动接给 macOS', [*PY, 'tests/test_rec_usb.py'], ROOT, has('sh'), ''),
+    ('P12', '橙狐声卡准备脚本', [*PY, 'tests/test_rec_sound_card.py'], ROOT, has('sh'), ''),
+    ('P10', '声音设备安装脚本', [*PY, 'tests/test_rec_sound_install.py'], ROOT, has('sh', 'tar'), ''),
 ]
-VM = [('V0', '蓝牙，含断线重连与进程重启', [*PY, 'tests/test_rec_bluetooth.py'], ROOT, bt_vm, r'Ran 8 tests')]
+VM = [('V0', '蓝牙，含断线重连与进程重启', [*PY, 'tests/test_rec_bluetooth.py'], ROOT, bt_vm, r'Ran 10 tests')]
 VM += [(f'V{i}', what, [*PY, 'tools/bench/bench.py', 'run', name], ROOT, bench(name), rf'(?m)^{name}: PASS') for i, (name, what) in enumerate((
     ('input', '键盘、鼠标、笔、电量'), ('sleep', '系统睡眠与唤醒'), ('disk', '磁盘'), ('share', '安卓文件共享'), ('memory', '内存压缩'),
     ('sound', '声音通道逐帧比对'), ('wifi', '开放、WPA2、WPA3')), 1)]
 # As the tablet runs: eight cores, the four small ones in a group of their own.
+VM += [('V9', '无线状态丢失、连续切网、宿主停顿', ['env', 'BENCH_RUSH=1', 'BENCH_WATCH=1', *PY, 'tools/bench/bench.py', 'run', 'wifi'], ROOT, bench('wifi'), r'(?m)^wifi: PASS')]
+VM += [('V11', '苹果触控板驱动认领键盘盖', [*PY, 'tools/bench/bench.py', 'run', 'trackpad'], ROOT, bench('trackpad'), r'(?m)^trackpad: PASS')]
+VM += [('V12', '苹果 USB 驱动读写模拟 U 盘并拔出', [*PY, 'tools/bench/bench.py', 'run', 'usb'], ROOT, bench('usb'), r'(?m)^usb: PASS')]
+VM += [('V10', 'macOS 侧的蓝牙串口、大量收发、芯片重启', [*PY, 'tools/bench/bench.py', 'run', 'bluetooth'], ROOT, bench('bluetooth'), r'(?m)^bluetooth: PASS')]
 VM += [('V8', '八核大小核分组下的睡眠', ['env', 'BENCH_AMP=1', *PY, 'tools/bench/bench.py', 'run', 'sleep'], ROOT, bench('sleep'), r'(?m)^sleep: PASS')]
 
 

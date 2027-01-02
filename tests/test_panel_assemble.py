@@ -42,6 +42,39 @@ class Assemble(unittest.TestCase):
                 case = source[source.rindex('case "${1:-}" in'):]
                 self.assertRegex(case, rf'(?m)^\s*(\w+\|)*{action.get(name, "start")}(\|\w+)*\)', name)
 
+    def test_current_station_program(self):
+        with tempfile.TemporaryDirectory() as d:
+            kit, new = Path(d)/'kit', Path(d)/'new'
+            (kit/'rec-wifi').mkdir(parents=True)
+            old = kit/'rec-wifi/wpa_supplicant'
+            old.write_bytes(b'old')
+            pins = {'rec-wifi/wpa_supplicant': sha256(b'old').hexdigest()}
+            for content in (None, b'from before'):
+                if content:
+                    new.write_bytes(content)
+                with self.assertRaisesRegex(ValueError, 'current wpa_supplicant'):
+                    TOOL['station'](kit, pins, '', new)
+            new.write_bytes(b'.. SCAN passive=1 ..')
+            want = sha256(new.read_bytes()).hexdigest()
+            probe = TOOL['station'](kit, pins, 'check '+pins['rec-wifi/wpa_supplicant'], new)
+            self.assertEqual((probe, pins['rec-wifi/wpa_supplicant'], old.read_bytes()), ('check '+want, want, new.read_bytes()))
+
+    def test_shared_drivers_need_both_sides(self):
+        shared, line = TOOL['shared_probe'], 'echo "FKI_REC_CPU cpus=$rec_cpus cpu_first=$rec_first"\n'
+        self.assertEqual(shared(line, b'', b''), line)
+        probe = 'set -- cpus=8\n'+line+'echo "$*"\n'
+        host, guest, want = b'', b'', 'cpus=8'
+        for option, driver, _ in TOOL['SHARED']:
+            h, g = f'x parmtype={option}:bool\0'.encode(), f'org.xnulinux.driver.{driver}'.encode()
+            for pair in ((h, b''), (b'', g)):
+                with self.assertRaisesRegex(ValueError, 'only one'):
+                    shared(line, *pair)
+            host, guest, want = host+h, guest+g, want+f' {option}=1'
+            out = sp.run(['sh', '-c', shared(probe, host, guest)], env={'rec_cpus': '8', 'rec_first': '0'}, capture_output=True, text=True, check=True).stdout
+            self.assertEqual(out.splitlines()[-1], want)
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            shared(shared(line, host, guest), host, guest)
+
     def test_refuses_a_kit_without_the_script(self):
         with tempfile.TemporaryDirectory() as d:
             kit = self.kit(d)

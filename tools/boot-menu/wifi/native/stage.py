@@ -26,7 +26,7 @@ def apply(folder, name):
 
 
 def finish(folder, side):
-    for name in ('channel.patch', side+'.patch'):
+    for name in ('channel.patch', 'steady.patch', side+'.patch'):
         apply(folder, name)
     for name in RETIRED[side]:
         (folder/name).unlink(missing_ok=True)
@@ -41,6 +41,7 @@ def guest(output):
     """Station driver and scan client for the hosted kernel collection."""
     folder = finish(runpy.run_path(str(WIFI/'queue/segments/stage.py'))['stage'](output), 'guest')
     apply(folder, 'datapath.patch')
+    apply(folder, 'quality-guest.patch')
     return folder
 
 
@@ -53,7 +54,9 @@ def rec(output):
     (folder/'lease.sh').write_bytes(
         runpy.run_path(str(WIFI/'lease/portable.py'))['project']((WIFI/'lease/hook.sh').read_bytes()))
     (folder/'native.inc').write_bytes((HERE/'native.inc').read_bytes())
-    return finish(folder, 'rec')
+    finish(folder, 'rec')
+    apply(folder, 'quality-rec.patch')
+    return folder
 
 
 if __name__ == '__main__':

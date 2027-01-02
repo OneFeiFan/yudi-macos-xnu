@@ -1,0 +1,110 @@
+# SPDX-License-Identifier: MIT
+# Signal strength and rate of the link, from REC's driver to the Wi-Fi menu.
+--- a/controller-abi.py
++++ b/controller-abi.py
+@@ -67,7 +67,7 @@
+     handled = {484: 'getCHANNEL', 524: 'getHW_ADDR', 609: 'setWCL_SCAN_ABORT', 614: 'setWCL_SCAN_REQ',
+                615: 'setWCL_ASSOCIATE'}
+     if skywalk:
+-        handled.update({488:'getOP_MODE', 490:'getSUPPORTED_CHANNELS', 537:'getWCL_BSS_INFO',
++        handled.update({487:'getRATE', 488:'getOP_MODE', 489:'getRSSI', 490:'getSUPPORTED_CHANNELS', 537:'getWCL_BSS_INFO',
+                         544:'getWCL_EXTENDED_BSS_INFO', 603:'setWCL_LEAVE_NETWORK',
+                         612:'setWCL_JOIN_ABORT', 646:'setWCL_UPDATE_FAST_LANE'})
+     declined = [] if skywalk else ['IOReturn setMacAddress(mloAddrArray&) override { return kIOReturnUnsupported; }']
+@@ -104,7 +104,7 @@
+             require(handled[i] == name, f'unreviewed station operation {i}')
+         else:
+             declined.append(f'IOReturn {name}({kind}*) override {{ return kIOReturnUnsupported; }}')
+-    require(len(declined) == (188 if skywalk else 196), 'unreviewed station coverage')
++    require(len(declined) == (186 if skywalk else 196), 'unreviewed station coverage')
+     (out/'station-decline.inc').write_text('\n'.join(declined)+'\n')
+     (out/'station-abi.inc').write_text('\n'.join(declarations)+'\n')
+     (out/'station-types.inc').write_text(''.join(f'struct {t};\n' for t in sorted(types)))
+--- a/scan-abi.h
++++ b/scan-abi.h
+@@ -12,6 +12,9 @@
+ // packet, including on old kernels. No SSIDs, addresses or driver text.
+ #define YW_RADIO_ABI 0x59575231u
+ enum { YW_RADIO_ON = 1, YW_RADIO_ASSOC = 2, YW_RADIO_FREQ = 4, YW_RADIO_SIGNAL = 8 };
++// The upper half of the flags: what is sent goes out at this many Mbit/s, 0
++// when nobody knows.
++#define YW_RADIO_MBPS(flags) ((flags) >> 16)
+ struct yw_radio {
+     __UINT32_TYPE__ flags;
+     __UINT16_TYPE__ mhz;
+@@ -23,7 +26,8 @@
+ };
+ static inline int yw_radio_valid(const struct yw_radio *r)
+ {
+-    unsigned f = r->flags;
++    unsigned f = r->flags & 0xffffu;
++    if (YW_RADIO_MBPS(r->flags) && !(f & YW_RADIO_ASSOC)) return 0;
+     if (f & ~(YW_RADIO_ON | YW_RADIO_ASSOC | YW_RADIO_FREQ | YW_RADIO_SIGNAL))
+         return 0;
+     if ((f & YW_RADIO_ASSOC) && !(f & YW_RADIO_ON)) return 0;
+--- a/station-probe.cpp
++++ b/station-probe.cpp
+@@ -106,6 +106,7 @@
+         yw_target heldTarget{};
+         UInt64 heldUntil = 0;
+         yw_station identity;
++        yw_radio quality{};          // the last one that was READY
+         unsigned char endpoint[6];
+     };
+     ether_addr address{};
+@@ -226,6 +227,9 @@
+     IOReturn setWCL_ASSOCIATE(apple80211AssocCandidates *) override;
+ #ifdef YUDI_WIFI_SKYWALK
+     IOReturn getWCL_BSS_INFO(apple80211_beacon_msg *out) override;
++    IOReturn getRSSI(apple80211_rssi_data *out) override;
++    IOReturn getRATE(apple80211_rate_data *out) override;
++    bool quality(yw_radio *out);
+     IOReturn getWCL_EXTENDED_BSS_INFO(apple80211_extended_bss_info *out) override;
+     IOReturn setWCL_UPDATE_FAST_LANE(apple80211_fastlane *request) override;
+     IOReturn setWCL_LEAVE_NETWORK(apple80211_leave_network *) override { return noted("leave", perform(Action::leave)); }
+@@ -479,6 +483,45 @@
+ }
+ 
+ #ifdef YUDI_WIFI_SKYWALK
++// The menu asks for these two. REC's last word holds while it writes the next.
++bool YudiStationProbe::quality(yw_radio *out)
++{
++    yw_radio radio{};
++    if (!session) return false;
++    const unsigned state = yw_bound_radio(&session->identity, &radio);
++    if (state == YW_READY) session->quality = radio;
++    else if (state != YW_BUSY) return false;
++    *out = session->quality;
++    return (out->flags & YW_RADIO_ASSOC) != 0;
++}
++
++// As AppleBCMWLANCore::getRSSI fills them: version, how many radios, dBm as the
++// unit, the chains, and at 28 what holds for all of them.
++IOReturn YudiStationProbe::getRSSI(apple80211_rssi_data *out)
++{
++    if (!out) return kIOReturnBadArgument;
++    auto *w = reinterpret_cast<SInt32 *>(out);
++    __builtin_memset(w, 0, 52);
++    yw_radio radio{};
++    if (!quality(&radio) || !(radio.flags & YW_RADIO_SIGNAL)) return kIOReturnNotReady;
++    w[0] = w[1] = 1;
++    w[3] = w[7] = radio.dbm;
++    return kIOReturnSuccess;
++}
++
++// getRATE: version, radios, and Mbit/s at 8.
++IOReturn YudiStationProbe::getRATE(apple80211_rate_data *out)
++{
++    if (!out) return kIOReturnBadArgument;
++    auto *w = reinterpret_cast<unsigned *>(out);
++    __builtin_memset(w, 0, 12);
++    yw_radio radio{};
++    if (!quality(&radio) || !YW_RADIO_MBPS(radio.flags)) return kIOReturnNotReady;
++    w[0] = w[1] = 1;
++    w[2] = YW_RADIO_MBPS(radio.flags);
++    return kIOReturnSuccess;
++}
++
+ IOReturn YudiStationProbe::getWCL_BSS_INFO(apple80211_beacon_msg *out)
+ {
+     static_assert(sizeof(yw_message) == 0x844, "26B123 WCL beacon output size");

@@ -1,0 +1,13 @@
+YudiTrackpadMtFrame.c and YudiTrackpadMtFrame.h are unchanged files of
+https://github.com/a414339491-source/xiaomi-pad6max-macos at
+e2a7c895f39b3beb2853afc6fcd0fd52752d90cc, package. BSD-2-Clause-Patent.
+
+../XnuTrackpad.h takes the trackpad device of package/YudiKeyboardCover.cpp there
+(descriptor, feature reports, class ShengTrackpadCover), under the same licence.
+
+Wn8030.h is ours: the few numbers of the cover's touchpad report that the two
+files expect from a header of that name, which their repository does not have.
+
+Compared on 2027-01-02 with acidanthera/VoodooInput (GPL-2.0-only), which does
+the same for other machines: no code in common beside includes and the standard
+HID description of a mouse.

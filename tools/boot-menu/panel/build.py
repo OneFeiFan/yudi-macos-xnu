@@ -39,7 +39,10 @@ def stage(tree, repo):
              *(BRIDGE/n for n in ('bridge-keyboard.h','bridge-pen.h','anland_device.h','display_viewport.h'))]
     record['panel_inputs'] = {str(p.relative_to(ROOT)):digest(p) for p in extra}
     record['pen_decoder'] = digest(decoder)
-    flags = ['-D'+key+'='+val for key,val in PAD['FLAGS'].items()]
+    # Volume up raises the volume here. The older recovery stack keeps its
+    # three taps of it for the accessibility shortcuts.
+    record['flags'] = dict(PAD['FLAGS'],YUDI_REC_ACCESSIBILITY='0')
+    flags = ['-D'+key+'='+val for key,val in record['flags'].items()]
     for inc in (native, ROOT/PAD['N'], tree/'vendor/anland/common', XNU, BRIDGE):
         flags.extend(['-I',str(inc)])
     return record, flags
@@ -62,7 +65,7 @@ def build(repo,out):
         require(b'YUDI_PANEL_STARTED' in data and b'YUDI_TRACKPAD_READY' in data and
                 not any(x in data for x in (b'anland-selected',b'YUDI_NATIVE_BRIDGE',b'libvulkan.so')),
                 'unexpected panel consumer')
-        record.update(schema='rec-panel-v1',sha256=digest(binary),flags=PAD['FLAGS'],installed=False)
+        record.update(schema='rec-panel-v1',sha256=digest(binary),installed=False)
         (result/'panel.json').write_text(json.dumps(record,indent=2,sort_keys=True)+'\n')
         result.rename(out)
         print(record['sha256'],out/binary.name)

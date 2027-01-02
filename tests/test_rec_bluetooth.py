@@ -152,7 +152,7 @@ class Bluetooth(unittest.TestCase):
         run.mkdir(parents=True)
         (work/'firmware').mkdir()
         firmware(work/'firmware')
-        sh(f'go vet . && go test . && go build -o {work}/yudi-bt/yudi-bt .', TOOL, CGO_ENABLED='0')
+        sh(f'go vet . && go test . && go build -o {work}/yudi-bt/yudi-bt . && go test -c -o {work}/yudi-bt.test .', TOOL, CGO_ENABLED='0')
         shutil.copy(TOOL/'yudi-bt.sh', work/'yudi-bt')
         for name in ('bluetoothd', 'bluetoothctl', 'dbus-daemon'):
             (run/name).symlink_to(Path(shutil.which(name)).resolve())
@@ -169,6 +169,12 @@ class Bluetooth(unittest.TestCase):
         shutil.copytree(HERE/'uart', work/'uart')
         sh(f'make -C {root}/usr/src/linux-headers-{version} M={work}/uart modules', work)
         shutil.copy(work/'uart/hs.ko', ird/'mods')
+        # xnu.ko's end of the wire to macOS, with a device where XNU would be.
+        shutil.copytree(HERE/'wire', work/'wire')
+        for f in ('fki-memory/wire-host.h', 'kexts/include/wire-abi.h'):
+            shutil.copy(HERE.parents[1]/'source/xnulinux'/f, work/'wire')
+        sh(f'make -C {root}/usr/src/linux-headers-{version} M={work}/wire modules', work)
+        shutil.copy(work/'wire/wire.ko', ird/'mods')
         for m in MODULES:
             f = next((root/'lib/modules'/version/'kernel').rglob(m+'.ko.zst'))
             sh(f'zstd -dqf {f} -o {ird}/mods/{m}.ko')

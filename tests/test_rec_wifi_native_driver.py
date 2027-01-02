@@ -161,8 +161,13 @@ struct IOService : OSObject {
 struct apple80211_beacon_msg { unsigned char data[0x844]; };
 struct apple80211_extended_bss_info { unsigned char data[0x224]; };
 struct apple80211_fastlane { unsigned char enabled, overrideACM; };
+struct apple80211_rssi_data { int v[13]; };
+struct apple80211_rate_data { int v[6]; };
+static int radioDbm;
 static unsigned bssDuringAssoc;'''),
                 ('virtual IOReturn setWCL_LEAVE_NETWORK(', '''virtual IOReturn getWCL_BSS_INFO(apple80211_beacon_msg *) = 0;
+    virtual IOReturn getRSSI(apple80211_rssi_data *) = 0;
+    virtual IOReturn getRATE(apple80211_rate_data *) = 0;
     virtual IOReturn getWCL_EXTENDED_BSS_INFO(apple80211_extended_bss_info *) = 0;
     virtual IOReturn setWCL_UPDATE_FAST_LANE(apple80211_fastlane *) = 0;
     virtual IOReturn setWCL_LEAVE_NETWORK('''),
@@ -181,6 +186,7 @@ static unsigned bssDuringAssoc;'''),
                 ('bool getProperty(const char *);', 'OSObject *getProperty(const char *);'),
                 ('bool IOService::getProperty(const char *key) {', '''OSObject *IOService::getProperty(const char *key) {
     if (!strcmp(key,"YudiXnu0Gate")) return gateOwner;'''),
+                ('state->flags=radioFlags;', 'state->flags=radioFlags; state->dbm=radioDbm;'),
                 ('return ethernet;', 'return ethernet ? this : nullptr;'),
                 ('static bool registeredBSD, lastLink;', 'static bool registeredBSD, lastLink, lingeringBSD;'),
                 ('return registeredBSD && !zeroBSD ? resources : nullptr;',

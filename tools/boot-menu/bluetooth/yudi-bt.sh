@@ -51,6 +51,9 @@ wait_for() { # seconds command...
     n=$(($1*5)); shift
     while ! "$@"; do n=$((n-1)); [ "$n" -gt 0 ] || return 1; sleep 0.2; done
 }
+# macOS drives the chip itself: no BlueZ here, and what was paired in Android or
+# with BlueZ stays as it is.
+native() { [ -e "$home/native" ]; }
 ready() { grep -q '^YUDI_BT_READY' "$tmp/radio.log" 2>/dev/null; }
 started() { ready || ! alive radio; }
 
@@ -70,7 +73,7 @@ stop() {
     end radio
 }
 start() {
-    if alive bluetoothd; then echo "蓝牙：已在运行"; return 0; fi
+    if alive bluetoothd || { native && alive radio; }; then echo "蓝牙：已在运行"; return 0; fi
     rm -rf "$tmp"
     mkdir -m 700 "$tmp"
     # Not run from the kit, which could then not be replaced.
@@ -107,6 +110,14 @@ JustWorksRepairing = confirm
 [Policy]
 AutoEnable = true
 CONF
+    if native; then
+        # shellcheck disable=SC2086
+        service radio "$tmp/yudi-bt" up --native "${YUDI_BT_WIRE:-/dev/xnu-bt}" --firmware "${YUDI_BT_FIRMWARE:-$tmp/firmware}" --pen-state "$state/pen.json" ${YUDI_BT_ARGS:-}
+        wait_for 160 started        # macOS may still be starting
+        if ! ready; then cat "$tmp/radio.log" >&2; stop; die "没有把蓝牙交给 macOS"; fi
+        echo "蓝牙：已启动，由 macOS 控制。在系统设置里配对设备"
+        return 0
+    fi
     # shellcheck disable=SC2086
     service radio "$tmp/yudi-bt" up --firmware "${YUDI_BT_FIRMWARE:-$tmp/firmware}" --state "$state" --pen-reconnect "$here/yudi-bt.sh" ${YUDI_BT_ARGS:-}
     wait_for 40 started
@@ -124,7 +135,7 @@ CONF
 run() {
     trap 'stop; exit 0' TERM INT HUP
     start || return 1
-    while alive bluetoothd && alive radio; do sleep 2; done
+    while alive radio && { native || alive bluetoothd; }; do sleep 2; done
     echo "蓝牙：意外停止" >&2
     stop
     return 1
@@ -141,8 +152,11 @@ keep() {
         sleep "${YUDI_BT_CHECK:-3}"
         if [ -d /sys/module/xnu ]; then seen=1; elif [ "$seen" = 1 ]; then return 0; fi
         [ ! -e "$tmp/stopped" ] && [ -d "$tmp" ] || return 0
-        if alive bluetoothd && alive radio && alive dbus; then continue; fi
-        for name in radio dbus bluetoothd; do alive "$name" || echo "YUDI_BT_LOST $name"; done
+        if native; then parts=radio; else parts='radio dbus bluetoothd'; fi
+        lost=
+        for name in $parts; do alive "$name" || lost="$lost $name"; done
+        [ -n "$lost" ] || continue
+        for name in $lost; do echo "YUDI_BT_LOST $name"; done
         left=$((left-1))
         for name in radio bluetoothd; do tail -n 20 "$tmp/$name.log" 2>/dev/null; done
         stop
@@ -153,6 +167,12 @@ keep() {
     return 1
 }
 status() {
+    if native; then
+        ready && alive radio || { echo "蓝牙：没有运行"; return 1; }
+        grep '^YUDI_' "$tmp/radio.log" | tail -n 4
+        echo "蓝牙：由 macOS 控制"
+        return 0
+    fi
     if ! alive bluetoothd; then echo "蓝牙：未运行"; return 1; fi
     grep '^YUDI_BT_READY' "$tmp/radio.log"
     ld bluetoothctl devices Paired
@@ -220,5 +240,11 @@ case "${1:-}" in
     stop) [ ! -d "$tmp" ] || : > "$tmp/stopped"; stop ;;
     reconnect-pen) reconnect_pen ;;
     pair) shift; pair "$@" ;;
-    *) echo "用法：sh yudi-bt.sh start | stop | status | run | keep | reconnect-pen | pair [地址]" >&2; exit 2 ;;
+    native)
+        case "${2:-}" in
+            on) : > "$home/native"; echo "下次启动 macOS 起，由 macOS 自己的蓝牙控制" ;;
+            off) rm -f "$home/native"; echo "下次启动 macOS 起，由橙狐控制，沿用安卓的配对" ;;
+            *) if native; then echo "macOS"; else echo "橙狐"; fi ;;
+        esac ;;
+    *) echo "用法：sh yudi-bt.sh start | stop | status | run | keep | reconnect-pen | pair [地址] | native [on|off]" >&2; exit 2 ;;
 esac

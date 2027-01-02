@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: MIT
+# Signal strength and rate of the link, from REC's driver to the Wi-Fi menu.
+--- a/scan-abi.h
++++ b/scan-abi.h
+@@ -12,6 +12,9 @@
+ // packet, including on old kernels. No SSIDs, addresses or driver text.
+ #define YW_RADIO_ABI 0x59575231u
+ enum { YW_RADIO_ON = 1, YW_RADIO_ASSOC = 2, YW_RADIO_FREQ = 4, YW_RADIO_SIGNAL = 8 };
++// The upper half of the flags: what is sent goes out at this many Mbit/s, 0
++// when nobody knows.
++#define YW_RADIO_MBPS(flags) ((flags) >> 16)
+ struct yw_radio {
+     __UINT32_TYPE__ flags;
+     __UINT16_TYPE__ mhz;
+@@ -23,7 +26,8 @@
+ };
+ static inline int yw_radio_valid(const struct yw_radio *r)
+ {
+-    unsigned f = r->flags;
++    unsigned f = r->flags & 0xffffu;
++    if (YW_RADIO_MBPS(r->flags) && !(f & YW_RADIO_ASSOC)) return 0;
+     if (f & ~(YW_RADIO_ON | YW_RADIO_ASSOC | YW_RADIO_FREQ | YW_RADIO_SIGNAL))
+         return 0;
+     if ((f & YW_RADIO_ASSOC) && !(f & YW_RADIO_ON)) return 0;
+--- a/scan-run.inc
++++ b/scan-run.inc
+@@ -22,9 +22,34 @@
+     return fd;
+ }
+ 
++// What the driver says of the link. It asks the firmware, which takes some
++// milliseconds and holds up this thread, so only now and then. macOS draws its
++// bars from it. A BSS level of the last scan would be older than the link.
++static void yw_quality(struct wpa_supplicant *sta, struct yw_radio *v)
++{
++    static struct { struct os_reltime at; u8 bssid[ETH_ALEN]; int dbm; unsigned mbps; } last;
++    struct os_reltime now, age;
++
++    os_get_reltime(&now);
++    os_reltime_sub(&now, &last.at, &age);
++    if (!last.at.sec || age.sec >= 3 || memcmp(last.bssid, sta->bssid, ETH_ALEN)) {
++        struct wpa_signal_info si;
++        memset(&last, 0, sizeof last);
++        last.at = now;
++        memcpy(last.bssid, sta->bssid, ETH_ALEN);
++        if (!wpa_drv_signal_poll(sta, &si)) {
++            last.dbm = si.current_signal;
++            last.mbps = si.current_txrate > 0 ? si.current_txrate / 1000 : 0;
++        }
++    }
++    if (last.dbm < 0 && last.dbm >= -127) {
++        v->flags |= YW_RADIO_SIGNAL;
++        v->dbm = last.dbm;
++    }
++    if (last.mbps && last.mbps <= 0xffff) v->flags |= last.mbps << 16;
++}
++
+ // Only sample the existing nl80211 station's state on the eloop thread.
+-// A cached BSS level may predate association. Do not advertise that as
+-// current RSSI, and do not issue a blocking driver poll on this path.
+ static void yw_radio_sample(const struct wpa_supplicant *sta, struct yw_radio_query *r)
+ {
+     struct yw_radio *v = &r->value;
+@@ -42,6 +67,7 @@
+         v->flags |= YW_RADIO_FREQ;
+         v->mhz = sta->assoc_freq;
+     }
++    yw_quality((struct wpa_supplicant *)sta, v);
+ }
+ 
+ static struct yw_station reported;

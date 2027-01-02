@@ -28,6 +28,8 @@ class Kit(unittest.TestCase):
         expected = {
             'YudiGpu': sorted(Path(n).stem for n in (*gpu['CORE'], *gpu['OURS']) if n.endswith('.cpp')),
             'XnuEthernet': ['controller-probe', 'scan-guest', 'scan-client', 'station-probe', 'XnuEthernet'],
+            'XnuBluetooth': ['XnuBluetooth', 'QbtTty'],
+            'XnuUsb': ['XnuUsb', 'channel'],
         }
         inputs = []
         for name in kc['DRIVERS']:

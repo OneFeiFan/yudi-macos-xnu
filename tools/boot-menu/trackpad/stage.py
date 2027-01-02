@@ -20,7 +20,7 @@ def stage(tree):
     record = DOCK['stage'](tree)
     sp.run(['patch', '--batch', '--forward', '--fuzz=0', '-s', '-p1', '-i', HERE/'native.patch'], cwd=tree, check=True)
     headers = (HERE/'trackpad.h', HERE/'cursor-plane.h',
-               ROOT/'source/xnulinux/kexts/XnuDisplay/CursorPlane.h')
+               ROOT/'source/xnulinux/kexts/XnuDisplay/CursorPlane.h', ROOT/'source/xnulinux/kexts/XnuInput/YudiPad.h')
     for path in headers:
         (tree/N/path.name).write_bytes(path.read_bytes())
     for path in (HERE/'stage.py', HERE/'native.patch', *headers):

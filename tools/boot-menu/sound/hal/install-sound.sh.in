@@ -1,0 +1,51 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# In macOS, next to XnuAudio.tgz:  sudo sh install-sound.sh [remove]
+# Puts the sound device where coreaudiod looks for plug-ins and starts that
+# again. Sound that is playing stops for a moment. Nothing else is changed.
+set -u
+PATH=/bin:/usr/bin:/sbin:/usr/sbin
+want=@SHA256@
+root=${YUDI_SOUND_ROOT:-}
+here=$(cd "$(dirname "$0")" && pwd)
+place=$root/Library/Audio/Plug-Ins/HAL
+driver=$place/XnuAudio.driver
+say() { echo "YUDI_SOUND $*"; }
+[ "$(id -u)" = 0 ] || { echo "请用 sudo 运行" >&2; exit 1; }
+again() { launchctl kickstart -k system/com.apple.audio.coreaudiod >/dev/null 2>&1 || killall coreaudiod 2>/dev/null; }
+# Twenty seconds for coreaudiod to come back and ask the plug-in.
+listed() {
+    i=0
+    while [ "$i" -lt 10 ]; do
+        system_profiler SPAudioDataType 2>/dev/null | grep -q 'xnulinux' && return 0
+        i=$((i+1)); sleep 2
+    done
+    return 1
+}
+if [ "${1:-}" = remove ]; then
+    rm -rf "$driver"
+    again
+    say removed
+    exit 0
+fi
+[ "$#" = 0 ] || { echo "用法：sudo sh install-sound.sh [remove]" >&2; exit 2; }
+[ "$(shasum -a 256 "$here/XnuAudio.tgz" 2>/dev/null | cut -d ' ' -f 1)" = "$want" ] || { say "FAIL archive"; exit 1; }
+if ! ioreg -r -c XnuShm | grep -q XnuShm; then say "FAIL no XnuShm, this kit has no sound"; exit 1; fi
+tmp=$(mktemp -d "$root/private/var/tmp/yudi-sound.XXXXXX") || exit 1
+trap 'rm -rf "$tmp"' EXIT
+tar -xzf "$here/XnuAudio.tgz" -C "$tmp" && codesign --verify --strict "$tmp/XnuAudio.driver" || { say "FAIL signature"; exit 1; }
+chown -R root:wheel "$tmp/XnuAudio.driver"
+mkdir -p "$place"
+# The old one goes away only when the new one is complete beside it.
+[ ! -e "$driver" ] || mv "$driver" "$tmp/old" || exit 1
+if ! mv "$tmp/XnuAudio.driver" "$driver"; then
+    [ ! -e "$tmp/old" ] || mv "$tmp/old" "$driver"
+    say "FAIL copy"; exit 1
+fi
+again
+if listed; then say "installed 平板扬声器"
+else
+    say "FAIL coreaudiod does not show the device"
+    log show --last 2m --style compact --predicate 'eventMessage CONTAINS "XnuAudio"' 2>/dev/null | tail -n 20
+    exit 1
+fi

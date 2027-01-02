@@ -309,3 +309,67 @@
          }
          if (observedLink && !up) {
              // Only withdraw a link actually reported by this station.
+--- a/skywalk-workloop.inc
++++ b/skywalk-workloop.inc
+@@ -188,7 +188,11 @@
+         return retirePort();
+     // The queue hands out nothing more until its driver asks again.
+     if (completeTx()) submit->requestDequeue(nullptr, 0);
+-    if (delivered || rc == kIOReturnNotReady) missed = 0; // empty FIFO
++    // Busy before pump() is REC or the other owner at work on the slot, and
++    // says nothing about the link. 80 ms of it took en2 down on the tablet.
++    // The lease ends a second after the last renewal, and that needs the slot.
++    if (delivered || rc == kIOReturnNotReady ||
++        (rc == kIOReturnBusy && session->rxStep == 1)) missed = 0; // empty FIFO
+     else if (++missed >= 8) return retirePort();
+     if (wakeTimer->setTimeoutMS(delivered ? 1 : 10) != kIOReturnSuccess)
+         retirePort();
+--- a/station-probe.cpp
++++ b/station-probe.cpp
+@@ -176,6 +176,7 @@
+     void retirePort();
+     void attemptRelease();
+     IOReturn cancelChoice(bool);
++    IOReturn noted(const char *, IOReturn);
+     void settleChoice(IOReturn);
+     IOReturn provision(yw_transfer &);
+     void releaseQueues();
+@@ -227,8 +228,8 @@
+     IOReturn getWCL_BSS_INFO(apple80211_beacon_msg *out) override;
+     IOReturn getWCL_EXTENDED_BSS_INFO(apple80211_extended_bss_info *out) override;
+     IOReturn setWCL_UPDATE_FAST_LANE(apple80211_fastlane *request) override;
+-    IOReturn setWCL_LEAVE_NETWORK(apple80211_leave_network *) override { return perform(Action::leave); }
+-    IOReturn setWCL_JOIN_ABORT(apple80211_wcl_abort_join *) override { return perform(Action::cancelJoin); }
++    IOReturn setWCL_LEAVE_NETWORK(apple80211_leave_network *) override { return noted("leave", perform(Action::leave)); }
++    IOReturn setWCL_JOIN_ABORT(apple80211_wcl_abort_join *) override { return noted("join abort", perform(Action::cancelJoin)); }
+ #endif
+     IOReturn setWCL_SCAN_REQ(apple80211ScanRequest *) override;
+     IOReturn setWCL_SCAN_ABORT(void *) override;
+@@ -521,7 +522,16 @@
+ 
+ IOReturn YudiStationProbe::setWCL_SCAN_ABORT(void *)
+ {
+-    return perform(Action::abort);
++    return noted("scan abort", perform(Action::abort));
++}
++
++// WCL drops a whole change of networks when one of its first steps fails, and
++// does not say which. On the tablet setASSOCIATE read busy before any join came.
++IOReturn YudiStationProbe::noted(const char *what, IOReturn rc)
++{
++    if (rc) IOLog("YudiWifi: %s rc=%#x path=%u ending=%u accepted=%u joining=%u departure=%u\n", what, (unsigned)rc,
++                  (unsigned)path, (unsigned)session->ending, (unsigned)session->accepted, (unsigned)session->joining, (unsigned)departure.status);
++    return rc;
+ }
+ 
+ IOReturn YudiStationProbe::begin(bool join, void *request)
+@@ -574,7 +584,8 @@
+     }
+ #endif
+     const unsigned r = join ? yudi_wifi_join(&session->cursor, &session->target, &session->secret)
+-                            : yudi_wifi_begin(&session->cursor);
++                            : session->filter.passive ? yudi_wifi_listen(&session->cursor)
++                                                      : yudi_wifi_begin(&session->cursor);
+     if (r != YW_PENDING) return r == YW_BUSY ? kIOReturnBusy : kIOReturnNotReady;
+ #ifdef YUDI_WIFI_SKYWALK
+     if (join && matched) {

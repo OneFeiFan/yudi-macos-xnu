@@ -1,0 +1,215 @@
+SPDX-License-Identifier: MIT
+The station's state survives a report that is late or lost. Both sides, after channel.patch.
+--- a/scan-slot.h
++++ b/scan-slot.h
+@@ -13,12 +13,24 @@
+     unsigned int status, abi;
+     struct yw_radio value;
+     struct yw_station station;
++    // The last report that arrived, while the next one is under way. That
++    // one can get lost or late: REC has to win the slot against XNU, and a
++    // processor against eight of its threads.
++    unsigned int known;
++    __UINT64_TYPE__ confirmed;
++    struct yw_station last;     // stays through a longer silence
+ };
++static inline int yw_radio_fresh(const struct yw_radio_slot *s, __UINT64_TYPE__ now)
++{
++    return s->known && now - s->confirmed < 2*s->lifetime;
++}
+ static inline void yw_radio_issue(struct yw_radio_slot *s, struct yw_radio_packet *p,
+                                   __UINT64_TYPE__ now)
+ {
+     s->abi = YW_RADIO_ABI;
+     __builtin_memset(&s->station, 0, sizeof s->station);
++    __builtin_memset(&s->last, 0, sizeof s->last);
++    s->known = 0;
+     ++s->ticket.serial;
+     s->issued = now;
+     s->status = YW_BUSY;
+@@ -46,6 +58,11 @@
+ {
+     __builtin_memset(&q->value, 0, sizeof(q->value));
+     q->status = YW_STALE;
++    if (s->abi == YW_STATION_ABI && yw_radio_fresh(s, now)) {
++        q->status = YW_READY;
++        q->value = s->value;
++        return;
++    }
+     if (now - s->issued >= s->lifetime) return;
+     if (s->status == YW_BUSY) q->status = YW_BUSY;
+     if (s->status == YW_READY) {
+@@ -58,8 +75,12 @@
+ static inline void yw_station_issue(struct yw_radio_slot *s, struct yw_station_packet *p,
+                                     __UINT64_TYPE__ now)
+ {
+-    if (s->status != YW_READY || now - s->issued >= s->lifetime)
++    // The identity outlives a lost report, not the time a report is good for.
++    // XNU takes another identity for another card and tears the interface down.
++    if (s->abi != YW_STATION_ABI || !yw_radio_fresh(s, now)) {
++        s->known = 0;
+         __builtin_memset(&s->station, 0, sizeof s->station);
++    }
+     s->abi = YW_STATION_ABI;
+     ++s->ticket.serial;
+     s->issued = now;
+@@ -79,15 +100,22 @@
+     if (s->abi != YW_STATION_ABI || s->status != YW_BUSY || !yw_same(s->ticket, p->ticket))
+         return 0;
+     s->status = YW_STALE;
+-    if (now - s->issued >= s->lifetime || r->abi != YW_STATION_ABI) return 0;
++    // Too late is as good as lost. Everything below is an answer and counts.
++    if (now - s->issued >= s->lifetime) return 0;
++    s->known = 0;
++    if (r->abi != YW_STATION_ABI) return 0;
+     if (r->status == YW_STALE) return 1;
+     if (r->status != YW_READY || !yw_radio_valid(&r->value)) return 0;
+     if (__builtin_memcmp(a, &empty, sizeof empty) &&
+         (!(r->value.flags & YW_RADIO_ON) || !yw_station_valid(a) ||
+-         (!yw_same(a->generation, p->ticket) && !yw_same_station(a, &s->station)))) return 0;
++         (!yw_same(a->generation, p->ticket) && !yw_same_station(a, &s->station) &&
++          !yw_same_station(a, &s->last)))) return 0;
+     s->station = *a;
+     s->value = r->value;
+     s->status = YW_READY;
++    s->known = 1;
++    s->confirmed = s->issued;
++    s->last = *a;       // empty with the radio off: that does end an identity
+     return 1;
+ }
+ static inline void yw_station_readback(const struct yw_radio_slot *s, struct yw_station_query *q,
+@@ -105,7 +133,7 @@
+ }
+ struct yw_slot {
+     struct yw_key key;
+-    unsigned int active;
++    unsigned int active, passive;
+     struct yw_snapshot *bank;
+     struct yw_target target;
+     struct yw_credential secret;
+@@ -188,6 +216,7 @@
+         }
+         ++s->key.serial;
+         s->active = q->operation;
++        s->passive = q->operation == YW_BEGIN && q->index == 1;
+         s->completion = YW_PENDING;
+         q->key = s->key;
+         q->status = YW_PENDING;
+--- a/scan-host.h
++++ b/scan-host.h
+@@ -74,6 +74,22 @@
+     req->result = YW_SCAN_ABI;
+ }
+ 
++// XNU holds the slot for well under a microsecond and never waits for it. A
++// task can wait, and has to: a report that is turned away leaves the slot busy
++// until the next heartbeat half a second later.
++static bool yw_enter_task(void)
++{
++    for (unsigned int n = 0; n < 1000; ++n) {
++        if (yw_enter()) return true;
++        cpu_relax();
++    }
++    for (unsigned int n = 0; n < 20; ++n) {
++        fki_msleep(1);
++        if (yw_enter()) return true;
++    }
++    return false;
++}
++
+ static ssize_t yw_read(struct file *file, char __user *buf, size_t count, loff_t *off)
+ {
+     struct yw_job job = {0};
+@@ -81,7 +97,7 @@
+     if (!capable(CAP_NET_ADMIN)) return -EPERM;
+     if (count == sizeof(struct yw_station_packet)) {
+         struct yw_station_packet p;
+-        if (!yw_enter()) return -EAGAIN;
++        if (!yw_enter_task()) return -EAGAIN;
+         yw_station_issue(&yw_air, &p, fki_counter());
+         yw_leave();
+         if (copy_to_user(buf, &p, count)) return -EFAULT;
+@@ -89,7 +105,7 @@
+     }
+     if (count == sizeof(struct yw_radio_packet)) {
+         struct yw_radio_packet p;
+-        if (!yw_enter()) return -EAGAIN;
++        if (!yw_enter_task()) return -EAGAIN;
+         yw_radio_issue(&yw_air, &p, fki_counter());
+         yw_leave();
+         if (copy_to_user(buf, &p, count)) return -EFAULT;
+@@ -97,7 +113,7 @@
+     }
+     if (count == sizeof(struct yw_depart)) {
+         struct yw_depart p;
+-        if (!yw_enter()) return -EAGAIN;
++        if (!yw_enter_task()) return -EAGAIN;
+         pending = yw_depart_pending(&yw_departure, fki_counter(), 2*yw_air.lifetime);
+         p = yw_departure.ticket;
+         yw_leave();
+@@ -108,7 +124,7 @@
+     if (count == sizeof(struct yw_secret)) {
+         struct yw_secret p;
+         long err;
+-        if (!yw_enter()) return -EAGAIN;
++        if (!yw_enter_task()) return -EAGAIN;
+         pending = yw_take_secret(&yw_host, &p);
+         yw_leave();
+         if (!pending) return -ENODATA;
+@@ -117,9 +133,10 @@
+         return err;
+     }
+     if (count != sizeof(job)) return -EINVAL;
+-    if (!yw_enter()) return -EAGAIN;
++    if (!yw_enter_task()) return -EAGAIN;
+     job.key = yw_host.key;
+     job.operation = yw_host.active;
++    job.reserved[0] = yw_host.passive != 0;
+     job.target = yw_host.target;
+     pending = yw_host.active && !yw_is_ready(&yw_host);
+     yw_leave();
+@@ -136,7 +153,7 @@
+     if (count == sizeof(struct yw_station_packet)) {
+         struct yw_station_packet p;
+         if (copy_from_user(&p, buf, count)) return -EFAULT;
+-        if (!yw_enter()) return -EAGAIN;
++        if (!yw_enter_task()) return -EAGAIN;
+         err = yw_station_publish(&yw_air, &p, fki_counter()) ? 0 : -ESTALE;
+         yw_leave();
+         if (err) return err;
+@@ -145,7 +162,7 @@
+     if (count == sizeof(struct yw_radio_packet)) {
+         struct yw_radio_packet p;
+         if (copy_from_user(&p, buf, count)) return -EFAULT;
+-        if (!yw_enter()) return -EAGAIN;
++        if (!yw_enter_task()) return -EAGAIN;
+         err = yw_radio_publish(&yw_air, &p, fki_counter()) ? 0 : -ESTALE;
+         yw_leave();
+         if (err) return err;
+@@ -155,7 +172,7 @@
+         struct yw_depart p;
+         struct yw_station_query live = {0};
+         if (copy_from_user(&p, buf, count)) return -EFAULT;
+-        if (!yw_enter()) return -EAGAIN;
++        if (!yw_enter_task()) return -EAGAIN;
+         yw_station_readback(&yw_air, &live, fki_counter());
+         err = yw_depart_ack(&yw_departure, &p, fki_counter(), 2*yw_air.lifetime, &live) ? 0 : -ESTALE;
+         yw_leave();
+@@ -165,7 +182,7 @@
+     if (count == sizeof(struct yw_receipt)) {
+         struct yw_receipt receipt;
+         if (copy_from_user(&receipt, buf, count)) return -EFAULT;
+-        if (!yw_enter()) return -EAGAIN;
++        if (!yw_enter_task()) return -EAGAIN;
+         err = yw_complete(&yw_host, &receipt) ? 0 : -ESTALE;
+         if (!err && receipt.status == YW_READY) {
+             struct yw_station_query live = {0};
+@@ -184,7 +201,7 @@
+     err = -EINVAL;
+     if (!yw_bank_ok(bank)) goto fail;
+     err = -EAGAIN;
+-    if (!yw_enter()) goto fail;
++    if (!yw_enter_task()) goto fail;
+     if (!yw_can_publish(&yw_host, bank)) {
+         yw_leave();
+         err = -ESTALE;

@@ -4,9 +4,11 @@
 
 | 项目 | yudi 采用的内容 |
 | --- | --- |
-| [AFK-surf/xnulinux](https://github.com/AFK-surf/xnulinux) | 在 Linux 上托管 XNU 的基础架构，以及内存、输入、磁盘和 GPU 桥接接口 |
+| [AFK-surf/xnulinux](https://github.com/AFK-surf/xnulinux) | 在 Linux 上托管 XNU 的基础架构，以及内存、输入、磁盘、GPU 和 [USB](REC-USB.md) 桥接接口 |
 | [Dere3046/xnuDroid](https://github.com/Dere3046/xnuDroid) | Android 物理内存映射、用户栈和访客退出等兼容补丁 |
-| [一加平板 2 Pro macOS](https://github.com/yzddmr6/onepluspad-2pro-macos) | Darwin 26 文件描述符、卷查找和 nullfs 补丁，以及构建、升级和恢复流程的组织方式 |
+| [一加平板 2 Pro macOS](https://github.com/yzddmr6/onepluspad-2pro-macos) | Darwin 26 文件描述符、卷查找和 nullfs 补丁，构建、升级和恢复流程的组织方式，以及让 `bluetoothd` 使用标准控制器的[五个文件](../source/xnulinux/kexts/XnuBluetooth/UPSTREAM)，原作者另有 lenzhang 与 breezeczz |
+
+键盘盖触控板以苹果设备呈现的部分来自 [xiaomi-pad6max-macos](https://github.com/a414339491-source/xiaomi-pad6max-macos)，[出处](../source/xnulinux/kexts/XnuInput/trackpad/UPSTREAM)另记。
 
 [移植清单](UPSTREAM-PORTS.md)列出了对照的提交、采用范围和平台差异。感谢以上项目及下列依赖的维护者。
 

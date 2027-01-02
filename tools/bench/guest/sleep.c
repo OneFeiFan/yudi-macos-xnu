@@ -17,12 +17,11 @@ int main_(void)
 {
     int fd = S(sOPEN, "/dev/console", 2); if (fd >= 0) out_fd = fd; msleep(2000);
     int d = S(sOPEN, "/dev/rdisk0", 2);
-    for (int n = 1; n <= 2; n++) {
+    for (int n = 1; n <= 3; n++) {   // the third time the power key asks
         for (u32 i = 0; i < sizeof a; i++) a[i] = i * 31 + n; S(154, d, a, sizeof a, 1 << 20);
         put("BENCH: awake %d\n", (long)n); beat(4);
         u64 t = up_ms(), w = wall();
-        int r = io_set(io_find("BenchSleep", ""), "<dict><key>sleep</key><true/></dict>");
-        put("BENCH: sleep asked %d\n", (long)r);
+        if (n < 3) { int r = io_set(io_find("BenchSleep", ""), "<dict><key>sleep</key><true/></dict>"); put("BENCH: sleep asked %d\n", (long)r); }
         // Time stands still in between, the clock on the wall does not.
         for (int i = 0; i < 240 && wall() - w < 15 + (up_ms() - t) / 1000; i++) msleep(250);
         put("BENCH: back %d after %d ms awake, %d s on the wall\n", (long)n, up_ms() - t, wall() - w);

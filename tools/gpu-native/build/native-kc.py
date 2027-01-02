@@ -32,7 +32,7 @@ def digest(path):
 
 
 def driver_specs(inputs, work):
-    """Derive the seven 26B123 bundle definitions from source and this build's objects."""
+    """Derive the ten 26B123 bundle definitions from source and this build's objects."""
     specs = []
     for name, manifest in zip(DRIVERS, inputs, strict=True):
         base = ROOT/'tools/gpu-native/guest' if name == 'YudiGpu' else XN/'kexts'/name
@@ -46,6 +46,10 @@ def driver_specs(inputs, work):
                               if n.endswith('.cpp'))
         elif name == 'XnuDisplay':
             spec['libraries']['org.xnulinux.driver.YudiGpu'] = '1.0.0'
+        elif name == 'XnuBluetooth':
+            expected = ['XnuBluetooth.o', 'QbtTty.o']
+        elif name == 'XnuUsb':
+            expected = ['XnuUsb.o', 'channel.o']
         elif name == 'XnuEthernet':
             expected = ['controller-probe.o', 'scan-guest.o', 'scan-client.o',
                         'station-probe.o', 'XnuEthernet.o']

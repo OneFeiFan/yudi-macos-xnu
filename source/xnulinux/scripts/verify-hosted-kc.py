@@ -12,7 +12,7 @@ import sys
 DRIVERS = ('XnuCPU', 'XnuCpuMetal', 'XnuDisk', 'XnuDisplay',
            'XnuDrm', 'XnuEAN', 'XnuEthernet', 'XnuInput')
 
-NATIVE = ('XnuCPU', 'XnuDisk', 'YudiGpu', 'XnuDisplay', 'XnuEAN', 'XnuInput', 'XnuEthernet')
+NATIVE = ('XnuCPU', 'XnuDisk', 'YudiGpu', 'XnuDisplay', 'XnuEAN', 'XnuInput', 'XnuEthernet', 'XnuShm', 'XnuBluetooth', 'XnuUsb')
 
 
 def verify_memory_contract(kc, data, split, loans=False):

@@ -1,6 +1,20 @@
 # 键盘保护套触控板与蓝牙鼠标
 
-**已在平板上验证单指移动和按下。** 触点接通后，用户在 Safari 测试页移动指针并点中指定圆形目标。原生指针包修复了滑动时箭头消失的问题，用户已在触控板移动和停下后分别确认可见。下表其余动作保留原先的离线验证范围。
+**2027-01-02，`e5843ee3` 通过实体触控板手势测试。** 原生指针在移动和停下后均可见。单指移动、轻点、按下、双指滚动和三指切换桌面正常。Safari 双指张开后保持放大，捏回时记录峰值 3 倍、当前 1 倍。系统设置识别了触控板，本轮临时打开轻点，测后恢复。包含模拟输入的累计采样为 `YudiFrames=1473`、`YudiFramesRefused=0`。
+
+## 手势交给 macOS
+
+下面的手势表是旧方式：宿主先判断手势，再告诉 macOS 滚动或按键，所以没有双指缩放。现在宿主只转发每根手指的位置，[XnuTrackpad](../source/xnulinux/kexts/XnuInput/XnuTrackpad.h) 以苹果内置触控板的身份交给系统，缩放、旋转、切换页面和系统设置里的触控板选项都由 macOS 处理。
+
+设备描述与数据打包取自 [xiaomi-pad6max-macos](https://github.com/a414339491-source/xiaomi-pad6max-macos)，BSD-2-Clause-Patent，[出处与比对](../source/xnulinux/kexts/XnuInput/trackpad/UPSTREAM)另记。
+
+- 默认使用新方式。建立 `/data/adb/yudi-trackpad-classic` 后，下次启动 macOS 换回旧手势，删除即恢复。
+- 日志里 `YUDI_TRACKPAD_NATIVE` 与 `YUDI_TRACKPAD_CLASSIC` 表示当前方式。
+- `ioreg -r -c XnuTrackpad` 的 `YudiFrames` 是系统收下的帧数，`YudiFramesRefused` 应为 0。
+- 轻点、三指手势等默认是否开启由 macOS 决定，在系统设置的触控板页调整。
+- 宿主接管的蓝牙鼠标仍按屏幕位置移动，与触控板交替使用时指针可能跳动。[原生蓝牙](REC-BLUETOOTH.md#交给-macos-自己的蓝牙)目前无法验证鼠标。
+
+**已验证。** 真实 XNU 中，苹果的 `AppleMultitouchTrackpadHIDEventDriver` 认领设备并建立 `AppleMultitouchDevice`，读到 104 × 65 毫米的尺寸，所有帧均接收。四角、中心、双指张开、五指和按键，从 evdev 到苹果的帧逐项核对。手势由 macOS 用户态识别，只能在平板上确认。
 
 在[原装键盘识别](../tools/boot-menu/keyboard-dock/stage.py)之上，让保护套的触控板控制 macOS 指针。蓝牙和 USB 鼠标走同一条路径。仅更新输入手势时重编显示程序和桥接程序。更新原生指针通道时还要重建含 XnuDisplay 的 KC。
 

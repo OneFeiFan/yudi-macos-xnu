@@ -12,7 +12,6 @@
 #include "protocol.h"
 #include "local-input.h"
 #include "keyboard-hotplug.h"
-#include "accessibility.h"
 #include "pen-evdev.h"
 #include "trackpad.h"
 #include "shared_scanout.h"
@@ -159,7 +158,6 @@ static int run(struct panel *p,const char *path,const char *log)
             // image and position did not change during sleep.
             if (!p->fb[0]) want|=YUDI_PANEL_CURSOR;
             if (complete_frame(&s,p)<0) goto out;
-            if (s.flips==1) input.shortcut.earliest=(int64_t)(s.last_ns/1000)+1;
             // Multiple READY records can share one coalesced doorbell.
             want|=YUDI_PANEL_DESKTOP;
         }
@@ -189,9 +187,6 @@ static int run(struct panel *p,const char *path,const char *log)
                 (yk_emit(&hub.keys,sink,KEY_LEFTCTRL,true) || yk_emit(&hub.keys,sink,key,true) ||
                  yk_emit(&hub.keys,sink,key,false) || yk_emit(&hub.keys,sink,KEY_LEFTCTRL,false))) goto out;
         }
-        bool busy=input.request || input.down || input.downkey || input.drop || pf[0].revents ||
-                  kbd[YK_DEVICE].revents || kbd[YK_WATCH].revents || pens.active;
-        if (ya11y_flush(&input.shortcut,&hub.keys,sink,busy)) goto out;
     }
     rc=0;
 out:

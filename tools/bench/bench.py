@@ -3,7 +3,7 @@
 """The hosted macOS kernel with Apple's own drivers, in a virtual ARM machine.
 
   bench.py setup [tools|macos|linux|root|rec ...]   prepare out/bench, all stages by default
-  bench.py run [wifi|input|share|disk|memory|sleep|sound ...]   build this checkout's drivers, boot and check
+  bench.py run [wifi|input|share|disk|memory|sleep|sound|bluetooth|trackpad|usb ...]   build this checkout's drivers, boot and check
   bench.py where 0xfffffff0...                      name addresses of the last collection
 """
 from hashlib import sha256, pbkdf2_hmac
@@ -30,7 +30,7 @@ DVM_URL, DVM_REV = 'https://github.com/Droid-VM/macOS-DroidVM.git', 'abe33e0f0c7
 FKI_URL = 'https://codeload.github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max/tar.gz/'
 CLT = 'https://swcdn.apple.com/content/downloads/14/48/052-59890-A_I0F5YGAY0Y/p9n40hio7892gou31o1v031ng6fnm9sb3c/CLTools_Executables.pkg'
 NET_REV = 'IONetworkingFamily-188'
-SCENARIOS = ('wifi', 'input', 'share', 'disk', 'memory', 'sleep', 'sound')
+SCENARIOS = ('wifi', 'input', 'share', 'disk', 'memory', 'sleep', 'sound', 'bluetooth', 'trackpad', 'usb')
 NEED = {'clang-21': 'clang-21 lld-21 llvm-21 (apt.llvm.org)', 'aarch64-linux-gnu-gcc': 'gcc-aarch64-linux-gnu',
         'qemu-system-aarch64': 'qemu-system-arm', 'mkfs.hfsplus': 'hfsprogs', 'cmake': 'cmake ninja-build', 'autoreconf': 'autoconf automake libtool',
         'unifdef': 'unifdef', 'tcsh': 'tcsh', 'pax': 'pax', '7z': 'p7zip-full', 'bison': 'bison', 'flex': 'flex', 'cpio': 'cpio', 'go': 'golang',
@@ -292,6 +292,39 @@ def sound_driver():
     return kext('XnuShm', src/'XnuShm.cpp', json.loads((src/'XnuShm.json').read_text()), '-I', str(AUDIO), '-I', str(XNU/'xnu-patches/include'))
 
 
+def bluetooth_driver():
+    src = XNU/'kexts/XnuBluetooth'
+    return kext('XnuBluetooth', f"{src/'XnuBluetooth.cpp'} {src/'QbtTty.c'}", json.loads((src/'XnuBluetooth.json').read_text()), '-I', str(src), '-I', str(XNU/'xnu-patches/include'))
+
+
+def usb_driver():
+    src = XNU/'kexts/XnuUsb'
+    return kext('XnuUsb', f"{src/'XnuUsb.cpp'} {src/'channel.cpp'}", json.loads((src/'XnuUsb.json').read_text()), '-I', str(src), '-I', str(XNU/'xnu-patches/include'))
+
+
+def usb_stick():
+    """32 MiB, each word says where it is."""
+    import array
+    words = array.array('I', bytes(32 << 20))
+    for m in range(1, 17):
+        base = m << 20
+        words[base//4:base//4+(1 << 18)] = array.array('I', [(base+i*4*2654435761) & 0xffffffff for i in range(1 << 18)])
+    words[:3] = array.array('I', b'BENCH STICK\0')
+    (SHARE/'stick').write_bytes(words.tobytes())
+
+
+def pad_frames():
+    """Two fingers that move apart, then a click with one."""
+    out = SHARE/'pad'
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir()
+    e = lambda c, v: struct.pack('<HHI', 0x5952, c, v)
+    (out/'hello').write_bytes(e(0x4000, 2880 | 1800 << 16))
+    frames = [(((3, 1300-20*i, 900), (4, 1500+20*i, 900)), 0) for i in range(45)]+[((), 0)]+[(((5, 1440, 600),), int(3 < i < 9)) for i in range(15)]+[((), 0)]
+    for i, (fingers, button) in enumerate(frames):
+        (out/f'frame-{i:03}').write_bytes(b''.join(e(n, x | y << 16) for n, x, y in fingers)+e(0x8000 | button, 1000+10*i))
+
+
 def sound_check(pcm):
     """Every frame of both runs, in order, once. The fade is undone by looking at where it has ended."""
     got = list(struct.iter_unpack('<2h', pcm))
@@ -358,9 +391,22 @@ def host_modules():
         if p.name == 'scan-host.patch':
             for h in ('scan-abi.h', 'scan-slot.h', 'scan-host.h', 'leave-slot.h'):
                 shutil.copy(channel/h, ko)
+            if os.environ.get('BENCH_RUSH'):
+                # Eight busy processors, where this machine has one at a time: for 0.6 s in
+                # every 5 no report of the station gets through, as if REC had lost the race
+                # for the slot or was not scheduled. That costs one heartbeat or two.
+                text, at = (ko/'scan-host.h').read_text(), '        err = yw_station_publish('
+                if text.count(at) != 1:
+                    die('no place for the lost reports')
+                lose = '        if (bench_lose == 2 || (bench_lose && fki_counter() * 10 / fki_counter_frequency() % 50 < 6)) { yw_leave(); return -EAGAIN; }\n'
+                param = 'static unsigned int bench_lose = 1;   // 2: all of them\nmodule_param(bench_lose, uint, 0600);\n'
+                op = 'static ssize_t yw_write('
+                (ko/'scan-host.h').write_text(text.replace(at, lose+at).replace(op, param+op))
     for h in ('audio-abi.h', 'audio-state.h', 'audio-host.h'):
         shutil.copy(AUDIO/h, ko)
     sh(f'patch -s --batch --fuzz=0 -p1 -d {ko} -i {AUDIO}/audio-host.patch')
+    shutil.copy(XNU/'kexts/include/wire-abi.h', ko)
+    sh(f'{sys.executable} -IB {XNU}/fki-memory/wire-host.py {ko}/xnu_main.c')
     stub = KO/'stub'
     stub.mkdir()
     shutil.copy(HERE/'linux/stub.c', stub)
@@ -428,7 +474,7 @@ def guest(name):
         sh(f'{cc} -isysroot {sdk} -w -DIOKIT=1 -D_FORTIFY_SOURCE=0 -I{src} -I{mig} -c {f} -o {out}/{f.stem}.o')
     pmk = lambda word: ','.join(map(str, pbkdf2_hmac('sha1', word, b'BenchWpa', 4096, 32)))
     sh(f"{cc} -ffreestanding -nostdlib -Wall -Wno-unused-function -DPMK_GOOD='{pmk(b'benchsecret')}' -DPMK_BAD='{pmk(b'wrongsecret')}' "
-       f"-DPRIVATE={os.environ.get('BENCH_PRIVATE', '1')} -DWATCH={os.environ.get('BENCH_WATCH', '18')} -DWANT={os.environ.get('BENCH_WANT', '1600')}{' -DNAP -DREJOIN=0' if os.environ.get('BENCH_NAP') else ''} -I{src} -c {src}/{name}.c -o {out}/init.o")
+       f"-DPRIVATE={os.environ.get('BENCH_PRIVATE', '1')} -DWATCH={os.environ.get('BENCH_WATCH', '18')} -DWANT={os.environ.get('BENCH_WANT', '1600')}{' -DNAP -DREJOIN=0' if os.environ.get('BENCH_NAP') else ''}{' -DRUSH -DREJOIN=0' if os.environ.get('BENCH_RUSH') else ''} -I{src} -c {src}/{name}.c -o {out}/init.o")
     sh(f'{DVM}/toolchains/linux/toolchain/bin/aarch64-apple-darwin-ld -arch arm64 -static -e start -dead_strip -platform_version ios 26.0 26.0 '
        f'-adhoc_codesign -o init init.o mem.o iokit.o deviceUser.o mach_hostUser.o; '
        f'rcodesign sign --entitlements-xml-path {src}/ent.plist --binary-identifier com.apple.bench init', out)
@@ -462,6 +508,8 @@ def input_events():
         return b''.join(e(0x5951, i, x) for i, x in enumerate((*v, len(v)), 1))
     steps += [power(57, 0, 0, 290, 7743, -1150, 9800, 10000, 88, 3045), power(58, 1, 1, 85, 7900, 3000, 9800, 10000, 88, 3050),
               power(100, 1, 0, 0, 8600, 0, 9800, 10000, 88, 3000), power(101, 1, 0, 0, 8600, 0, 9800, 10000, 88, 3000)]
+    # Volume, held and let go, and the others of power.go. Then a reset while one is down.
+    steps += [e(1, c, v)+syn for c in (115, 114, 113, 164, 163, 165) for v in (1, 0)]+[e(1, 115, 1)+syn, e(0, 3, 0)]
     (out/'list').write_text(''.join(f'{i:02} step-{i}\n' for i in range(len(steps))))
     for i, b in enumerate(steps):
         (out/f'{i:02}').write_bytes(b)
@@ -546,14 +594,24 @@ def run(names):
             kexts = specs+[sound_driver()]
             sh(f'aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -static -o {SHARE}/yudi-sound {ROOT}/tools/boot-menu/sound/yudi-sound.c -lm')
             (SHARE/'sound.pcm').unlink(missing_ok=True)
+        if name == 'trackpad':
+            pad_frames()
+        if name == 'usb':
+            kexts = specs+[usb_driver()]
+            usb_stick()
+            sh(f'aarch64-linux-gnu-gcc -O2 -Wall -static -o {SHARE}/xnu-usb {ROOT}/tools/boot-menu/usb/xnu-usb.c')
+        if name == 'bluetooth':
+            kexts = specs+[bluetooth_driver()]
+            sh(f'go build -trimpath -o {SHARE}/bt-chip {HERE}/linux/bt-chip.go', CGO_ENABLED='0', GOOS='linux', GOARCH='arm64')
         link(kexts, *extra)
         rec_programs(name)
         guest(name)
         if name == 'wifi':
             nap = bool(os.environ.get('BENCH_NAP'))  # one join, sleep, and a second join
-            pages, refusals = (3, 0) if nap else (9, 2)
+            pages, refusals = (3, 0) if nap else (8, 0) if os.environ.get('BENCH_RUSH') else (9, 2)
             text = boot(name)
-            ok = verdict(name, text, ['BENCH: en2 up 0', 'BENCH: card 0 says ccmp 1 wpa2 1 sae 1, wpa1 0 wep 0 tkip 1', 'BENCH: DHCP request sent 342 answer 5', r'BENCH: \+\d+ s state 4', 'BENCH: DONE'],
+            ok = verdict(name, text, ['BENCH: en2 up 0', 'BENCH: card 0 says ccmp 1 wpa2 1 sae 1, wpa1 0 wep 0 tkip 1', 'BENCH: DHCP request sent 342 answer 5', r'BENCH: \+\d+ s state 4', r'BENCH: before signal [1-9]\d* 0 dBm, rate [1-9]',
+                          r'BENCH: joined signal 0 -\d+ dBm, rate 0: [1-9]\d* Mbit/s', 'BENCH: DONE'],
                          ('FAIL no address',))
             got, wrong = len(re.findall('BENCH: web .*from the internet', text)), len(re.findall('BENCH: FAIL no address', text))
             # Refused: the wrong password, and the first try after the access point threw us out.
@@ -565,6 +623,8 @@ def run(names):
             good &= ok
         elif name == 'input':
             good &= verdict(name, boot(name), [
+                *(f'Buttons key page=12 usage={u:#x} {w}' for u in (0xe9, 0xea, 0xe2, 0xcd, 0xb5, 0xb6) for w in ('down', 'up')),
+                '(?s)(Buttons key page=12 usage=0xe9 down.*?Buttons key page=12 usage=0xe9 up.*?){2}',
                 'Keyboard key page=7 usage=0xe3 down', 'Keyboard key page=7 usage=0x6 up', 'Tablet pointer x=499 y=249 buttons=0x1',
                 'Scroll scroll x=-500 y=2000 .* phase=0x2', 'Pen digitizer .* touch=0 .*pressure=0/', 'pressure=4000/65535 tilt=3640', 'pressure=32769/65535',
                 'buttons=0x3 .*pressure=65535/65535', 'Pen digitizer .* range=0 .*pressure=0/',
@@ -583,11 +643,20 @@ def run(names):
                 ok = False
                 print('   '+p)
             good &= ok
+        elif name == 'usb':
+            good &= verdict(name, boot(name), ['ok   macOS sees the stick', 'ok   of 32 MiB', 'ok   16 MiB read right', 'ok   single blocks', 'ok   a block written and read back', 'ok   gone when it is pulled',
+                                              'ok   nothing left of it', 'guest halted, run ended', 'ok   the stick was written', 'ok   at the right place', 'ok   the module unloads'])
+        elif name == 'trackpad':
+            good &= verdict(name, boot(name), ["ok   Apple's trackpad driver has it", 'ok   a multitouch device for the gestures', 'ok   its size in hundredths of a millimetre',
+                                              'ok   every frame is taken', 'ok   the properties were read', 'guest halted, run ended'])
+        elif name == 'bluetooth':
+            good &= verdict(name, boot(name), [r'BLTH \d+ exclusive 0 get 0 set 0 speed 0', 'ok   the service named bluetooth', 'ok   reset', 'ok   address', 'ok   the Broadcom question is answered here',
+                                              'ok   2000 packets come back the same', 'ok   reset after another start', 'ok   nothing comes from a chip that is gone', 'ok   reset after the chip came back', 'BENCH: DONE', 'guest halted, run ended', 'ok   the module unloads'])
         elif name == 'sleep':
             amp = os.environ.get('BENCH_AMP', '')
             good &= verdict(name, boot(name, BENCH_CPUS='8' if amp else os.environ.get('BENCH_CPUS', '1'), BENCH_AMP=amp, BENCH_DUMP=os.environ.get('BENCH_DUMP', '')), [
                 *(['YUDI_AMP E=0-3 P=4-7'] if amp else []),
-                'asleep 1: 0 beats', 'asleep 2: 0 beats', 'BENCH: back 2', 'ok   time stood still', 'ok   disk after waking', 'BENCH: DONE', 'guest halted, run ended'])
+                'asleep 1: 0 beats', 'asleep 2: 0 beats', 'asleep 3: 0 beats', 'XnuInput: power key, going to sleep', 'BENCH: back 3', 'ok   time stood still', 'ok   disk after waking', 'BENCH: DONE', 'guest halted, run ended'])
         elif name == 'disk':
             piece = lambda at: sha256(b''.join(struct.pack('<Q', (at+i)*0x9e3779b97f4a7c15 & 2**64-1) for i in range(0, 1 << 20, 8))).hexdigest()
             for size, sector in ((16777216, 4096), (16777728, 512)):

@@ -98,6 +98,9 @@ func up(args []string) error {
 	keys := f.String("pen-keys", "/tmp/yudi-pen-keys", "笔侧键的状态文件")
 	reconnect := f.String("pen-reconnect", "", "磁吸变化时回连已受信任的笔")
 	hidraw := f.String("hidraw", "/sys/class/hidraw", "")
+	native := f.String("native", "", "交给 macOS 自己的蓝牙：/dev/xnu-bt")
+	learnt := f.String("pen-state", "", "原生方式下记住笔的报告编号")
+	listen := f.String("pen-listen", "", "仅供测试：BlueZ 工作时旁听，压感写到这里")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
@@ -113,6 +116,11 @@ func up(args []string) error {
 	} else {
 		fmt.Println("没有读到安卓的蓝牙设置，使用芯片默认地址，已有配对不可用")
 	}
+	if *native != "" && address != nil {
+		// A host of its own to every device. With Android's address, pairing in
+		// macOS would replace the key that Android has for the same device.
+		address[0] ^= 0x80
+	}
 	u, r, err := start(*port, *node, *firmware, address, *slowOnly)
 	if err != nil {
 		power(*node, 0)
@@ -121,7 +129,30 @@ func up(args []string) error {
 	// Leave nothing half done when the service is stopped.
 	term := make(chan os.Signal, 1)
 	signal.Notify(term, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
-	l, index, err := u.attach()
+	model := ""
+	set := func(m string, on bool) {
+		if err := penMode(*touch, m, on); err != nil {
+			fmt.Println("触控驱动没有接受笔状态：", err)
+		}
+	}
+	pens := penNodes{*hidraw, "/dev", *sink, *keys}
+	var l *link
+	var index int
+	if *native != "" {
+		t := newTap(*learnt, pens.taker(), func(m string, on bool) {
+			fmt.Println(map[bool]string{true: "YUDI_PEN_CONNECTED", false: "YUDI_PEN_GONE"}[on], m)
+			model = m
+			go set(m, on)
+		})
+		l, err = u.hand(*native, r.Address, t)
+	} else {
+		var t *penTap
+		if *listen != "" {
+			t = newTap(*learnt, penNodes{sink: *listen, keys: *listen + ".keys"}.taker(), func(m string, on bool) { fmt.Println("YUDI_PEN_HEARD", m, on) })
+			t.listenOnly = true
+		}
+		l, index, err = u.attach(t)
+	}
 	defer func() {
 		if l != nil {
 			fmt.Println(l)
@@ -135,21 +166,21 @@ func up(args []string) error {
 	if err != nil {
 		return err
 	}
-	if *state != "" {
+	if *state != "" && *native == "" {
 		_, counts, err := importBonds(config, *state, r.Address)
 		if err != nil {
 			fmt.Println("导入安卓配对失败：", err)
 		}
 		fmt.Println("YUDI_BT_BONDS", counts)
 	}
-	fmt.Printf("YUDI_BT_READY hci%d rom=%s board=%x patch=%s nvm=%s baud=%d awake=%t\n", index, r.Version.suffix(), r.Board, r.Patch, r.NVM, r.Baud, u.awake)
-	model := ""
-	set := func(m string, on bool) {
-		if err := penMode(*touch, m, on); err != nil {
-			fmt.Println("触控驱动没有接受笔状态：", err)
-		}
+	who := fmt.Sprintf("hci%d", index)
+	if *native != "" {
+		who = "macos"
 	}
-	go penNodes{*hidraw, "/dev", *sink, *keys}.run(missingPen(*reconnect), func(m string, on bool) { model = m; set(m, on) })
+	fmt.Printf("YUDI_BT_READY %s rom=%s board=%x patch=%s nvm=%s baud=%d awake=%t\n", who, r.Version.suffix(), r.Board, r.Patch, r.NVM, r.Baud, u.awake)
+	if *native == "" {
+		go pens.run(missingPen(*reconnect), func(m string, on bool) { model = m; set(m, on) })
+	}
 	// The figures tell in a log whether the two sides understand each other.
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()

@@ -1,6 +1,6 @@
 # 独立启动时使用蓝牙
 
-**实机已通过唤醒、扫描和焦点笔连接测试。** 在橙狐里启动板载 QCA6490 的蓝牙，供 macOS 使用蓝牙键盘，并向触控驱动转发小米焦点笔的压力报告。只启用输入设备，没有音频、网络和文件传输。macOS 设置与控制中心的蓝牙开关未同步，两者都不能管理宿主设备。
+**实机已通过唤醒、扫描和焦点笔连接测试。** 在橙狐里启动板载 QCA6490 的蓝牙，供 macOS 使用蓝牙键盘，并向触控驱动转发小米焦点笔的压力报告。默认方式只启用输入设备，没有音频、网络和文件传输，macOS 的蓝牙开关与它无关。[另一种方式](#交给-macos-自己的蓝牙)把芯片交给 macOS，在 26B123 上尚不能正常开启。
 
 2026-12-31，`kit-322a582ac8963370` 在平板上启动了 BlueZ，收到了 `YUDI_BT_READY`。3 Mbps 下约 15.6 秒内内核记录了 1,561 条 `hci0: Frame reassembly failed (-84)`。
 
@@ -28,6 +28,41 @@ adb shell sh /data/adb/yudi-bt/yudi-bt.sh start
 须先在橙狐里解锁。启动后在 `/tmp/yudi-bt/radio.log` 中查找 `YUDI_BT_READY`。
 
 **安卓里已配对的键盘和笔不需要重新配对。** 启动时从 `/data/misc/bluedroid/bt_config.conf` 导入输入设备的密钥，并使用同一个蓝牙地址，安卓中的配对不受影响。手机、耳机等不导入。安卓中后来重新配对的设备，先删除 `/data/adb/yudi-bt/state/` 下对应目录再启动。
+
+## 交给 macOS 自己的蓝牙
+
+macOS 的 `bluetoothd` 除苹果芯片外，也能使用串口设备 `/dev/cu.BLTH` 上的标准控制器。宿主照旧负责供电、固件、串口与芯片休眠，不再启动 BlueZ，把完整的数据包交给 macOS。系统设置、控制中心与配对都是 macOS 自己的。
+
+```text
+bluetoothd → /dev/cu.BLTH → XnuBluetooth → /dev/xnu-bt → yudi-bt → 芯片
+```
+
+2027-01-02，`e5843ee3` 已按下方要求设置固件更新开关。宿主报告 `YUDI_BT_READY macos`，内核报告 `XnuBluetooth: controller ready`，串口存在，D14 通过。设置页短暂开启后关闭，控制中心仍显示关闭。系统报告地址为 `NULL`。`bluetoothd` 选择虚拟传输，日志有 13 次 `Failed to initialize transport VIRT` 和 `reason=633`。尚未确定选择该传输的原因。原生配对未测。切回橙狐后焦点笔自动重连。
+
+在 macOS 已停止且橙狐已解锁时切换，下次启动生效。旧版独立脚本可能没有 `native` 命令，使用选中包的脚本。下面两条命令按目标模式选一条。
+
+```sh
+root=/data/adb/yudi-native
+kit=$(sed -n 's/^revision=//p' "$root/active.conf")
+bt="$root/releases/$kit/rec/yudi-bt.sh"
+sh "$bt" native             # 查询模式
+# sh "$bt" native on        # 交给 macOS
+# sh "$bt" native off       # 换回橙狐，沿用安卓配对
+```
+
+首次使用前，在 macOS 终端执行一次。这是苹果提供的开关，跳过博通芯片专用的固件更新，否则 `bluetoothd` 会反复重启：
+
+```sh
+sudo mkdir -p /private/etc/bluetool && sudo touch /private/etc/bluetool/SkipBluetoothAutomaticFirmwareUpdate
+```
+
+- **设备要在 macOS 里重新配对。** 平板使用另一个蓝牙地址，不会覆盖安卓的配对。只能记住一台主机的设备，配对后需回安卓重配。
+- **焦点笔**的压感和两个侧键由宿主从数据包中取出，转给触控驱动，不交给 macOS。报告编号在配对时从笔的服务描述中得到，存入 `state/pen.json`。
+- `XnuBluetooth` 在芯片就绪前不向系统登记，未切换时 macOS 与之前相同。
+
+`QbtTty.c`、`ErhaiBtHciShim.h` 等五个文件原样取自 onepluspad-2pro-macos，出处见 [UPSTREAM](../source/xnulinux/kexts/XnuBluetooth/UPSTREAM)。上游在 27.3 上使用未修改的 `bluetoothd`，这里是 27.2（26B123）。虚拟机没有 macOS 用户态，耳机与通话尚未实测。
+
+**已验证。** 真实 XNU 在虚拟机中打开串口、复位、读取地址，2,000 个数据包往返一致，约 18 Mbit/s，芯片重启后可恢复。平板所用的 KC 结果相同。真实的 `yudi-bt` 与模拟芯片走完复位、加密和服务发现，压感逐字节到达触控驱动。BlueZ 工作时旁听得到的压感，与内核 `hidraw` 的内容一致。
 
 ## 进程意外退出
 

@@ -2,7 +2,9 @@
 
 ## 实机开发入口
 
-2027-01-01 当前桌面 `kit-aaa9218a04a43e63` 沿用八核分组、分段池和直显 v3，工作盘上的 TurnipMetal 已由 `c88a666a` 更新到 `c040d282`。回退时用[配套维护包](../../gpu-native/launch/README.md#更新现有直显桌面的编译缓存)恢复旧驱动，再选择 `kit-880251d57b0e5121`。跨进程缓存的实测方法见[设置页面计时](../../bench/settings/README.md)。
+2027-01-02，`kit-e5843ee3c1ab051e` 已进桌面。当前包与回退包 `kit-5ef7dfb1d6477075` 共用 `boot_a 95e949c6` 和工作盘驱动 `c040d282`。覆盖范围见[十驱动实测](../../../docs/DEVICE-TEST-PLAN.md#十驱动实测)。本次只调整面板程序的输入快捷键处理，未重跑渲染组合。
+
+2027-01-01 的桌面 `kit-aaa9218a04a43e63` 沿用八核分组、分段池和直显 v3，工作盘上的 TurnipMetal 已由 `c88a666a` 更新到 `c040d282`。回退时用[配套维护包](../../gpu-native/launch/README.md#更新现有直显桌面的编译缓存)恢复旧驱动，再选择 `kit-880251d57b0e5121`。跨进程缓存的实测方法见[设置页面计时](../../bench/settings/README.md)。
 
 此前的八核分组版 `kit-880251d57b0e5121` 使用 `xnu.ko 8e30c5ec`，只更新桌面启动参数和处理器类型。实机已进桌面，XNU 识别两组核心，橙狐退出后 ADB 保持连接。回退调度时正常停机后选回同一内核的 `kit-1579ce06ba0c66a7`，不用刷分区。系统图形驱动未更换。[视频解码试验](../../bench/vidc/README.md)独立于桌面包。
 
@@ -51,17 +53,28 @@ python3 -IB tools/boot-menu/cpu-core/desktop.py "$PRE_AMP" "$W/modules" "$W/runt
 
 ## 离线装配
 
-从主仓执行。用当前源码的 [KC 构建入口](../../gpu-native/build/collection.py) 生成七驱动 KC 和校验回执，放到新目录 `$W/kc/{kc.bin,verify.json}`。配套的 `FKI_OUTPUT` 来自[精简宿主](../memory/exclusive/README.md)，`BASE` 固定指向共享单拷贝装配底包 `kit-a04be911459f16a0` 的根目录，勿传入已组装的直显包，`ANLAND` 是有构建脚本指定提交的本地 Git 仓库。`W` 使用主仓 out 下独立路径。此增量入口复用未改组件，不替换首次装盘流程。使用分段内存内核时，`BASE_BOOT` 指向原厂底图，`SELECTOR` 指向编译该内核时使用的橙狐选择器镜像。先将 `W` 设为绝对路径。
+从主仓执行。用当前源码的 [KC 构建入口](../../gpu-native/build/native-kc.py) 按[十驱动顺序](../../gpu-native/launch/README.md#离线复现)生成 KC 和校验回执，放到新目录 `$W/kc/{kc.bin,verify.json}`。配套的 `FKI_OUTPUT` 来自[精简宿主](../memory/exclusive/README.md)，`BASE` 固定指向共享单拷贝装配底包 `kit-a04be911459f16a0` 的根目录，勿传入已组装的直显包，`ANLAND` 是有构建脚本指定提交的本地 Git 仓库。`W` 使用主仓 out 下独立路径。此增量入口复用未改组件，不替换首次装盘流程。使用分段内存内核时，`BASE_BOOT` 指向原厂底图，`SELECTOR` 指向编译该内核时使用的橙狐选择器镜像。先将 `W` 设为绝对路径。
 
 ~~~sh
 JOBS=12 bash tools/reproduce/host/display-modules.sh --exclusive "$FKI_OUTPUT" "$W/modules"
 bash tools/gpu-native/build/service.sh "$W/service"
 python3 -IB tools/boot-menu/panel/build.py "$ANLAND" "$W/display"
 (cd tools/boot-menu/bluetooth && GOARCH=arm64 GOOS=linux CGO_ENABLED=0 GOPROXY=off GOTOOLCHAIN=local go build -trimpath -buildvcs=false -o "$W/service/yudi-bt" .)
+aarch64-linux-gnu-gcc -O2 -static -o "$W/service/xnu-usb" tools/boot-menu/usb/xnu-usb.c
+python3 -IB tools/boot-menu/wifi/native/build.py wpa "$STATION" "$W/radio"
+install -m 755 "$W/radio/wpa_supplicant" "$W/service/wpa_supplicant"
 python3 -IB tools/boot-menu/panel/assemble.py "$BASE" "$W" "$W/runtime" \
     --kernel "$FKI_OUTPUT" --base-boot "$BASE_BOOT" --selector "$SELECTOR"
-tar --owner=0 --group=0 --numeric-owner -C "$W/runtime" -cf "$W/panel.tar" active.conf releases
+# 工作盘已安装 c040d282 时，用同一驱动的构建输出生成最终桌面包
+KIT=$(ls -d "$W"/runtime/releases/kit-*)
+python3.11 -IB tools/gpu-native/launch/refresh-metal.py "$KIT" "$BUILD/metal/out" \
+    "$BUILD/metal.tgz" "$APPLE_MEMBER" "$W/refresh"
+tar --owner=0 --group=0 --numeric-owner -C "$W/refresh/desktop" -cf "$W/panel.tar" active.conf releases
 ~~~
+
+`BUILD` 与 `APPLE_MEMBER` 的来源见[已装盘驱动](../../gpu-native/launch/README.md#更新现有直显桌面的编译缓存)。使用 `refresh/desktop`，不重复安装驱动。按[装包前检查](../../../docs/DEVICE-TEST-PLAN.md#二构建与装包)核对最终产物。
+
+`STATION` 是 [wifi/build.sh](../wifi/build.sh) 的输出目录。底包里的 `wpa_supplicant` 是旧版，缺少[掉线修复](../../../docs/REC-WIFI-NATIVE.md#掉线与接口消失的原因)的宿主部分，装配器因此要求新编译的一份。
 
 `runtime/boot.img` 与 `panel.tar` 成对使用。装配器核对橙狐内存盘和内核指纹，按新 KC 计算启动区，使用当前的电源服务和宿主回收脚本。镜像单独存放，不随桌面包解压。更换前保留上一个完整配对。
 

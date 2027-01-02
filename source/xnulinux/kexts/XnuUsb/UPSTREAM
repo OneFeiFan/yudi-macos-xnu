@@ -1,0 +1,12 @@
+XnuUsb.cpp and USBVHCIABI.h are unchanged files of
+https://github.com/AFK-surf/xnulinux at e1aacf6ce3018139ac3457b0e540056818fd3af1,
+kexts/XnuUsb. APSL-2.0. tools/boot-menu/usb/xnu-usb.c is unchanged too, from
+tools/hosted/xnu-usb there. It is GPL-2.0-only and a program of its own in REC:
+nothing of it is linked into the kernel collection.
+
+XnuUsb.json is theirs without com.apple.iokit.IOUSBHostFamily among the
+libraries: AppleUSBVHCI brings it along, and in 26B123 both carry their own copy
+of AppleUSBHostController::getBusNumber(), which the linker will not choose from.
+
+channel.cpp is ours. It gives XnuUsb.cpp the byte channel of their kernel over
+the USB wire of xnu.ko (wire-abi.h), so that XNU itself stays as it is.

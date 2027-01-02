@@ -76,8 +76,8 @@ python3.11 -IB "$G/launch/package.py" --driver-only --apple-member "$APPLE_MEMBE
 
 - 使用 Python 3.11、bubblewrap、LLVM 21.1.8、ld64 956.6、glslang 16.7.0、rcodesign 0.29.0 和 MacOSX26.1.sdk。把 SDK、交叉链接器前缀、签名工具文件及 glslang 可执行目录分别设为 `SDK`、`PREFIX`、`SIGN` 和 `GLSLANG`。工具链路径和 SDK 摘要检查见 [metal-local.sh](../build/metal-local.sh)。
 - `TURNIPMETAL` 指向固定的干净检出。输入目录 `INPUTS` 需提供 `git/verified` 下的 Mesa Git 仓库，以及 LLVM 21.1.8 的 `llvm`、`cmake`、`third-party` 三份源码压缩包。提交和输入摘要取自 TurnipMetal 固定版本的 pins 及本项目 [驱动回执](metal-lock.json)。构建在不联网的编译环境中进行。
-- `DVM` 指向本轮 [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM) k27 构建树，含 26B123 原厂 KC、按现行签名策略编译的内核对象、编译记录和链接文件列表。实测 `configs/env.lock.json` 的 SHA-256 为 `9b3ad57fc0dd5c521b2794b0a18372188b827f714dff03c698521534b91722e8`，`scripts/build-native-kext.py` 为 `a3c64c0a7a19027c5963ad9a2b1394f3d2e35ebfdee68bd11483086c7e5519f3`。从 0034 起先在干净源码上应用全套补丁（含 0032、0033、0034、FKI 内存和宿主事件），在新对象目录以 `JOBS=12 XNU_VIRTUAL_TIMER_ONLY=1` 完整编译 k27。用 `kc27-layout.py` 按新内核重算段地址后再次链接，再用同轮编译记录构建七驱动。只有配置相同的后续增量修改才使用 `relink-k27.py`。
-- `OBJECTS` 为本轮驱动输出根目录，默认在构建树的 `out/x12377/native-kexts`。每项传入该驱动的 `objects.json`，内容为本轮目标文件的绝对路径。分目录构建时按下方顺序分别指定实际路径。不要把本机绝对路径写回仓库。[装配器](../build/native-kc.py)从仓内定义生成七份链接清单，核对对象顺序，补入显示依赖及 26B123 无线接口描述。
+- `DVM` 指向本轮 [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM) k27 构建树，含 26B123 原厂 KC、按现行签名策略编译的内核对象、编译记录和链接文件列表。实测 `configs/env.lock.json` 的 SHA-256 为 `9b3ad57fc0dd5c521b2794b0a18372188b827f714dff03c698521534b91722e8`，`scripts/build-native-kext.py` 为 `a3c64c0a7a19027c5963ad9a2b1394f3d2e35ebfdee68bd11483086c7e5519f3`。从 0034 起先在干净源码上应用全套补丁（含 0032、0033、0034、FKI 内存和宿主事件），在新对象目录以 `JOBS=12 XNU_VIRTUAL_TIMER_ONLY=1` 完整编译 k27。用 `kc27-layout.py` 按新内核重算段地址后再次链接，再用同轮编译记录构建十驱动。只有配置相同的后续增量修改才使用 `relink-k27.py`。
+- `OBJECTS` 为本轮驱动输出根目录，默认在构建树的 `out/x12377/native-kexts`。每项传入该驱动的 `objects.json`，内容为本轮目标文件的绝对路径。分目录构建时按下方顺序分别指定实际路径。不要把本机绝对路径写回仓库。[装配器](../build/native-kc.py)从仓内定义生成十份链接清单，核对对象顺序，补入显示依赖及 26B123 无线接口描述。
 - GPU 驱动源码由 [stage.py](../guest/stage.py) 准备，显示驱动需 `YUDI_NATIVE_SCANOUT=1`。原生无线使用[访客源码生成器](../../boot-menu/wifi/native/stage.py)的 `guest` 结果，含无线控制器、扫描、站点和以太网对象。八驱动托管实验构建不能作为这里的 KC 输入。
 
 - `DISK_IMAGE` 是只读检查用的已准备系统盘。向平板的独立私有目录传输副本，核对整盘摘要后取得 `WORK_DISK` 和 `INODE`。工作盘路径、inode、字节数、卷标识以及运行内核与 Boot 摘要都会进入探针。换盘后重新生成运行包。
@@ -89,7 +89,7 @@ bash "$G/build/metal-local.sh" "$BUILD" "$TURNIPMETAL" "$INPUTS"
 python3.11 -IB "$G/tests/linear-scanout.py" "$BUILD/metal/TurnipMetal"
 KERNEL="$DVM/out/k27/kernel-k27.macho"  # 本轮全量编译并按新地址链接的内核
 python3.11 -IB "$G/build/native-kc.py" "$DVM" "$KERNEL" "$BUILD/kc" \
-    "$OBJECTS"/{XnuCPU,XnuDisk,YudiGpu,XnuDisplay,XnuEAN,XnuInput,XnuEthernet}/objects.json
+    "$OBJECTS"/{XnuCPU,XnuDisk,YudiGpu,XnuDisplay,XnuEAN,XnuInput,XnuEthernet,XnuShm,XnuBluetooth,XnuUsb}/objects.json
 python3.11 -IB "$G/launch/shared.py" --shared "$SHARED" --host "$HOST" --modules "$MODULES" \
     --wifi "$WIFI" --firmware "$BUILD/kc" --work-disk "$WORK_DISK" --output "$BUILD/data"
 python3.11 -IB "$G/launch/package.py" --apple-member "$APPLE_MEMBER" \

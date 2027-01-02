@@ -46,6 +46,6 @@ sudo -E python3 tools/bench/bench.py run       # 运行全部场景
 
 同日从零搭建一次，在提交 `5ba6ae4` 的内核与驱动加上本轮改动后，四个场景以及关闭“私有 Wi-Fi 地址”的 `wifi` 均通过。
 
-`BENCH_NAP=1` 让 `wifi` 在连接后睡眠，唤醒后重新连接并打开网页。
+`BENCH_RUSH=1` 让宿主的无线状态定时丢失，并在各种时机连续切网，`BENCH_NAP=1` 让 `wifi` 在连接后睡眠，唤醒后重新连接并打开网页。
 
 `BENCH_PRIVATE=0` 使用关闭“私有 Wi-Fi 地址”的方式连接，`BENCH_WATCH=40` 将在线时间延长到约 3 分钟。

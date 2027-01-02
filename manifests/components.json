@@ -17,7 +17,9 @@
         "manifests/source-inputs.json",
         "tools/accept/*",
         "tests/test_accept_device.py",
-        "docs/DEVICE-TEST-PLAN.md"
+        "docs/DEVICE-TEST-PLAN.md",
+        "docs/NATIVE-ROUTE.md",
+        "docs/UPSTREAMS.md"
       ],
       "checks": [
         "management"
@@ -136,7 +138,11 @@
         "tools/boot-menu/wifi/native/stage.py",
         "tools/boot-menu/wifi/native/pair.py",
         "tools/boot-menu/share/build.sh",
-        "tools/boot-menu/wifi/native/datapath.patch"
+        "tools/boot-menu/wifi/native/datapath.patch",
+        "tools/boot-menu/wifi/native/steady.patch",
+        "tools/boot-menu/wifi/native/quality-guest.patch",
+        "tools/boot-menu/wifi/native/quality-rec.patch",
+        "tests/test_rec_wifi_steady.py"
       ],
       "watch": [
         "tools/boot-menu/wifi/*",
@@ -147,6 +153,7 @@
         "tools/boot-menu/rebuild/layout.json",
         "tests/fox_wifi_*",
         "tests/test_rec_wifi_native_driver*",
+        "tests/test_rec_wifi_quality.py",
         "docs/REC-WIFI-NATIVE.md"
       ]
     },
@@ -162,6 +169,13 @@
       ],
       "watch": [
         "source/xnulinux/kexts/XnuInput/*",
+        "source/xnulinux/kexts/XnuInput/trackpad/*",
+        "source/xnulinux/kexts/XnuUsb/*",
+        "source/xnulinux/kexts/include/wire-abi.h",
+        "tools/boot-menu/usb/*",
+        "tests/test_rec_usb.py",
+        "docs/REC-USB.md",
+        "tests/test_rec_trackpad_native.py",
         "tools/boot-native/pen-evdev.h",
         "tools/boot-menu/trackpad/*",
         "tools/boot-menu/keyboard-*",
@@ -190,6 +204,9 @@
       "watch": [
         "tools/boot-menu/rec-tools/*",
         "tools/boot-menu/bluetooth/*",
+        "source/xnulinux/fki-memory/wire-host.h",
+        "source/xnulinux/fki-memory/wire-host.py",
+        "source/xnulinux/kexts/XnuBluetooth/*",
         "tools/bench/*",
         "tools/boot-menu/keyboard/*",
         "docs/REC-BATTERY.md",
@@ -402,6 +419,10 @@
         "tools/boot-menu/audio-work/speaker-probe.sh",
         "tests/test_rec_speaker_probe.py",
         "tools/boot-menu/sound/*",
+        "tools/boot-menu/sound/hal/*",
+        "source/xnulinux/fki-memory/sound-host.patch",
+        "tests/test_rec_sound_install.py",
+        "tests/test_rec_sound_card.py",
         "source/xnulinux/kexts/XnuShm/*",
         "docs/REC-SOUND.md",
         "tests/test_rec_sound.py"

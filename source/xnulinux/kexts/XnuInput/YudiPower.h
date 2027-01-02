@@ -18,6 +18,7 @@ enum {
     YUDI_POWER_CYCLES,
     YUDI_POWER_DECIKELVIN,
     YUDI_POWER_COMMIT,       // the number of values before it
+    YUDI_POWER_SLEEP = 32,   // by itself: the power key, with the panel lit
 };
 
 struct YudiPower {

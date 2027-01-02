@@ -13,7 +13,7 @@ b=/usr/bin/busybox; export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TMPDIR=
 for d in proc sys dev; do $b mkdir -p /$d; done
 $b mount -t proc p /proc; $b mount -t sysfs s /sys; $b mount -t devtmpfs d /dev
 $b mkdir -p /dev/pts; $b mount -t devpts p /dev/pts; $b mount -t tmpfs t /tmp; $b mount -t tmpfs t /run
-for m in af_alg algif_hash algif_skcipher ecc ecdh_generic cmac bluetooth btbcm btintel btqca btrtl hci_uart hid hid-generic uhid hs; do $b insmod /mods/$m.ko; done
+for m in af_alg algif_hash algif_skcipher ecc ecdh_generic cmac bluetooth btbcm btintel btqca btrtl hci_uart hid hid-generic uhid hs wire; do $b insmod /mods/$m.ko; done
 arg() { for a in $($b cat /proc/cmdline); do case $a in "$1"=*) echo "${a#*=}";; esac; done; }
 python3 -IB "$(arg yudi.test)" "$(arg yudi.build)" $(arg yudi.only) 2>&1
 rc=$?; $b dmesg | $b grep -iE "hci|bluetooth" | $b grep -vE "registered|MGMT" | $b tail -12

@@ -40,7 +40,10 @@ struct XnuInput {
     uint8_t fModifiers = 0, fKeys[6] = {}, fLastKeyboard[8] = {}, fButtons = 0, fLastTablet[7] = {};
     int32_t fScrollX = 0, fScrollY = 0, fX = 0, fY = 0, fWheel = 0, fPan = 0;
     bool fFirstTablet = true, fTouchDown = false, fTouchUp = false, fGesture = false, fGestureBegan = false;
-    void event(const Event &e); void report(); void scrollReport();
+    XnuHIDDevice media{"media"}, *fMedia = &media;
+    uint8_t fPressed = 0, fReported = 0;
+    void event(const Event &e); void report(); void scrollReport(); void buttonsReport(); void padEvent(const Event &) {}
+    bool tabletReport(int32_t px, int32_t py, uint8_t buttons, int8_t wheel, int8_t pan);
 };
 #include "xnuinput-body.inc"
 

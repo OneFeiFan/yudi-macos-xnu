@@ -88,6 +88,30 @@ func (p penNodes) find() (node, model string) {
 	return "", ""
 }
 
+// taker is for reports that do not come by hidraw.
+func (p penNodes) taker() func(string, []byte) {
+	var out *os.File
+	return func(_ string, report []byte) {
+		if report[0] == 2 {
+			if f, err := os.OpenFile(p.keys, os.O_WRONLY|os.O_CREATE|syscall.O_NOFOLLOW, 0o600); err == nil {
+				f.WriteAt([]byte{heldKeys(report)}, 0)
+				f.Close()
+			}
+			return
+		}
+		if out == nil {
+			out, _ = os.OpenFile(p.sink, os.O_WRONLY, 0)
+		}
+		if out == nil {
+			return
+		}
+		if _, err := out.Write(report[:min(len(report), 15)]); err != nil {
+			out.Close()
+			out = nil
+		}
+	}
+}
+
 // connected is told about every change, so that the panel starts and stops
 // looking for the pen together with the link.
 func (p penNodes) run(missing func(), connected func(string, bool)) {

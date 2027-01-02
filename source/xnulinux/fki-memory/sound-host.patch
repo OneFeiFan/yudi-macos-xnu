@@ -1,0 +1,48 @@
+SPDX-License-Identifier: APSL-2.0
+The sound memory of audio-host.h in the exclusive host. Apply after
+panel-host.patch. The host with borrowed memory has audio-owner/audio-host.patch.
+--- a/xnu_main.c
++++ b/xnu_main.c
+@@ -519,6 +519,7 @@
+ }
+ 
+ /* XNU calls into the host: enum linux64_call (linux64_abi.h); a non-zero return ends the run */
++#include "audio-host.h"
+ static long xnu_hook_body(unsigned long call, unsigned long a1, unsigned long a2);
+ /* each CPU's host calls so far, the last one's number, and whether it is inside one: the monitor's silent-CPU check */
+ static unsigned long upcalls_slot[LINUX64_CPU_SLOTS], last_call_slot[LINUX64_CPU_SLOTS];
+@@ -682,6 +683,10 @@
+ 		if (a1) fki_random((void *)a1, a2);
+ 		return 0;
+ 	}
++	if (call == YUDI_LINUX64_AUDIO && a2 == RA_VERSION) {	/* XnuShm asks for the sound memory */
++		ra_host_query(&ra_owner, (struct linux64_buf_req *)a1);
++		return 0;
++	}
+ 	if (call == LINUX64_CALL_HOSTCALL) {		/* host call: q->result = the reply's length or -errno */
+ 		struct linux64_hostcall_req *q = (struct linux64_hostcall_req *)a1;
+ 		if (q) q->result = fki_hostcall(q->req, (unsigned long)q->len, q->reply, (unsigned long)q->max);
+@@ -1948,6 +1953,7 @@
+ 		cpu_thread[c] = fki_thread_start(cpu_fn, (void *)(unsigned long)c, lcpu(c), "xnu-cpu");
+ 		if (!cpu_thread[c]) { logkv("xnu: cannot make a thread for CPU, running with CPUs below it:", (u64_t)c); cpus = c; }
+ 	}
++	if (ra_start()) logs("xnu: optional REC audio unavailable");
+ 	logs("xnu: entering arm_init");
+ 	in_xnu = 1;
+ 	long r = xnu_world_call(a_init, (unsigned long)ba);
+@@ -1965,6 +1971,7 @@
+ 	monitor = 0;
+ 	fki_thread_stop(fb_thread);
+ 	fb_thread = 0;
++	ra_withdraw();
+ 	logkv(r ? "xnu: run ended by stage hook, r =" : "xnu: arm_init returned (unexpected), r =", (u64_t)r);
+ 	return 0;
+ }
+@@ -2172,6 +2179,7 @@
+ 
+ static void xnu_release(void)
+ {
++	ra_finish();
+ 	yw_release();
+ 	yudi_gpu_end();	/* true: rmmod waits for the references, the init's failure asked */
+ 	xnufb_cleanup();

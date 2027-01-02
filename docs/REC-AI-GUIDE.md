@@ -12,7 +12,7 @@
 
 ### 2026 年 12 月 31 日的独立集成
 
-[当前架构](CURRENT.md#26b123-开发基线)区分开发清单、平板选中包和最近进过 Finder 的版本。开发包由 55 项共享文件与 19 项原生组件组成。[0034](UPSTREAM-PORTS.md#0034-内存压缩)改变全局配置，首次应用须按[全量构建说明](../tools/gpu-native/launch/README.md#离线复现)重编 k27。随后配置保持一致时可用 [k27 重链接](../tools/gpu-native/build/relink-k27.py)更新受影响的单元。按[七驱动 KC](../tools/gpu-native/build/native-kc.py)和[启动探针](../tools/gpu-native/launch/probe.py)装配。新盘使用[首次安装流程](../tools/gpu-native/launch/README.md#新盘首次安装)。[Preboot 实测](UPSTREAM-PORTS.md#preboot-卸载顺序)已确认卸载次序改变，长时间运行后的关机仍待验证。
+[当前架构](CURRENT.md#26b123-开发基线)区分开发清单、平板选中包和最近进过 Finder 的版本。开发包由 55 项共享文件与 19 项原生组件组成。[0034](UPSTREAM-PORTS.md#0034-内存压缩)改变全局配置，首次应用须按[全量构建说明](../tools/gpu-native/launch/README.md#离线复现)重编 k27。随后配置保持一致时可用 [k27 重链接](../tools/gpu-native/build/relink-k27.py)更新受影响的单元。当前版本按[十驱动 KC](../tools/gpu-native/build/native-kc.py)和[启动探针](../tools/gpu-native/launch/probe.py)装配。新盘使用[首次安装流程](../tools/gpu-native/launch/README.md#新盘首次安装)。[Preboot 实测](UPSTREAM-PORTS.md#preboot-卸载顺序)已确认卸载次序改变，长时间运行后的关机仍待验证。
 
 [开放热点](REC-WIFI-NATIVE.md#当前证据)已验证扫描、连接和外网访问，加密热点尚未验证。[键盘盖](REC-KEYBOARD-COVER.md#实测与限制)已确认连接、实体按键和触控板点击。[焦点笔](REC-STYLUS.md)已自动回连并画圈。[原生指针](REC-TRACKPAD.md#组合验收)已通过实机操作和组合验收。后续按具体问题复核蓝牙面板、应用内压感或键盘盖接触条件。
 
@@ -41,7 +41,7 @@
 ## 需要的输入与构建顺序
 
 1. 需要重建时，按[三仓配套](KERNEL.md)准备 FKI 与橙狐，在 Linux x86_64 或 WSL 使用[宿主构建说明](../tools/reproduce/host/README.md)列出的工具链、固定上游源码和运行库。构建输出写到新的私有目录。
-2. 按[离线复现](../tools/gpu-native/launch/README.md#离线复现)准备本轮 k27 构建记录、七个驱动的对象与清单、Metal 依赖和 26B123 原厂输入。完成 KC 链接，再[装配数据](../tools/reproduce/host/README.md#独立装配-rec-数据)。核对 `REC_DATA 73 of 73`。数据目录没有启动器。
+2. 按[离线复现](../tools/gpu-native/launch/README.md#离线复现)准备本轮 k27 构建记录、十个驱动的对象与清单、Metal 依赖和 26B123 原厂输入。完成 KC 链接，再[装配数据](../tools/reproduce/host/README.md#独立装配-rec-数据)。核对 `REC_DATA 73 of 73`。数据目录没有启动器。
 3. 新工作盘按[制盘说明](BUILD-IMAGE.md)准备。打包器按实际工作盘路径与 inode 生成启动探针、信任缓存和驱动载荷。完整包的 `NATIVE-INPUT.json` 记录内核、组件及扫描接口摘要。禁止从待检目录自动更新基线，或用旧包和设备文件补缺。
 
 ## 独立启动与未完成项

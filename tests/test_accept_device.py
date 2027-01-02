@@ -92,6 +92,12 @@ class Device(unittest.TestCase):
         self.each(dict(D2a='PASS'), kernel=stuck.replace('15654', '4294967295'),
                   frames=old.replace(',15653,', ',1,'))
 
+    def test_wifi_steps(self):
+        self.each(dict(D6a='PASS', D6b=None))
+        self.each(dict(D6a='LOOK', D6b='LOOK'), kernel=KERNEL+'[ 540.0] fki: darwin console: YudiWifi: port retired rx_step=1 rc=0xe00002d5 missed=8\n'
+                  '[ 550.0] fki: darwin console: YudiWifi: leave rc=0xe00002d5 path=3 ending=1 accepted=0 joining=0 departure=0\n')
+        self.each(dict(D6a=None), kernel='\n'.join(x for x in KERNEL.splitlines() if 'join' not in x))
+
     def test_bluetooth(self):
         self.each(dict(D7='PASS'), bt=GOOD['bt']+'YUDI_BT_LOST radio\nYUDI_BT_RESTARTED left=2\n')
         self.each(dict(D7='FAIL'), 1, bt=GOOD['bt']+'YUDI_BT_LOST radio\nYUDI_BT_RESTART_FAILED left=0\n')
@@ -113,6 +119,24 @@ class Device(unittest.TestCase):
         self.each(dict(D11='NONE'))
         self.each(dict(D11='PASS'), kernel=AMP+KERNEL)
         self.each(dict(D11='FAIL'), 1, kernel=AMP.replace('set 1 of type 1', 'set 0 of type 0')+KERNEL)
+
+    def test_sound(self):
+        self.each(dict(D13='NONE', D14='NONE', D15='NONE', D16='NONE'))
+        self.each(dict(D15='FAIL'), 1, native=NATIVE+'YUDI_TRACKPAD_NATIVE\n')
+        self.each(dict(D15='PASS'), native=NATIVE+'YUDI_TRACKPAD_NATIVE\n', kernel=KERNEL+'[ 91.0] fki: darwin console: XnuInput: trackpad started\n')
+        taken = 'YUDI_USB_READY\nYUDI_USB_TAKEN 1-1 1209:5806 speed=480 Stick\n'
+        self.each(dict(D16='NONE'), usb='YUDI_USB_READY\n')
+        self.each(dict(D16='FAIL'), 1, usb=taken)
+        self.each(dict(D16='PASS'), usb=taken, kernel=KERNEL+'[ 91.0] fki: darwin console: XnuUsb: controller started\n')
+        power = GOOD['power']
+        self.each(dict(D13='PASS'), power=power+'YUDI_TOUCH_WAKE on\nYUDI_KEY_TOUCH wake\n')
+        self.each(dict(D13='FAIL'), 1, power=power+'YUDI_TOUCH_WAKE_UNAVAILABLE open /dev/xiaomi-touch\n')
+        macos = 'YUDI_BT_READY macos rom=21 board=0\nYUDI_BT_LINK wakes=10 calls=32 silent=0 broken=0 first=\n'
+        self.each(dict(D14='FAIL'), 1, radio=macos)
+        self.each(dict(D14='PASS'), radio=macos, kernel=KERNEL+'[ 91.0] fki: darwin console: XnuBluetooth: controller ready\n')
+        self.each(dict(D12='NONE'))
+        self.each(dict(D12='PASS'), kernel=KERNEL+'[ 91.0] fki: darwin console: XnuShm: 65536 bytes shared with the host\n')
+        self.each(dict(D12='FAIL'), 1, kernel=KERNEL+'[ 60.0] xnu: optional REC audio unavailable\n')
 
     def test_no_session(self):
         with tempfile.TemporaryDirectory() as d:

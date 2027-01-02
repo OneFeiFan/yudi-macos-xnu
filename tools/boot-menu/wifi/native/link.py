@@ -9,7 +9,7 @@ HERE = Path(__file__).resolve().parent
 QUEUE = HERE.parent/'queue'
 PRIOR = runpy.run_path(str(QUEUE/'segments/link.py'))
 sha, need = PRIOR['BASE']['sha'], PRIOR['BASE']['need']
-FILES = ('link.py', 'stage.py', 'audit.py', 'channel.patch', 'guest.patch')
+FILES = ('link.py', 'stage.py', 'audit.py', 'channel.patch', 'steady.patch', 'guest.patch')
 KC = '8adfdacf08a44d597a889d8ce2a34d23e4ea4022985ca1ee382f40838533427a'
 
 

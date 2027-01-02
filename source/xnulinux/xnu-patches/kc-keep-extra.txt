@@ -9,3 +9,21 @@ com.apple.iokit.IOAVFamily
 com.apple.driver.AppleVirtualPlatform
 com.apple.driver.AppleVPCredentialManager
 com.apple.driver.AppleVPKeyStore
+# the event driver of the trackpad built into a Mac, for the touchpad of the keyboard cover (XnuInput/XnuTrackpad.h)
+com.apple.driver.AppleTopCaseHIDEventDriver
+# Apple's virtual USB host controller under XnuUsb, and its drivers for hubs, storage, input, sound and network devices
+com.apple.driver.usb.AppleUSBVHCI
+com.apple.driver.usb.AppleUSBVHCICommon
+com.apple.driver.usb.AppleUSBHostCompositeDevice
+com.apple.driver.usb.AppleUSBHub
+com.apple.driver.AppleUSBMassStorageInterfaceNub
+com.apple.iokit.IOUSBMassStorageDriver
+com.apple.iokit.IOSCSIArchitectureModelFamily
+com.apple.iokit.IOSCSIBlockCommandsDevice
+com.apple.driver.usb.IOUSBHostHIDDevice
+com.apple.driver.usb.AppleUSBHostiOSDevice
+com.apple.driver.usb.cdc
+com.apple.driver.usb.cdc.ecm
+com.apple.driver.usb.cdc.ncm
+com.apple.driver.usb.networking
+com.apple.driver.usb.ethernet.asix
